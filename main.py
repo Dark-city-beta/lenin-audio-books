@@ -1,0 +1,335 @@
+"""
+Lenin Books 0.4 (AudioBook Director v0.4)
+Генератор аудиокниг из FB2 и TXT файлов.
+Silero v5_6 + Silero СНГ + Edge | Многоголосая озвучка | CPU-оптимизация | M4B + MP3
+
+Алиасы персонажей конкретной книги (необязательно): файл рядом с книгой
+<имя книги>.aliases.json, например {"Павлушка": "Павка", "Корчагин": "Павка"}
+
+Использование:
+    python main.py input.fb2
+    python main.py input.fb2 --format m4b
+    python main.py input.txt --format mp3 --narrator eugene
+    python main.py input.fb2 --format both --review
+    python main.py input.fb2 --from-script output/script.json
+
+Параметры:
+    --format {both,mp3,m4b}  Выходной формат (по умолчанию: both)
+    --narrator VOICE         Голос рассказчика (по умолчанию: eugene)
+    --exclude V1,V2          Исключить голоса персонажей (через запятую)
+    --review                 Остановиться после создания script.json
+    --from-script FILE       Продолжить синтез из сохранённого script.json
+    --no-thought-fx          Отключить фильтр внутренних мыслей
+    --clear-cache            Очистить кэш сегментов перед генерацией
+"""
+import sys
+import os
+import json
+import time
+import shutil
+import argparse
+import config
+from src.parser_fb2 import parse_fb2, extract_fb2_metadata, extract_fb2_cover
+from src.parser_txt import parse_txt
+from src.role_assigner import assign_roles, save_script, load_script
+from src.tts_engine import TTSEngine
+from src.assembler import AudioAssembler
+
+
+def print_banner():
+    banner = f"""
+======================================================================
+  {config.PROJECT_NAME} (AudioBook Director v{config.VERSION})
+  Движок: Silero TTS {config.SILERO_MODEL_ID} | CPU: {config.CPU_THREADS} потока(ов)
+  Форматы: MP3 (совместимость) / M4B (главы + обложка)
+======================================================================
+"""
+    print(banner, flush=True)
+
+
+def load_book_aliases(input_file: str) -> dict:
+    """Алиасы персонажей книги из <книга>.aliases.json (если файл есть)."""
+    path = os.path.splitext(input_file)[0] + ".aliases.json"
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        print(f"  Алиасы персонажей: {path} ({len(data)})", flush=True)
+        return {str(k): str(v) for k, v in data.items()}
+    except Exception as e:
+        print(f"  [ПРЕДУПРЕЖДЕНИЕ] Не удалось прочитать {path}: {e}", flush=True)
+        return {}
+
+
+def run_pipeline(
+    input_file: str,
+    narrator_voice: str = None,
+    excluded_voices: list = None,
+    review_mode: bool = False,
+    from_script: str = None,
+    export_format: str = None,
+    jingle_style: str = "none",
+    analysis_mode: str = "hybrid",
+    progress_callback=None,
+):
+    """
+    Основной пайплайн генерации аудиокниги Lenin Books 0.3.
+    """
+    if narrator_voice is None:
+        narrator_voice = config.DEFAULT_NARRATOR_VOICE
+    if excluded_voices is None:
+        excluded_voices = []
+    if export_format is None:
+        export_format = getattr(config, "DEFAULT_EXPORT_FORMAT", "both")
+
+    def report(stage, msg):
+        print(msg, flush=True)
+        if progress_callback:
+            progress_callback(stage, msg)
+
+    print_banner()
+
+    base_name = os.path.splitext(os.path.basename(input_file))[0]
+    base_output = os.path.join(config.OUTPUT_DIR, base_name)
+    cover_image_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_cover.jpg")
+
+    book_title = base_name
+    author = "Lenin Books"
+
+    if from_script:
+        report("parse", f"Загрузка сценария из {from_script}")
+        script = load_script(from_script)
+        report("parse", f"Загружено {len(script)} частей из сценария")
+        if os.path.splitext(input_file)[1].lower() == ".fb2" and os.path.exists(input_file):
+            meta = extract_fb2_metadata(input_file)
+            book_title = meta.get("title") or book_title
+            author = meta.get("author") or author
+            if not os.path.exists(cover_image_path):
+                extract_fb2_cover(input_file, cover_image_path)
+    else:
+        # ─── Шаг 1: Парсинг ───
+        report("parse", f"ЭТАП 1: Парсинг файла: {input_file}")
+
+        ext = os.path.splitext(input_file)[1].lower()
+        if ext == ".fb2":
+            paragraphs = parse_fb2(input_file)
+            # Извлекаем метаданные и обложку
+            meta = extract_fb2_metadata(input_file)
+            if meta.get("title"):
+                book_title = meta["title"]
+            if meta.get("author"):
+                author = meta["author"]
+            extract_fb2_cover(input_file, cover_image_path)
+        elif ext == ".txt":
+            paragraphs = parse_txt(input_file)
+        else:
+            report("error", f"Неподдерживаемый формат: {ext}")
+            return None
+
+        report("parse", f"  Книга: «{book_title}» | Автор: {author}")
+        report("parse", f"  Извлечено параграфов: {len(paragraphs)}")
+
+        # ─── Шаг 2: Назначение ролей ───
+        report("roles", f"ЭТАП 2: Назначение ролей и голосов ({config.PROJECT_NAME})")
+
+        book_aliases = load_book_aliases(input_file)
+        script = assign_roles(
+            paragraphs,
+            narrator_voice=narrator_voice,
+            excluded_voices=excluded_voices,
+            aliases=book_aliases,
+        )
+
+        if analysis_mode == "hybrid":
+            roster = None
+            try:
+                from src.llm_dialog_tagger import refine_dialogues, suggest_stresses
+                script, roster = refine_dialogues(script, mode="hybrid", progress_callback=report, book_aliases=book_aliases)
+            except Exception as e:
+                report("roles", f"  [LLM] Не удалось уточнить разметку: {e}")
+            if roster:
+                # Состав персонажей поменялся: раздаём голоса заново
+                from src.casting import cast_voices
+                cast_voices(script, narrator_voice, excluded_voices)
+                with open(os.path.join(config.OUTPUT_DIR, f"{base_name}_characters.json"), "w", encoding="utf-8") as f:
+                    json.dump(roster, f, ensure_ascii=False, indent=1)
+                try:
+                    from src import stress as stress_dict
+                    names = [n for n in roster if n != "Собеседник"]
+                    disputed = stress_dict.review_names(input_file, names, book_title, suggest_stresses(names))
+                    report("roles", f"  Ударения в именах: {stress_dict.stress_path(input_file)}"
+                                    + (f" (спорных: {disputed})" if disputed else ""))
+                except Exception as e:
+                    report("roles", f"  [Ударения] Не удалось подготовить подсказки: {e}")
+
+        # Сохраняем сценарий как глобально, так и персонально для книги
+        save_script(script, config.SCRIPT_JSON_PATH)
+        book_script_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_script.json")
+        save_script(script, book_script_path)
+
+        narrators = sum(1 for s in script if s["type"] == "narrator")
+        dialogues = sum(1 for s in script if s["type"] == "dialogue")
+        chapters = sum(1 for s in script if s["type"] == "chapter_title")
+        thoughts = sum(1 for s in script if s.get("is_thought"))
+        speakers = {}
+        for s in script:
+            if s["type"] == "dialogue":
+                name = s["speaker"]
+                if name not in speakers:
+                    speakers[name] = {"voice": s["voice"], "gender": s.get("gender", "?")}
+
+        report("roles", f"  Глав: {chapters}")
+        report("roles", f"  Авторских блоков: {narrators}")
+        report("roles", f"  Реплик вслух: {dialogues - thoughts}")
+        report("roles", f"  Внутренних мыслей: {thoughts}")
+        report("roles", f"  Рассказчик: {narrator_voice}")
+        report("roles", f"  Персонажей: {len(speakers)}")
+        for name, info in speakers.items():
+            report("roles", f"    {name} -> голос: {info['voice']} ({info['gender']})")
+
+        if review_mode:
+            report("review", f"РЕЖИМ РЕВЬЮ: Сценарий сохранён в {config.SCRIPT_JSON_PATH}")
+            report("review", "Отредактируй поля 'speaker' и 'voice', затем запусти:")
+            report("review", f"  python main.py \"{input_file}\" --from-script \"{config.SCRIPT_JSON_PATH}\"")
+            return None
+
+    # ─── Шаг 3: Синтез речи на CPU ───
+    report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ + Edge, {config.CPU_THREADS} потока CPU)")
+
+    # Словарь ударений книги: подставляем в текст для озвучки (сохранённый сценарий не меняется)
+    from src import stress as stress_dict
+    stress_forms = stress_dict.load_forms(input_file)
+    if stress_forms:
+        script = [dict(e, text=stress_dict.apply(e.get("text", ""), stress_forms)) for e in script]
+        report("tts", f"  Словарь ударений: {len(stress_dict.parse(stress_dict.read_text(input_file)))} слов ({len(stress_forms)} форм)")
+
+    engine = TTSEngine()
+
+    def tts_progress(current, total, speaker, voice, text_preview):
+        report("tts", f"  [{current}/{total}] {speaker} ({voice}) | \"{text_preview}\"")
+
+    # У каждого запуска своя папка частей: два одновременных запуска (бот и веб) не портят друг другу книгу
+    run_dir = os.path.join(config.AUDIO_PARTS_DIR, f"run_{base_name[:40]}_{os.getpid()}_{int(time.time())}")
+    generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir)
+
+    # ─── Шаг 4: Сборка аудиокниги ───
+    report("assemble", f"ЭТАП 4: Сборка аудиокниги (Формат: {export_format.upper()})")
+
+    cover_to_use = cover_image_path if os.path.exists(cover_image_path) else None
+
+    assembler = AudioAssembler()
+    results = assembler.assemble(
+        generated_files=generated_files,
+        base_output_path=base_output,
+        export_format=export_format,
+        cover_image_path=cover_to_use,
+        book_title=book_title,
+        author=author,
+        jingle_style=jingle_style,
+    )
+
+    if not (results.get("mp3") or results.get("m4b")):
+        report("error", f"ОШИБКА: аудиофайлы не собраны, части сохранены в {run_dir}")
+        return None
+    shutil.rmtree(run_dir, ignore_errors=True)
+
+    report("done", "=" * 60)
+    report("done", "ГОТОВО! Результаты генерации:")
+    if results.get("mp3"):
+        report("done", f"  🎵 MP3: {results['mp3']}")
+    if results.get("m4b"):
+        report("done", f"  📚 M4B: {results['m4b']}")
+    report("done", "=" * 60)
+
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=f"{config.PROJECT_NAME} — генератор многоголосых аудиокниг"
+    )
+    parser.add_argument("input_file", help="Входной файл книги (.fb2 или .txt)")
+    parser.add_argument(
+        "--format",
+        choices=["both", "mp3", "m4b"],
+        default=config.DEFAULT_EXPORT_FORMAT,
+        help="Выходной формат: mp3, m4b или both (по умолчанию: both)",
+    )
+    parser.add_argument(
+        "--narrator",
+        default=config.DEFAULT_NARRATOR_VOICE,
+        help=f"Голос рассказчика (по умолчанию: {config.DEFAULT_NARRATOR_VOICE})",
+    )
+    parser.add_argument(
+        "--exclude",
+        default="",
+        help="Исключить голоса (через запятую, напр.: baya,xenia)",
+    )
+    parser.add_argument(
+        "--review",
+        action="store_true",
+        help="Остановиться после создания script.json для ручной правки",
+    )
+    parser.add_argument(
+        "--from-script",
+        default=None,
+        help="Продолжить синтез из готового script.json",
+    )
+    parser.add_argument(
+        "--no-thought-fx",
+        action="store_true",
+        help="Отключить акустический фильтр для мыслей персонажей",
+    )
+    parser.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="Очистить кэш аудиосегментов перед стартом",
+    )
+
+    parser.add_argument(
+        "--jingle",
+        choices=["none", "classic", "scifi", "detective", "tale"],
+        default=getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
+        help="Стиль музыкальных отбивок между главами (по умолчанию: none)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["heuristic", "hybrid"],
+        default=getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
+        help="Режим анализа: heuristic (парсер) или hybrid (парсер + CPU LLM)",
+    )
+
+    args = parser.parse_args()
+
+    if not os.path.exists(args.input_file):
+        print(f"ОШИБКА: Файл не найден: {args.input_file}", flush=True)
+        sys.exit(1)
+
+    if args.no_thought_fx:
+        config.ENABLE_THOUGHT_EFFECT = False
+
+    if args.clear_cache and os.path.exists(config.CACHE_DIR):
+        print(f"[КЭШ] Очистка кэша: {config.CACHE_DIR}", flush=True)
+        shutil.rmtree(config.CACHE_DIR, ignore_errors=True)
+        os.makedirs(config.CACHE_DIR, exist_ok=True)
+
+    excluded = [v.strip() for v in args.exclude.split(",") if v.strip()]
+
+    result = run_pipeline(
+        input_file=args.input_file,
+        narrator_voice=args.narrator,
+        excluded_voices=excluded,
+        review_mode=args.review,
+        from_script=args.from_script,
+        export_format=args.format,
+        jingle_style=args.jingle,
+        analysis_mode=args.mode,
+    )
+
+    if result is None and not args.review:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,953 @@
+"""
+Lenin Books 0.3 (AudioBook Director v0.3)
+Telegram-бот для управления многоголосым комплексом озвучки аудиокниг.
+Silero TTS v5 + Edge TTS Neural | CPU-оптимизация | Интерактивный кастинг | MP3 + M4B
+"""
+import asyncio
+import logging
+import os
+import re
+import json
+import traceback
+import subprocess
+from urllib.parse import quote
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import Command
+from aiogram.types import (
+    ReplyKeyboardMarkup, KeyboardButton,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    FSInputFile,
+)
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# --- Конфиг ---
+with open("config.json", "r", encoding="utf-8") as f:
+    json_config = json.load(f)
+
+TOKEN = json_config.get("telegram_bot_token")
+
+import config
+from src import jobs
+from src.delivery import split_for_telegram
+
+os.makedirs(config.INPUT_DIR, exist_ok=True)
+os.makedirs(config.OUTPUT_DIR, exist_ok=True)
+STATE_DIR = os.path.join(config.DATA_DIR, "bot_state")
+os.makedirs(STATE_DIR, exist_ok=True)
+
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Доступ: только владелец (и кого он добавит). Получить доступ: /claim КОД
+# ═══════════════════════════════════════════════════════════════════════════
+ALLOWED_FILE = os.path.join(config.DATA_DIR, "allowed_users.json")
+CLAIM_FILE = os.path.join(config.DATA_DIR, "claim_code.txt")
+
+
+def allowed_users() -> set:
+    ids = set(int(x) for x in json_config.get("allowed_user_ids", []) or [])
+    try:
+        with open(ALLOWED_FILE, "r", encoding="utf-8") as f:
+            ids |= set(int(x) for x in json.load(f))
+    except (FileNotFoundError, ValueError):
+        pass
+    return ids
+
+
+def add_allowed(user_id: int) -> None:
+    ids = allowed_users() | {user_id}
+    with open(ALLOWED_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(ids), f)
+
+
+@dp.update.outer_middleware()
+async def access_and_persist(handler, event: types.Update, data: dict):
+    """Пускает только допущенных пользователей и сохраняет их состояние после каждого действия."""
+    user = data.get("event_from_user")
+    if user is None:
+        return await handler(event, data)
+    msg_text = event.message.text if event.message and event.message.text else ""
+    if user.id not in allowed_users() and not msg_text.startswith("/claim"):
+        logger.warning(f"Доступ запрещён: id={user.id} @{user.username} {user.full_name}")
+        if event.message:
+            await event.message.answer(f"Доступ к боту закрыт. Твой Telegram ID: {user.id}")
+        elif event.callback_query:
+            await event.callback_query.answer("Доступ закрыт")
+        return None
+    try:
+        return await handler(event, data)
+    finally:
+        if user.id in user_state:
+            save_state(user.id)
+
+
+@dp.message(Command("claim"))
+async def cmd_claim(message: types.Message):
+    code = (message.text or "").split(maxsplit=1)[1].strip() if len((message.text or "").split()) > 1 else ""
+    try:
+        with open(CLAIM_FILE, "r", encoding="utf-8") as f:
+            expected = f.read().strip()
+    except FileNotFoundError:
+        expected = ""
+    if expected and code == expected:
+        add_allowed(message.from_user.id)
+        os.remove(CLAIM_FILE)  # код одноразовый
+        logger.warning(f"Владелец добавлен: id={message.from_user.id} @{message.from_user.username}")
+        await message.answer("Готово: доступ к боту открыт для тебя. Остальным бот закрыт.", reply_markup=main_keyboard())
+    else:
+        await message.answer("Неверный или уже использованный код.")
+
+# --- Глобальный TTS-движок ---
+_tts_engine = None
+
+def _get_tts_engine():
+    global _tts_engine
+    if _tts_engine is None:
+        from src.tts_engine import TTSEngine
+        _tts_engine = TTSEngine()
+    return _tts_engine
+
+
+# --- Состояние пользователей: в памяти + data/bot_state/<id>.json (переживает перезапуск) ---
+user_state = {}
+PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "analysis_mode", "characters")
+
+
+def _default_state() -> dict:
+    return {
+        "file": None,
+        "narrator": config.DEFAULT_NARRATOR_VOICE,
+        "excluded": set(),
+        "export_format": getattr(config, "DEFAULT_EXPORT_FORMAT", "both"),
+        "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
+        "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
+        "script": None,
+        "characters": {},
+    }
+
+
+def _script_path(book: str) -> str:
+    return os.path.join(config.OUTPUT_DIR, f"{os.path.splitext(os.path.basename(book))[0]}_script.json")
+
+
+def get_state(user_id: int) -> dict:
+    if user_id not in user_state:
+        st = _default_state()
+        try:
+            with open(os.path.join(STATE_DIR, f"{user_id}.json"), "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            st.update({k: saved[k] for k in PERSISTED if k in saved})
+            st["excluded"] = set(st.get("excluded") or [])
+            if st["narrator"] not in config.VOICE_CATALOG:
+                st["narrator"] = config.DEFAULT_NARRATOR_VOICE
+            if st.get("file") and os.path.exists(_script_path(st["file"])):
+                with open(_script_path(st["file"]), "r", encoding="utf-8") as f:
+                    st["script"] = json.load(f)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logger.error(f"state {user_id} load error: {e}")
+        user_state[user_id] = st
+    return user_state[user_id]
+
+
+def save_state(user_id: int) -> None:
+    st = user_state.get(user_id)
+    if not st:
+        return
+    data = {k: (sorted(st[k]) if isinstance(st.get(k), set) else st.get(k)) for k in PERSISTED}
+    path = os.path.join(STATE_DIR, f"{user_id}.json")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+def user_jobs(user_id: int, kind: str = None):
+    return jobs.active(source="bot", user_id=user_id, kind=kind)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Клавиатуры
+# ═══════════════════════════════════════════════════════════════════════════
+
+def main_keyboard():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Начать озвучку")],
+            [KeyboardButton(text="🎭 Кастинг героев"), KeyboardButton(text="🎵 Джинглы глав")],
+            [KeyboardButton(text="Выбор формата"), KeyboardButton(text="Каталог голосов")],
+            [KeyboardButton(text="Статус")],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def format_keyboard(current_fmt: str):
+    def mark(fmt_code):
+        return " [выбрано]" if current_fmt == fmt_code else ""
+
+    buttons = [
+        [InlineKeyboardButton(text=f"🎵 Только MP3 (плееры, магнитолы){mark('mp3')}", callback_data="set_fmt_mp3")],
+        [InlineKeyboardButton(text=f"📚 Только M4B (главы, обложка, закладки){mark('m4b')}", callback_data="set_fmt_m4b")],
+        [InlineKeyboardButton(text=f"📦 Оба формата (MP3 + M4B){mark('both')}", callback_data="set_fmt_both")],
+        [InlineKeyboardButton(text=" Готово", callback_data="fmt_done")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def jingle_keyboard(current_style: str):
+    buttons = []
+    jstyles = getattr(config, "JINGLE_STYLES", {})
+    for j_id, j_info in jstyles.items():
+        mark = " [выбрано]" if current_style == j_id else ""
+        buttons.append([
+            InlineKeyboardButton(text=f"{j_info['name']}{mark}", callback_data=f"set_jingle_{j_id}")
+        ])
+    buttons.append([
+        InlineKeyboardButton(text=" Готово", callback_data="jingle_done")
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+# ─── Каталог голосов: группы, страницы, короткие callback_data по номерам ───
+# В callback_data передаём номера (а не имена): id голосов содержат "_", а лимит Telegram 64 байта.
+VOICE_IDS = list(config.VOICE_CATALOG.keys())
+GROUP_IDS = list(config.VOICE_GROUPS.keys())
+PAGE_SIZE = 8
+
+
+def _btn(text, data):
+    return InlineKeyboardButton(text=text, callback_data=data)
+
+
+def voice_title(vid: str, with_group: bool = False) -> str:
+    info = config.VOICE_CATALOG.get(vid, {})
+    g = "👨" if info.get("gender") == "male" else "👩"
+    group = f" [{config.VOICE_GROUPS.get(info.get('group'), {}).get('name', '')}]" if with_group else ""
+    return f"{g} {info.get('name', vid)}{group}, {info.get('pitch', '')}"
+
+
+def _group_voices(gi: int):
+    return config.voices_in_group(GROUP_IDS[gi])
+
+
+def _nav_row(prefix: str, page: int, total: int):
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    if pages == 1:
+        return []
+    row = []
+    if page > 0:
+        row.append(_btn("◀", f"{prefix}:{page - 1}"))
+    row.append(_btn(f"{page + 1}/{pages}", "noop"))
+    if page < pages - 1:
+        row.append(_btn("▶", f"{prefix}:{page + 1}"))
+    return [row]
+
+
+def voices_keyboard(state: dict):
+    """Корень каталога: рассказчик + группы голосов."""
+    narrator = state["narrator"]
+    buttons = [[_btn(f"⭐ Рассказчик: {voice_title(narrator, True)} [сменить]", "nrg")]]
+    excluded = state["excluded"]
+    for gi, gid in enumerate(GROUP_IDS):
+        vids = config.voices_in_group(gid)
+        on = sum(1 for v in vids if v not in excluded)
+        buttons.append([_btn(f"{config.VOICE_GROUPS[gid]['name']}: {on} из {len(vids)} включено", f"vg:{gi}:0")])
+    buttons.append([_btn("Готово", "voices_done")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def group_keyboard(state: dict, gi: int, page: int):
+    """Голоса группы: включить/выключить для персонажей + сэмпл."""
+    vids = _group_voices(gi)
+    buttons = []
+    for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+        vi = VOICE_IDS.index(vid)
+        mark = "✅" if vid not in state["excluded"] else "⬜"
+        buttons.append([_btn(f"{mark} {voice_title(vid)}", f"tg:{vi}:{gi}:{page}"), _btn("▶", f"sm:{vi}")])
+    buttons += _nav_row(f"vg:{gi}", page, len(vids))
+    buttons.append([_btn("<< К группам", "back_to_voices")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def narrator_groups_keyboard():
+    buttons = [[_btn(f"{config.VOICE_GROUPS[gid]['name']}: {config.VOICE_GROUPS[gid]['desc']}", f"nrv:{gi}:0")]
+               for gi, gid in enumerate(GROUP_IDS)]
+    buttons.append([_btn("<< Назад", "back_to_voices")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def narrator_voices_keyboard(state: dict, gi: int, page: int):
+    vids = _group_voices(gi)
+    buttons = []
+    for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+        vi = VOICE_IDS.index(vid)
+        star = "⭐ " if vid == state["narrator"] else ""
+        buttons.append([_btn(f"{star}{voice_title(vid)}", f"nr:{vi}"), _btn("▶", f"sm:{vi}")])
+    buttons += _nav_row(f"nrv:{gi}", page, len(vids))
+    buttons.append([_btn("<< К группам", "nrg")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _char_names(state: dict):
+    return list(state.get("characters", {}).keys())
+
+
+def _char_label(name: str) -> str:
+    return "Рассказчик" if name == "narrator" else name
+
+
+def casting_keyboard(state: dict, page: int = 0):
+    buttons = []
+    names = _char_names(state)
+    if not names:
+        buttons.append([_btn("Сначала загрузи книгу (.fb2/.txt)", "noop")])
+    else:
+        for ci in range(page * PAGE_SIZE, min(len(names), (page + 1) * PAGE_SIZE)):
+            name = names[ci]
+            vid = state["characters"][name]
+            buttons.append([_btn(f"🎭 {_char_label(name)} ➔ {config.VOICE_CATALOG.get(vid, {}).get('name', vid)}", f"cc:{ci}")])
+        buttons += _nav_row("cpg", page, len(names))
+    buttons.append([_btn("Готово", "casting_done")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def casting_groups_keyboard(ci: int):
+    buttons = [[_btn(config.VOICE_GROUPS[gid]["name"], f"cg:{ci}:{gi}:0")] for gi, gid in enumerate(GROUP_IDS)]
+    buttons.append([_btn("<< Отмена", "casting_menu")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def casting_voices_keyboard(state: dict, ci: int, gi: int, page: int):
+    vids = _group_voices(gi)
+    names = _char_names(state)
+    current = state["characters"].get(names[ci]) if ci < len(names) else None
+    buttons = []
+    for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+        vi = VOICE_IDS.index(vid)
+        mark = "✔ " if vid == current else ""
+        buttons.append([_btn(f"{mark}{voice_title(vid)}", f"as:{ci}:{vi}"), _btn("▶", f"sm:{vi}")])
+    buttons += _nav_row(f"cg:{ci}:{gi}", page, len(vids))
+    buttons.append([_btn("<< К группам", f"cc:{ci}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _cb_ints(data: str):
+    """'vg:1:0' -> [1, 0]"""
+    return [int(x) for x in data.split(":")[1:]]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Хэндлеры
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    try:
+        get_state(message.from_user.id)
+        text = (
+            f"📖 {config.PROJECT_NAME}: студия аудиокниг\n"
+            f"Silero {config.SILERO_MODEL_ID} + Silero СНГ ({len(config.voices_in_group('silero_cis'))} голосов) + Edge | CPU\n"
+            "────────────────────────\n\n"
+            "Как пользоваться:\n"
+            "1. Отправь мне файл книги (.fb2 или .txt)\n"
+            "2. Бот автоматически разберёт текст, найдет персонажей и назначит роли\n"
+            "3. По кнопке «🎭 Кастинг героев» можно перенастроить голоса персонажей\n"
+            "4. По кнопке «🎵 Джинглы глав» можно выбрать музыкальные отбивки\n"
+            "5. Нажми «Начать озвучку» и получи готовую аудиокнигу!"
+        )
+        await message.answer(text, reply_markup=main_keyboard())
+    except Exception as e:
+        logger.error(f"cmd_start error: {e}")
+        await message.answer(f"Ошибка: {e}")
+
+
+@dp.message(F.text == "Выбор формата")
+async def choose_format(message: types.Message):
+    state = get_state(message.from_user.id)
+    current_fmt = state.get("export_format", "both")
+    fmt_names = {"mp3": "Только MP3", "m4b": "Только M4B (главы)", "both": "Оба формата (MP3 + M4B)"}
+    text = (
+        "Выбор формата сохранения аудиокниги:\n"
+        "────────────────────────\n\n"
+        f"Текущий выбор: {fmt_names.get(current_fmt, current_fmt)}\n\n"
+        "• MP3 — универсальный формат для любых плееров и автомагнитол\n"
+        "• M4B — контейнер аудиокниг (главы с названиями, обложка из FB2, закладки)\n"
+        "• Оба — создаст и MP3, и M4B"
+    )
+    await message.answer(text, reply_markup=format_keyboard(current_fmt))
+
+
+@dp.callback_query(F.data.startswith("set_fmt_"))
+async def set_format_callback(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    fmt = callback.data.replace("set_fmt_", "")
+    if fmt in ("mp3", "m4b", "both"):
+        state["export_format"] = fmt
+        fmt_names = {"mp3": "Только MP3", "m4b": "Только M4B", "both": "Оба (MP3 + M4B)"}
+        await callback.answer(f"Выбран: {fmt_names[fmt]}")
+        try:
+            await callback.message.edit_reply_markup(reply_markup=format_keyboard(fmt))
+        except Exception:
+            pass
+
+
+@dp.callback_query(F.data == "fmt_done")
+async def fmt_done_callback(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    fmt = state.get("export_format", "both")
+    fmt_names = {"mp3": "Только MP3", "m4b": "Только M4B (главы)", "both": "Оба формата (MP3 + M4B)"}
+    await callback.answer("Формат сохранён!")
+    await callback.message.edit_text(f"Формат зафиксирован: {fmt_names.get(fmt, fmt)}")
+
+
+@dp.message(F.text == "🎵 Джинглы глав")
+async def choose_jingles(message: types.Message):
+    state = get_state(message.from_user.id)
+    current_jingle = state.get("jingle_style", "none")
+    jstyles = getattr(config, "JINGLE_STYLES", {})
+    cur_name = jstyles.get(current_jingle, {}).get("name", current_jingle)
+    text = (
+        "Музыкальные отбивки (джинглы) между главами:\n"
+        "────────────────────────\n\n"
+        f"Текущий стиль: {cur_name}\n\n"
+        "Выберите музыкальное оформление переходов между главами:"
+    )
+    await message.answer(text, reply_markup=jingle_keyboard(current_jingle))
+
+
+@dp.callback_query(F.data.startswith("set_jingle_"))
+async def set_jingle_callback(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    j_id = callback.data.replace("set_jingle_", "")
+    jstyles = getattr(config, "JINGLE_STYLES", {})
+    if j_id in jstyles:
+        state["jingle_style"] = j_id
+        await callback.answer(f"Выбран стиль: {jstyles[j_id]['name']}")
+        try:
+            await callback.message.edit_reply_markup(reply_markup=jingle_keyboard(j_id))
+        except Exception:
+            pass
+
+
+@dp.callback_query(F.data == "jingle_done")
+async def jingle_done_callback(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    j_id = state.get("jingle_style", "none")
+    jstyles = getattr(config, "JINGLE_STYLES", {})
+    await callback.answer("Стиль джингла сохранён!")
+    await callback.message.edit_text(f"Отбивки глав: {jstyles.get(j_id, {}).get('name', j_id)}")
+
+
+@dp.message(F.text == "🎭 Кастинг героев")
+async def show_casting_menu(message: types.Message):
+    state = get_state(message.from_user.id)
+    if not state.get("characters"):
+        await message.answer("Сначала отправь мне файл книги (.fb2 или .txt), чтобы бот определил персонажей.")
+        return
+    await message.answer(CASTING_TEXT, reply_markup=casting_keyboard(state))
+
+
+CASTING_TEXT = "🎭 Кастинг персонажей книги:\nНажми на персонажа, чтобы сменить его голос на всю книгу:"
+CATALOG_TEXT = (
+    "Каталог голосов\n"
+    "────────────────────────\n"
+    "⭐ Рассказчик: голос авторского текста\n"
+    "✅/⬜: голос участвует в автоматической раздаче персонажам\n"
+    "▶: послушать голос\n\n"
+    "Silero и Silero СНГ работают на сервере без интернета.\n"
+    "Edge: облако Microsoft, нужен VPN; если Edge не ответит, реплика будет озвучена запасным голосом Silero."
+)
+
+
+@dp.callback_query(F.data == "noop")
+async def noop_callback(callback: types.CallbackQuery):
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "casting_menu")
+async def back_to_casting(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    await callback.message.edit_text(CASTING_TEXT, reply_markup=casting_keyboard(state))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("cpg:"))
+async def casting_page(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    (page,) = _cb_ints(callback.data)
+    await callback.message.edit_reply_markup(reply_markup=casting_keyboard(state, page))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("cc:"))
+async def choose_group_for_char(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    (ci,) = _cb_ints(callback.data)
+    names = _char_names(state)
+    if ci >= len(names):
+        await callback.answer("Список персонажей изменился, открой кастинг заново")
+        return
+    await callback.message.edit_text(
+        f"Голос для «{_char_label(names[ci])}»: выбери группу",
+        reply_markup=casting_groups_keyboard(ci),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("cg:"))
+async def choose_voice_for_char(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    ci, gi, page = _cb_ints(callback.data)
+    names = _char_names(state)
+    if ci >= len(names):
+        await callback.answer("Список персонажей изменился, открой кастинг заново")
+        return
+    await callback.message.edit_text(
+        f"Голос для «{_char_label(names[ci])}» ({config.VOICE_GROUPS[GROUP_IDS[gi]]['name']}):",
+        reply_markup=casting_voices_keyboard(state, ci, gi, page),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("as:"))
+async def assign_voice_to_char(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    ci, vi = _cb_ints(callback.data)
+    names = _char_names(state)
+    if ci >= len(names) or vi >= len(VOICE_IDS):
+        await callback.answer("Список изменился, открой кастинг заново")
+        return
+    full_name, voice_id = names[ci], VOICE_IDS[vi]
+    state["characters"][full_name] = voice_id
+    if state.get("script"):
+        for s in state["script"]:
+            if (s.get("speaker") or "Рассказчик") == full_name:
+                s["voice"] = voice_id
+        if state.get("file"):
+            base_name = os.path.splitext(os.path.basename(state["file"]))[0]
+            script_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_script.json")
+            with open(script_path, "w", encoding="utf-8") as f:
+                json.dump(state["script"], f, ensure_ascii=False, indent=2)
+    if full_name == "narrator":
+        state["narrator"] = voice_id
+    await callback.answer(f"«{_char_label(full_name)}» теперь: {config.VOICE_CATALOG[voice_id]['name']}")
+    await callback.message.edit_text(CASTING_TEXT, reply_markup=casting_keyboard(state, ci // PAGE_SIZE))
+
+
+@dp.callback_query(F.data == "casting_done")
+async def casting_done_callback(callback: types.CallbackQuery):
+    await callback.answer("Кастинг сохранён!")
+    await callback.message.edit_text("Кастинг персонажей зафиксирован. Можно начинать озвучку!")
+
+
+@dp.message(F.text == "Каталог голосов")
+async def show_voices_catalog(message: types.Message):
+    state = get_state(message.from_user.id)
+    await message.answer(CATALOG_TEXT, reply_markup=voices_keyboard(state))
+
+
+@dp.callback_query(F.data.startswith("vg:"))
+async def show_voice_group(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    gi, page = _cb_ints(callback.data)
+    gid = GROUP_IDS[gi]
+    await callback.message.edit_text(
+        f"{config.VOICE_GROUPS[gid]['name']}: {config.VOICE_GROUPS[gid]['desc']}\n"
+        "✅ участвует в раздаче персонажам, ⬜ отключён. ▶ послушать.",
+        reply_markup=group_keyboard(state, gi, page),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("tg:"))
+async def toggle_voice(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    vi, gi, page = _cb_ints(callback.data)
+    voice_id = VOICE_IDS[vi]
+    name = config.VOICE_CATALOG[voice_id]["name"]
+    if voice_id in state["excluded"]:
+        state["excluded"].discard(voice_id)
+        ans = f"{name} включён"
+    else:
+        remaining = set(VOICE_IDS) - state["excluded"] - {voice_id}
+        if not remaining:
+            await callback.answer("Нельзя отключить все голоса!")
+            return
+        state["excluded"].add(voice_id)
+        ans = f"{name} отключён"
+    await callback.answer(ans)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=group_keyboard(state, gi, page))
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data == "nrg")
+async def select_narrator(callback: types.CallbackQuery):
+    await callback.message.edit_text(
+        "Голос рассказчика (авторский текст): выбери группу",
+        reply_markup=narrator_groups_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("nrv:"))
+async def select_narrator_in_group(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    gi, page = _cb_ints(callback.data)
+    await callback.message.edit_text(
+        f"Рассказчик: {config.VOICE_GROUPS[GROUP_IDS[gi]]['name']}",
+        reply_markup=narrator_voices_keyboard(state, gi, page),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("nr:"))
+async def set_narrator(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    (vi,) = _cb_ints(callback.data)
+    voice_id = VOICE_IDS[vi]
+    state["narrator"] = voice_id
+    info = config.VOICE_CATALOG[voice_id]
+    note = "\n\nEdge работает через интернет: если он не ответит, текст прочитает запасной голос Silero." if info["engine"] == "edge" else ""
+    await callback.answer(f"Рассказчик: {info['name']}")
+    await callback.message.edit_text(f"Рассказчик: {voice_title(voice_id, True)}{note}", reply_markup=voices_keyboard(state))
+
+
+@dp.callback_query(F.data == "back_to_voices")
+async def back_to_voices(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    await callback.message.edit_text(CATALOG_TEXT, reply_markup=voices_keyboard(state))
+    await callback.answer()
+
+
+def _make_sample_sync(voice_id: str, path: str) -> str:
+    from src.tts_engine import save_voice_sample
+    return save_voice_sample(_get_tts_engine(), voice_id, path)
+
+
+@dp.callback_query(F.data.startswith("sm:"))
+async def play_sample(callback: types.CallbackQuery):
+    (vi,) = _cb_ints(callback.data)
+    if vi >= len(VOICE_IDS):
+        await callback.answer("Неизвестный голос")
+        return
+    voice_id = VOICE_IDS[vi]
+    info = config.VOICE_CATALOG[voice_id]
+    sample_path = os.path.join(config.VOICE_SAMPLES_DIR, f"{voice_id}.mp3")
+    try:
+        if not (os.path.exists(sample_path) and os.path.getsize(sample_path) > 1000):
+            await callback.answer("Готовлю образец, это займёт несколько секунд...")
+            await asyncio.to_thread(_make_sample_sync, voice_id, sample_path)
+        else:
+            await callback.answer("Отправляю образец...")
+        group = config.VOICE_GROUPS.get(info["group"], {}).get("name", "")
+        await callback.message.answer_audio(
+            FSInputFile(sample_path), title=f"{info['name']} ({group})", performer="Lenin Books",
+            caption=f"{voice_title(voice_id, True)}\n{info['desc']}",
+        )
+    except Exception as e:
+        logger.error(f"sample {voice_id} error: {e}")
+        await callback.message.answer(f"Не удалось сделать образец голоса {info['name']}: {e}")
+
+
+@dp.callback_query(F.data == "voices_done")
+async def voices_done(callback: types.CallbackQuery):
+    await callback.answer("Настройки применены!")
+    await callback.message.edit_text("Настройки голосов сохранены.")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Приём файлов
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dp.message(F.document)
+async def handle_document(message: types.Message):
+    try:
+        state = get_state(message.from_user.id)
+        if user_jobs(message.from_user.id, "analyze"):
+            await message.answer("Предыдущая книга ещё разбирается, подожди окончания разметки.")
+            return
+
+        document = message.document
+        # Только имя файла: «../» и служебные символы из имени убираем
+        file_name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.basename(document.file_name or "book.txt")).lstrip(".") or "book.txt"
+
+        # Загрузка готового сценария script.json
+        if file_name.endswith(".json"):
+            downloaded_json = os.path.join(config.OUTPUT_DIR, file_name)
+            file_info = await bot.get_file(document.file_id)
+            await bot.download_file(file_info.file_path, destination=downloaded_json)
+            with open(downloaded_json, "r", encoding="utf-8") as jf:
+                script_data = json.load(jf)
+            state["script"] = script_data
+            await message.answer(f"Сценарий «{file_name}» ({len(script_data)} реплик) загружен! Нажми «Начать озвучку».")
+            return
+
+        if not (file_name.endswith(".txt") or file_name.endswith(".fb2")):
+            await message.answer("Принимаю книги в форматах .fb2 и .txt, либо сценарий .json.")
+            return
+
+        file_info = await bot.get_file(document.file_id)
+        downloaded_path = os.path.join(config.INPUT_DIR, file_name)
+        status_msg = await message.answer(f"Книга «{file_name}» получена, ставлю на разметку...")
+        await bot.download_file(file_info.file_path, destination=downloaded_path)
+        state["file"] = downloaded_path
+        state["script"] = None
+        state["characters"] = {}
+
+        job_id = jobs.enqueue(
+            "analyze", "bot", downloaded_path,
+            {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
+             "excluded": sorted(state["excluded"])},
+            user_id=message.from_user.id, chat_id=message.chat.id, message_id=status_msg.message_id,
+        )
+        start_watcher(job_id)
+    except Exception as e:
+        logger.error(f"handle_document error: {e}\n{traceback.format_exc()}")
+        await message.answer(f"Ошибка: {e}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Запуск озвучки (через очередь заданий)
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dp.message(F.text == "Начать озвучку")
+async def start_synthesis(message: types.Message):
+    uid = message.from_user.id
+    state = get_state(uid)
+    if user_jobs(uid, "synth"):
+        await message.answer("Озвучка уже идёт или стоит в очереди. Статус: кнопка «Статус».")
+        return
+    if user_jobs(uid, "analyze"):
+        await message.answer("Книга ещё разбирается, подожди окончания разметки.")
+        return
+    if not state["file"] or not os.path.exists(state["file"]):
+        await message.answer("Сначала отправь мне файл книги (.fb2 или .txt).")
+        return
+
+    file_name = os.path.basename(state["file"])
+    script_path = _script_path(state["file"])
+    status_msg = await message.answer(f"Озвучка «{file_name}»: ставлю в очередь...")
+    job_id = jobs.enqueue(
+        "synth", "bot", state["file"],
+        {"narrator": state["narrator"], "format": state.get("export_format", "both"),
+         "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
+         "excluded": sorted(state["excluded"]),
+         "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
+        user_id=uid, chat_id=message.chat.id, message_id=status_msg.message_id,
+    )
+    start_watcher(job_id)
+
+
+@dp.callback_query(F.data.startswith("cx:"))
+async def cancel_job(callback: types.CallbackQuery):
+    (job_id,) = _cb_ints(callback.data)
+    j = jobs.get(job_id)
+    if not j or j["user_id"] != callback.from_user.id:
+        await callback.answer("Задание не найдено")
+        return
+    await callback.answer("Отменяю..." if jobs.cancel(job_id) else "Задание уже завершено")
+
+
+# ─── Наблюдатели: обновляют сообщение статуса и доставляют результат ───
+
+WATCHERS = set()
+
+
+def start_watcher(job_id: int) -> None:
+    if job_id not in WATCHERS:
+        WATCHERS.add(job_id)
+        asyncio.create_task(watch_job(job_id))
+
+
+def _cancel_kb(job_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[[_btn("✖ Отменить", f"cx:{job_id}")]])
+
+
+async def watch_job(job_id: int) -> None:
+    last_text = ""
+    try:
+        while True:
+            j = jobs.get(job_id)
+            if j is None:
+                return
+            name = os.path.basename(j["book"])
+            title = "Разметка книги" if j["kind"] == "analyze" else "Озвучка"
+            if j["status"] in ("queued", "running"):
+                text = f"{title} «{name}»\n\n{jobs.status_text(j)}"
+                if text != last_text and j["chat_id"] and j["message_id"]:
+                    try:
+                        await bot.edit_message_text(text, chat_id=j["chat_id"], message_id=j["message_id"],
+                                                    reply_markup=_cancel_kb(job_id))
+                        last_text = text
+                    except Exception as e:
+                        if "not modified" not in str(e):
+                            logger.warning(f"watch #{job_id} edit: {e}")
+                await asyncio.sleep(4)
+                continue
+            await finish_job(j)
+            jobs.update(job_id, delivered=1)
+            return
+    except Exception as e:
+        logger.error(f"watch #{job_id} error: {e}\n{traceback.format_exc()}")
+    finally:
+        WATCHERS.discard(job_id)
+
+
+async def _edit_or_send(j: dict, text: str) -> None:
+    try:
+        await bot.edit_message_text(text, chat_id=j["chat_id"], message_id=j["message_id"])
+    except Exception:
+        await bot.send_message(j["chat_id"], text)
+
+
+async def finish_job(j: dict) -> None:
+    name = os.path.basename(j["book"])
+    if j["status"] == "cancelled":
+        await _edit_or_send(j, f"«{name}»: задание отменено.")
+        return
+    if j["status"] == "error":
+        await _edit_or_send(j, f"«{name}»: ошибка.\n{j['error'][:800]}\nЛог: {j['log_path']}")
+        return
+
+    if j["kind"] == "analyze":
+        state = get_state(j["user_id"])
+        script_path = j["result"].get("script")
+        if not script_path or not os.path.exists(script_path):
+            await _edit_or_send(j, f"Книга «{name}» загружена, но сценарий не создан. Можно сразу нажать «Начать озвучку».")
+            return
+        with open(script_path, "r", encoding="utf-8") as sf:
+            script_data = json.load(sf)
+        if state.get("file") == j["book"]:
+            state["script"] = script_data
+        char_dict = {}
+        for item in script_data:
+            char_dict[item.get("speaker") or "Рассказчик"] = item.get("voice", state["narrator"])
+        if state.get("file") == j["book"]:
+            state["characters"] = char_dict
+            save_state(j["user_id"])
+        char_lines = [f"• {_char_label(n)} ➔ {config.VOICE_CATALOG.get(v, {}).get('name', v)}"
+                      for n, v in list(char_dict.items())[:10]]
+        stress_note = ""
+        try:
+            from src import stress as stress_dict
+            disputed = stress_dict.read_text(j["book"]).count("<- проверьте")
+            if disputed:
+                stress_note = (f"\n\n🔤 Спорных ударений в именах: {disputed}. "
+                               f"Проверить и поправить: {config.WEB_PUBLIC_URL} (раздел «Ударения»)")
+        except Exception:
+            pass
+        await _edit_or_send(j, (
+            f"📖 Книга «{name}» разобрана!\n"
+            f"📊 Фрагментов: {len(script_data)}\n"
+            f"👥 Голосов в книге (с рассказчиком): {len(char_dict)}\n\n"
+            + "\n".join(char_lines) + stress_note +
+            "\n\nНажми «🎭 Кастинг героев» чтобы сменить голоса, или «Начать озвучку»!"
+        ))
+        return
+
+    base = os.path.splitext(name)[0]
+    await _edit_or_send(j, f"Аудиокнига «{base}» собрана! 🎉 Отправляю файлы...")
+    await send_book_files(j["chat_id"], base, j["params"].get("format", "both"))
+
+
+@dp.message(F.text == "Статус")
+async def get_status(message: types.Message):
+    state = get_state(message.from_user.id)
+    fname = os.path.basename(state["file"]) if state["file"] else "не выбрана"
+    nname = config.VOICE_CATALOG.get(state["narrator"], {}).get("name", state["narrator"])
+    jstyles = getattr(config, "JINGLE_STYLES", {})
+    jname = jstyles.get(state.get("jingle_style", "none"), {}).get("name", "Без музыки")
+    active = user_jobs(message.from_user.id)
+    work = "\n".join(f"• {'Разметка' if j['kind'] == 'analyze' else 'Озвучка'} «{os.path.basename(j['book'])}»: "
+                     f"{jobs.status_text(j)}" for j in active) or "нет"
+    text = (
+        f"Состояние {config.PROJECT_NAME}:\n"
+        "────────────────────────\n"
+        f"Задания: {work}\n"
+        f"Книга: {fname}\n"
+        f"Рассказчик: {nname} ⭐\n"
+        f"Формат: {state.get('export_format', 'both').upper()}\n"
+        f"Джинглы глав: {jname}\n"
+        f"Разметка персонажей: {'парсер + Qwen' if state.get('analysis_mode', 'hybrid') == 'hybrid' else 'только парсер'}\n"
+    )
+    await message.answer(text)
+
+
+async def send_book_files(chat_id: int, base_name: str, fmt: str):
+    """Отправляет готовую книгу: MP3 как аудио (частями, если больше лимита Telegram), M4B документом или ссылкой."""
+    mp3_path = os.path.join(config.OUTPUT_DIR, f"{base_name}.mp3")
+    m4b_path = os.path.join(config.OUTPUT_DIR, f"{base_name}.m4b")
+    chapters_json = os.path.join(config.OUTPUT_DIR, f"{base_name}_chapters.json")
+    limit_mb = getattr(config, "TELEGRAM_MAX_FILE_MB", 48)
+    timeout = getattr(config, "TELEGRAM_UPLOAD_TIMEOUT_SEC", 600)
+    author = "Lenin Books"
+    try:
+        with open(chapters_json, "r", encoding="utf-8") as f:
+            author = json.load(f).get("author") or author
+    except Exception:
+        pass
+
+    if fmt in ("mp3", "both") and os.path.exists(mp3_path):
+        parts = await asyncio.to_thread(split_for_telegram, mp3_path, chapters_json, limit_mb)
+        if len(parts) > 1:
+            await bot.send_message(chat_id, f"Книга длинная: отправляю MP3 в {len(parts)} частях (лимит Telegram {limit_mb} МБ).")
+        for p in parts:
+            title = base_name if p["total"] == 1 else f"{base_name} ({p['index']} из {p['total']})"
+            caption = f"🎵 {title}" + (f"\n{p['label']}" if p["label"] else "")
+            try:
+                await bot.send_audio(chat_id, FSInputFile(p["path"]), title=title, performer=author,
+                                     caption=caption[:1000], request_timeout=timeout)
+            except Exception as e:
+                logger.error(f"send part {p['path']} error: {e}")
+                await bot.send_message(chat_id, f"Не удалось отправить {os.path.basename(p['path'])}: {e}")
+            if p["total"] > 1:
+                try:
+                    os.remove(p["path"])  # временная нарезка, полный файл остаётся на сервере
+                except OSError:
+                    pass
+
+    if fmt in ("m4b", "both") and os.path.exists(m4b_path):
+        size_mb = os.path.getsize(m4b_path) / 1048576
+        if size_mb <= limit_mb:
+            await bot.send_document(chat_id, FSInputFile(m4b_path),
+                                    caption=f"📚 {base_name}.m4b (главы и обложка)", request_timeout=timeout)
+        else:
+            url = f"{config.WEB_PUBLIC_URL}/files/{quote(os.path.basename(m4b_path))}"
+            await bot.send_message(chat_id, f"📚 M4B с главами ({size_mb:.0f} МБ) больше лимита Telegram.\n"
+                                            f"Скачать в домашней сети: {url}")
+
+
+async def wait_for_telegram() -> None:
+    """При старте ждём связи с Telegram (VPN мог ещё не подняться), а не падаем и не перезапускаемся."""
+    delay = 5
+    while True:
+        try:
+            me = await bot.get_me()
+            logger.info(f"Связь с Telegram есть: @{me.username}")
+            return
+        except Exception as e:
+            logger.warning(f"Нет связи с Telegram ({type(e).__name__}), повтор через {delay} с")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 120)
+
+
+async def main():
+    print(f"{config.PROJECT_NAME} Telegram Bot запущен!", flush=True)
+    jobs.init()
+    await wait_for_telegram()
+    if not allowed_users():
+        logger.warning("Список допущенных пользователей пуст: бот закрыт для всех, доступ через /claim КОД")
+    # Возобновляем наблюдение за заданиями, начатыми до перезапуска бота
+    for j in jobs.undelivered("bot"):
+        start_watcher(j["id"])
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())

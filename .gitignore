@@ -1,0 +1,20 @@
+# Окружение и кэши
+venv/
+__pycache__/
+*.pyc
+
+# Секреты: токен бота
+config.json
+
+# Большие и рабочие данные (не код)
+models/
+output/
+input/
+data/
+temp/
+voices/
+assets/voice_samples/
+*.log
+
+# Старые резервные копии файлов (история теперь в git)
+*.bak*

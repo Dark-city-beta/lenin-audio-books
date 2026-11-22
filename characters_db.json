@@ -1,0 +1,12 @@
+{
+    "characters": {
+        "персонаж_а": {
+            "gender": "male",
+            "voice_id": "male_9"
+        },
+        "персонаж_б": {
+            "gender": "male",
+            "voice_id": "male_4"
+        }
+    }
+}

@@ -1,0 +1,389 @@
+"""
+Lenin Books 0.4: мульти-TTS движок.
+
+Движки (поле "engine" в config.VOICE_CATALOG):
+  silero      Silero v5_6_ru, 5 голосов, сам ставит ударения и решает омографы
+  silero_cis  Silero v5_cis_base, 29 русских голосов ru_*, ударения ставит silero-stress
+  edge        Microsoft Edge TTS (облако): повторы, таймаут, запасной голос Silero
+
+Принципы:
+1. Строгий лимит потоков CPU (torch.set_num_threads), защита сервера Freeman.
+2. Модели Silero грузятся из локальных файлов (models/silero), интернет не нужен.
+3. Кэш сегментов по SHA-256 от (модель, голос, текст). Ошибки в кэш не попадают.
+4. Если Edge не ответил, реплика озвучивается запасным голосом Silero и это видно в логе.
+5. Единый формат аудио: 48000 Гц, моно, float32.
+"""
+import os
+import shutil
+import hashlib
+import tempfile
+import asyncio
+import time
+from typing import List, Dict, Callable, Optional, Tuple
+
+import torch
+import soundfile as sf
+import numpy as np
+from pydub import AudioSegment
+
+import config
+from src.text_utils import split_into_chunks, clean_for_tts
+
+try:
+    import edge_tts
+    HAS_EDGE_TTS = True
+except ImportError:
+    HAS_EDGE_TTS = False
+
+try:
+    # NNPACK не поддерживается этим процессором и засоряет лог сотней предупреждений
+    torch.backends.nnpack.set_flags(False)
+except Exception:
+    pass
+
+
+class EdgeUnavailable(RuntimeError):
+    """Edge TTS не вернул звук после всех попыток."""
+
+
+class TTSEngine:
+    """Синтез речи: Silero v5_6 + Silero CIS + Microsoft Edge TTS."""
+
+    def __init__(self):
+        self.cpu_threads = getattr(config, "CPU_THREADS", 4)
+        torch.set_num_threads(self.cpu_threads)
+        print(f"[TTS 0.4] Лимит CPU потоков: {self.cpu_threads}", flush=True)
+
+        self.device = torch.device("cpu")
+        self.sample_rate = config.SILERO_SAMPLE_RATE
+        self._models: Dict[str, object] = {}
+        self._accentor = None
+
+        # Основная модель грузится сразу, чтобы ошибка была видна в начале
+        self.model = self._get_model("silero")
+
+        self.cache_dir = getattr(config, "CACHE_DIR", os.path.join(config.OUTPUT_DIR, "cache"))
+        os.makedirs(self.cache_dir, exist_ok=True)
+
+        self.available_speakers = list(config.VOICE_CATALOG.keys())
+        self.edge_failed_streak = 0
+        self.edge_disabled = False
+        self.fallback_count = 0
+
+        print(f"[TTS 0.4] Готово. Голосов в каталоге: {len(self.available_speakers)}", flush=True)
+
+    # ─── Загрузка моделей ──────────────────────────────────────────────
+
+    def _get_model(self, engine: str):
+        if engine in self._models:
+            return self._models[engine]
+        model_id, path = config.SILERO_MODEL_FILES[engine]
+        t = time.time()
+        if os.path.exists(path):
+            print(f"[TTS 0.4] Загрузка Silero {model_id} из {path}...", flush=True)
+            model = torch.package.PackageImporter(path).load_pickle("tts_models", "model")
+        else:
+            print(f"[TTS 0.4] Файл {path} не найден, загрузка {model_id} через torch.hub...", flush=True)
+            model, _ = torch.hub.load(
+                repo_or_dir="snakers4/silero-models", model="silero_tts",
+                language="ru", speaker=model_id, trust_repo=True,
+            )
+        model.to(self.device)
+        torch.set_num_threads(self.cpu_threads)
+        self._models[engine] = model
+        print(f"[TTS 0.4] Silero {model_id} загружена за {time.time() - t:.1f} с", flush=True)
+        return model
+
+    def _get_accentor(self):
+        if self._accentor is None:
+            from silero_stress import load_accentor
+            self._accentor = load_accentor()
+            # silero_stress при импорте ставит torch.set_num_threads(1): возвращаем свой лимит
+            torch.set_num_threads(self.cpu_threads)
+            print("[TTS 0.4] Модуль ударений silero-stress загружен", flush=True)
+        return self._accentor
+
+    # ─── Вспомогательное ───────────────────────────────────────────────
+
+    @staticmethod
+    def voice_info(voice: str) -> Dict:
+        return config.VOICE_CATALOG.get(voice, {})
+
+    def _cache_key(self, voice: str, text: str) -> str:
+        info = self.voice_info(voice)
+        engine = info.get("engine", "silero")
+        if engine == "edge":
+            model_tag = f"edge:{info.get('voice_id')}"
+        else:
+            model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
+        content_key = f"{model_tag}|{voice}|{text}".encode("utf-8")
+        return hashlib.sha256(content_key).hexdigest()
+
+    def _fallback_voice(self, voice: str) -> str:
+        info = self.voice_info(voice)
+        fb = info.get("fallback")
+        if fb in config.VOICE_CATALOG and self.voice_info(fb).get("engine") != "edge":
+            return fb
+        return "eugene" if info.get("gender") != "female" else "xenia"
+
+    # ─── Озвучка сценария ──────────────────────────────────────────────
+
+    def _cache_path(self, voice: str, text: str) -> str:
+        return os.path.join(self.cache_dir, f"{self._cache_key(voice, text)}.wav")
+
+    @staticmethod
+    def _cache_ok(path: str) -> bool:
+        return os.path.exists(path) and os.path.getsize(path) > 400
+
+    def _store(self, audio_tensor: torch.Tensor, cache_file: str) -> None:
+        audio_data = self._cap_audio_peak(audio_tensor.squeeze().detach().cpu().numpy())
+        tmp = cache_file + ".tmp.wav"
+        sf.write(tmp, audio_data, self.sample_rate)
+        os.replace(tmp, cache_file)  # атомарно: недописанный файл не попадёт в кэш
+
+    def render_line(self, text: str, voice: str) -> Tuple[str, str, bool]:
+        """Возвращает (путь к wav в кэше, фактический голос, взято ли из кэша)."""
+        cache_file = self._cache_path(voice, text)
+        if self._cache_ok(cache_file):
+            return cache_file, voice, True
+        info = self.voice_info(voice)
+        if info.get("engine") == "edge":
+            if not self.edge_disabled:
+                try:
+                    audio = self._synthesize(text, voice, precleaned=True)
+                    self.edge_failed_streak = 0
+                    self._store(audio, cache_file)
+                    return cache_file, voice, False
+                except EdgeUnavailable as e:
+                    self.edge_failed_streak += 1
+                    print(f"  [Edge] {e}", flush=True)
+                    if self.edge_failed_streak >= getattr(config, "EDGE_MAX_FAILED_LINES", 3):
+                        self.edge_disabled = True
+                        print("  [Edge] Сервис не отвечает несколько реплик подряд: до конца книги используется запасной голос Silero.", flush=True)
+            voice = self._fallback_voice(voice)
+            self.fallback_count += 1
+            cache_file = self._cache_path(voice, text)
+            if self._cache_ok(cache_file):
+                return cache_file, voice, True
+        self._store(self._synthesize(text, voice, precleaned=True), cache_file)
+        return cache_file, voice, False
+
+    def generate_audio_for_script(
+        self,
+        script: List[Dict],
+        progress_callback: Optional[Callable] = None,
+        parts_dir: Optional[str] = None,
+    ) -> List[Dict]:
+        """
+        Генерирует .wav файлы для каждой записи сценария с SHA-256 кэшированием.
+
+        Args:
+            parts_dir: папка для частей этого запуска (по умолчанию config.AUDIO_PARTS_DIR)
+
+        Returns:
+            список словарей {"part_id", "filepath", "type", "is_thought", "voice"}
+        """
+        parts_dir = parts_dir or config.AUDIO_PARTS_DIR
+        os.makedirs(parts_dir, exist_ok=True)
+        total = len(script)
+        generated_files = []
+        cache_hits = 0
+        errors = 0
+
+        for i, entry in enumerate(script):
+            part_id = entry["part_id"]
+            voice = entry["voice"]
+            text = entry["text"]
+            speaker = entry["speaker"]
+            is_thought = entry.get("is_thought", False)
+
+            if voice not in config.VOICE_CATALOG:
+                print(f"  ПРЕДУПРЕЖДЕНИЕ: голос '{voice}' не найден в каталоге, используем '{config.DEFAULT_NARRATOR_VOICE}'", flush=True)
+                voice = config.DEFAULT_NARRATOR_VOICE
+
+            filepath = os.path.join(parts_dir, f"part_{part_id:05d}.wav")
+            cleaned_text = clean_for_tts(text)
+
+            if not cleaned_text or len(cleaned_text) < 2:
+                print(f"  [{i+1}/{total}] ПРОПУСК (пустой текст): \"{text[:50]}\"", flush=True)
+                continue
+
+            text_preview = cleaned_text[:50] + "..." if len(cleaned_text) > 50 else cleaned_text
+            if progress_callback:
+                progress_callback(i + 1, total, speaker, voice, text_preview)
+            else:
+                print(f"  [{i+1}/{total}] {speaker} ({voice}) | \"{text_preview}\"", flush=True)
+
+            try:
+                # Запасной голос (если Edge не ответил) кэшируется под своим ключом,
+                # поэтому в следующий раз Edge будет снова опробован
+                cache_file, used_voice, from_cache = self.render_line(cleaned_text, voice)
+                cache_hits += int(from_cache)
+                shutil.copyfile(cache_file, filepath)
+                self._ensure_wav_peak(filepath)
+                generated_files.append({
+                    "part_id": part_id, "filepath": filepath, "voice": used_voice,
+                    "type": entry["type"], "is_thought": is_thought, "text": text,
+                })
+            except Exception as e:
+                errors += 1
+                print(f"  ОШИБКА при генерации part_{part_id}: {e}", flush=True)
+                silence = np.zeros(self.sample_rate, dtype=np.float32)
+                sf.write(filepath, silence, self.sample_rate)  # только в часть книги, НЕ в кэш
+                generated_files.append({
+                    "part_id": part_id, "filepath": filepath, "voice": voice,
+                    "type": entry["type"], "is_thought": is_thought, "text": text,
+                })
+
+        print(f"\n[TTS 0.4] Сгенерировано {len(generated_files)} аудиофайлов (из кэша: {cache_hits}).", flush=True)
+        if self.fallback_count:
+            print(f"[TTS 0.4] Edge недоступен: {self.fallback_count} реплик озвучено запасным голосом Silero.", flush=True)
+        if errors:
+            print(f"[TTS 0.4] ВНИМАНИЕ: {errors} реплик не удалось озвучить (вставлена тишина 1 с).", flush=True)
+        return generated_files
+
+    # ─── Синтез одной реплики ──────────────────────────────────────────
+
+    def _synthesize(self, text: str, voice: str, precleaned: bool = False) -> torch.Tensor:
+        """Синтезирует текст выбранным голосом. Для Edge при неудаче бросает EdgeUnavailable."""
+        info = self.voice_info(voice)
+        engine = info.get("engine", "silero")
+
+        if engine == "edge":
+            if not HAS_EDGE_TTS:
+                raise EdgeUnavailable("пакет edge-tts не установлен")
+            return self._synthesize_edge(
+                text, info.get("voice_id", "ru-RU-DmitryNeural"),
+                rate=info.get("rate", "+0%"), pitch=info.get("pitch_shift", "+0Hz"),
+            )
+
+        if engine not in config.SILERO_MODEL_FILES:
+            engine, voice = "silero", config.DEFAULT_NARRATOR_VOICE
+        model = self._get_model(engine)
+        speaker = info.get("speaker", voice)
+        if speaker not in model.speakers:
+            speaker = "eugene" if "eugene" in model.speakers else model.speakers[0]
+
+        chunks = split_into_chunks(text, config.TTS_MAX_CHUNK_LENGTH, precleaned=precleaned)
+        audio_parts = []
+        for chunk in chunks:
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if engine == "silero_cis":
+                # v5_cis_base не ставит ударения сама: размечаем каждое слово (ручные '+' сохраняются)
+                chunk = self._get_accentor()(chunk)
+            audio_parts.append(self._get_model(engine).apply_tts(
+                text=chunk, speaker=speaker, sample_rate=self.sample_rate,
+            ))
+
+        if not audio_parts:
+            return torch.zeros(self.sample_rate)
+
+        pause = torch.zeros(int(self.sample_rate * 0.1))
+        result_parts = []
+        for j, part in enumerate(audio_parts):
+            result_parts.append(self._trim_trailing_noise(part))
+            if j < len(audio_parts) - 1:
+                result_parts.append(pause)
+        return torch.cat(result_parts)
+
+    def _synthesize_edge(self, text: str, voice_id: str, rate: str = "+0%", pitch: str = "+0Hz") -> torch.Tensor:
+        """Edge TTS с повторами и таймаутом, результат приводится к 48000 Гц моно."""
+        clean_edge_text = text.replace("+", "")  # Edge ставит ударения сам
+
+        async def _run():
+            communicate = edge_tts.Communicate(clean_edge_text, voice_id, rate=rate, pitch=pitch)
+            mp3_data = bytearray()
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    mp3_data.extend(chunk["data"])
+            return bytes(mp3_data)
+
+        retries = getattr(config, "EDGE_RETRIES", 3)
+        timeout = getattr(config, "EDGE_TIMEOUT_SEC", 40)
+        last_err = "нет звука"
+        for attempt in range(1, retries + 1):
+            try:
+                mp3_bytes = asyncio.run(asyncio.wait_for(_run(), timeout=timeout))
+                if mp3_bytes and len(mp3_bytes) >= 100:
+                    return self._mp3_bytes_to_tensor(mp3_bytes)
+                last_err = "пустой ответ"
+            except asyncio.TimeoutError:
+                last_err = f"таймаут {timeout} с"
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {str(e)[:80]}"
+            if attempt < retries:
+                time.sleep(2 * attempt)
+        raise EdgeUnavailable(f"{voice_id}: {retries} попытки без звука ({last_err})")
+
+    def _mp3_bytes_to_tensor(self, mp3_bytes: bytes) -> torch.Tensor:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+            tmp.write(mp3_bytes)
+            tmp_path = tmp.name
+        try:
+            seg = AudioSegment.from_file(tmp_path, format="mp3")
+            seg = seg.set_frame_rate(self.sample_rate).set_channels(1)
+            samples = np.array(seg.get_array_of_samples(), dtype=np.float32) / 32768.0
+            return torch.from_numpy(samples)
+        finally:
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+    # ─── Обработка звука ───────────────────────────────────────────────
+
+    def _cap_audio_peak(self, audio_data):
+        """Ограничивает пик сырого TTS-сегмента до безопасного уровня."""
+        arr = np.asarray(audio_data, dtype=np.float32)
+        if arr.size == 0:
+            return arr
+        peak = float(np.max(np.abs(arr)))
+        max_peak = float(getattr(config, "TTS_RAW_MAX_PEAK", 0.92))
+        if peak > max_peak and peak > 0:
+            arr = arr * (max_peak / peak)
+        return arr
+
+    def _ensure_wav_peak(self, filepath: str) -> None:
+        """Мягко снижает пик WAV-файла, если он выше TTS_RAW_MAX_PEAK."""
+        try:
+            data, rate = sf.read(filepath)
+            arr = self._cap_audio_peak(data)
+            if np.max(np.abs(np.asarray(data))) > np.max(np.abs(arr)) + 1e-6:
+                sf.write(filepath, arr, rate)
+        except Exception:
+            pass
+
+    def _trim_trailing_noise(self, audio: torch.Tensor, threshold: float = 0.01) -> torch.Tensor:
+        """Обрезает тихий шум/артефакт в конце аудио."""
+        if len(audio) < self.sample_rate // 10:
+            return audio
+        above = (torch.abs(audio) > threshold).nonzero(as_tuple=True)[0]
+        if len(above) == 0:
+            return audio
+        cut_point = min(above[-1].item() + int(self.sample_rate * 0.05), len(audio))
+        trimmed = audio[:cut_point]
+        fade_len = min(int(self.sample_rate * 0.02), len(trimmed))
+        if fade_len > 0:
+            trimmed[-fade_len:] *= torch.linspace(1.0, 0.0, fade_len)
+        return trimmed
+
+
+def save_voice_sample(engine: "TTSEngine", voice: str, path: str) -> str:
+    """Делает mp3-сэмпл голоса (без подмены на запасной голос). Возвращает путь."""
+    info = config.VOICE_CATALOG[voice]
+    text = (
+        f"Здравствуйте! Меня зовут {info['name']}. Ты правда думаешь, что мы успеем до темноты? "
+        "Конечно успеем! Только не отставай."
+    )
+    audio = engine._synthesize(clean_for_tts(text), voice, precleaned=True)
+    data = engine._cap_audio_peak(audio.squeeze().detach().cpu().numpy())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    wav = path + ".tmp.wav"
+    sf.write(wav, data, engine.sample_rate)
+    try:
+        AudioSegment.from_wav(wav).set_channels(1).export(path, format="mp3", bitrate="64k")
+    finally:
+        os.remove(wav)
+    return path

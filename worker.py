@@ -1,0 +1,165 @@
+"""
+Lenin Books 0.6: исполнитель заданий (systemd: lenin-books-worker.service).
+
+Берёт задания из очереди (src/jobs.py) и запускает main.py. Две независимые полосы:
+  analyze  разметка книги (нагружает Qwen на видеокартах), по одному заданию за раз
+  synth    озвучка (нагружает процессор), по одному заданию за раз
+Прогресс, оставшееся время и результат пишутся в базу; бот и веб только читают их.
+Если worker остановить посреди задания, при следующем запуске оно встанет в очередь заново.
+"""
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import config
+from src import jobs
+from src.progress import ProgressTracker
+
+STOP = threading.Event()
+CHILDREN = {}
+
+
+def log(msg: str) -> None:
+    print(f"[worker] {msg}", flush=True)
+
+
+def python_exec() -> str:
+    p = os.path.join(config.PROJECT_ROOT, "venv", "bin", "python3")
+    return p if os.path.exists(p) else sys.executable
+
+
+def build_cmd(job: dict) -> list:
+    p = job["params"]
+    cmd = [python_exec(), "main.py", job["book"],
+           "--narrator", p.get("narrator") or config.DEFAULT_NARRATOR_VOICE,
+           "--mode", p.get("analysis_mode") or getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid")]
+    if p.get("excluded"):
+        cmd += ["--exclude", ",".join(p["excluded"])]
+    if job["kind"] == "analyze":
+        return cmd + ["--review"]
+    cmd += ["--format", p.get("format") or "both", "--jingle", p.get("jingle") or "none"]
+    if p.get("script_path") and os.path.exists(p["script_path"]):
+        cmd += ["--from-script", p["script_path"]]
+    return ["nice", "-n", "10", "ionice", "-c", "3"] + cmd
+
+
+def run_job(job: dict) -> None:
+    jid, kind = job["id"], job["kind"]
+    base = os.path.splitext(os.path.basename(job["book"]))[0]
+    log_path = os.path.join(config.DATA_DIR, "logs", f"job_{jid:05d}_{kind}.log")
+    jobs.update(jid, log_path=log_path, stage="Запуск", percent=0, detail="", eta="", error="")
+    cmd = build_cmd(job)
+    log(f"#{jid} {kind} «{base}» (попытка {job['attempts']}): {' '.join(cmd[-12:])}")
+
+    tracker = ProgressTracker()
+    results, tail = {}, []
+    last_update = 0.0
+    cancelled = False
+    with open(log_path, "a", encoding="utf-8") as logf:
+        logf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} попытка {job['attempts']}\n")
+        proc = subprocess.Popen(cmd, cwd=config.PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, text=True, bufsize=1)
+        CHILDREN[kind] = proc
+        for raw in proc.stdout:
+            line = raw.strip()
+            if not line or "NNPACK" in line:
+                continue
+            logf.write(raw)
+            tail = (tail + [line])[-40:]
+            tracker.feed(line)
+            if "MP3:" in line and "ГОТОВ" not in line:
+                results["mp3"] = line.split("MP3:", 1)[1].strip()
+            elif "M4B:" in line and "ГОТОВ" not in line:
+                results["m4b"] = line.split("M4B:", 1)[1].strip()
+            now = time.time()
+            if now - last_update > 2:
+                last_update = now
+                snap = tracker.snapshot()
+                jobs.update(jid, percent=snap["percent"], stage=snap["title"] or "Запуск",
+                            detail=snap["detail"], eta=snap["eta_text"])
+                if (jobs.get(jid) or {}).get("status") == "cancelled":
+                    cancelled = True
+                    proc.terminate()
+        proc.wait()
+        CHILDREN.pop(kind, None)
+
+    if cancelled or (jobs.get(jid) or {}).get("status") == "cancelled":
+        log(f"#{jid} отменено")
+        return
+    if STOP.is_set():
+        log(f"#{jid} прервано остановкой worker, встанет в очередь при следующем запуске")
+        return
+
+    if kind == "analyze":
+        script_path = os.path.join(config.OUTPUT_DIR, f"{base}_script.json")
+        if os.path.exists(script_path):
+            results["script"] = script_path
+        ok = proc.returncode == 0 and "script" in results
+    else:
+        chapters = os.path.join(config.OUTPUT_DIR, f"{base}_chapters.json")
+        if os.path.exists(chapters):
+            results["chapters"] = chapters
+        ok = proc.returncode == 0 and any(results.get(k) and os.path.exists(results[k]) for k in ("mp3", "m4b"))
+
+    if ok:
+        jobs.update(jid, status="done", finished=time.time(), percent=100, stage="Готово", detail="", eta="", result=results)
+        log(f"#{jid} готово: {results}")
+    else:
+        errs = [l for l in tail if any(k in l for k in ("ОШИБКА", "Traceback", "Error", "ошибка"))]
+        msg = " | ".join(errs[-3:]) or f"код выхода {proc.returncode}"
+        jobs.update(jid, status="error", finished=time.time(), error=msg[:900], result=results)
+        log(f"#{jid} ошибка: {msg[:300]}")
+
+
+def lane(kind: str) -> None:
+    log(f"полоса {kind} запущена")
+    while not STOP.is_set():
+        try:
+            job = jobs.claim_next(kind)
+        except Exception as e:
+            log(f"база недоступна: {e}")
+            STOP.wait(5)
+            continue
+        if not job:
+            STOP.wait(2)
+            continue
+        try:
+            run_job(job)
+        except Exception as e:
+            log(f"#{job['id']} сбой worker: {e}")
+            jobs.update(job["id"], status="error", finished=time.time(), error=f"Сбой worker: {e}"[:900])
+
+
+def stop(signum, _frame) -> None:
+    log(f"получен сигнал {signum}, останавливаюсь")
+    STOP.set()
+    for proc in list(CHILDREN.values()):
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+
+def main() -> None:
+    os.chdir(config.PROJECT_ROOT)
+    jobs.init()
+    again = jobs.requeue_interrupted()
+    if again:
+        log(f"после перезапуска снова в очереди: {again}")
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    threads = [threading.Thread(target=lane, args=(k,), daemon=True) for k in ("analyze", "synth")]
+    for t in threads:
+        t.start()
+    log(f"{config.PROJECT_NAME} worker запущен")
+    while not STOP.is_set():
+        STOP.wait(1)
+    for t in threads:
+        t.join(timeout=20)
+
+
+if __name__ == "__main__":
+    main()

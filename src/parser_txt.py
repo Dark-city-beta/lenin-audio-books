@@ -42,8 +42,11 @@ _SPEECH_VERB_RE = re.compile(
 
 
 def parse_txt(filepath: str) -> List[Dict]:
-    with open(filepath, "r", encoding="utf-8") as file:
-        raw_text = file.read()
+    # Кодировку определяем сами: книги часто приходят в windows-1251, KOI8-R, UTF-16
+    from src.book_import import decode_text
+    with open(filepath, "rb") as file:
+        raw_text, _enc = decode_text(file.read())
+    raw_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
 
     paragraphs = _split_into_paragraphs(raw_text)
     segments: List[Dict] = []

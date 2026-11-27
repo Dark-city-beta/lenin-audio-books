@@ -58,7 +58,8 @@ def run_job(job: dict) -> None:
     results, tail = {}, []
     last_update = 0.0
     cancelled = False
-    with open(log_path, "a", encoding="utf-8") as logf:
+    # buffering=1: строки сразу попадают в файл, бот и веб показывают живой лог, а не пустое окно до конца задания
+    with open(log_path, "a", encoding="utf-8", buffering=1) as logf:
         logf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} попытка {job['attempts']}\n")
         proc = subprocess.Popen(cmd, cwd=config.PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, bufsize=1)

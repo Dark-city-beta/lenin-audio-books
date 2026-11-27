@@ -31,8 +31,11 @@ TOKEN = json_config.get("telegram_bot_token")
 import config
 from src import jobs
 from src.delivery import split_for_telegram
+from src.book_import import import_book, BookImportError, SUPPORTED_EXTS, SUPPORTED_HINT
 
 os.makedirs(config.INPUT_DIR, exist_ok=True)
+ORIGINALS_DIR = os.path.join(config.INPUT_DIR, "_originals")
+os.makedirs(ORIGINALS_DIR, exist_ok=True)
 os.makedirs(config.OUTPUT_DIR, exist_ok=True)
 STATE_DIR = os.path.join(config.DATA_DIR, "bot_state")
 os.makedirs(STATE_DIR, exist_ok=True)
@@ -305,7 +308,7 @@ def casting_keyboard(state: dict, page: int = 0):
     buttons = []
     names = _char_names(state)
     if not names:
-        buttons.append([_btn("Сначала загрузи книгу (.fb2/.txt)", "noop")])
+        buttons.append([_btn("Сначала загрузи книгу (FB2, EPUB, TXT...)", "noop")])
     else:
         for ci in range(page * PAGE_SIZE, min(len(names), (page + 1) * PAGE_SIZE)):
             name = names[ci]
@@ -354,7 +357,7 @@ async def cmd_start(message: types.Message):
             f"Silero {config.SILERO_MODEL_ID} + Silero СНГ ({len(config.voices_in_group('silero_cis'))} голосов) + Edge | CPU\n"
             "────────────────────────\n\n"
             "Как пользоваться:\n"
-            "1. Отправь мне файл книги (.fb2 или .txt)\n"
+            "1. Отправь мне файл книги: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML или ZIP-архив с ней\n"
             "2. Бот автоматически разберёт текст, найдет персонажей и назначит роли\n"
             "3. По кнопке «🎭 Кастинг героев» можно перенастроить голоса персонажей\n"
             "4. По кнопке «🎵 Джинглы глав» можно выбрать музыкальные отбивки\n"
@@ -447,7 +450,7 @@ async def jingle_done_callback(callback: types.CallbackQuery):
 async def show_casting_menu(message: types.Message):
     state = get_state(message.from_user.id)
     if not state.get("characters"):
-        await message.answer("Сначала отправь мне файл книги (.fb2 или .txt), чтобы бот определил персонажей.")
+        await message.answer("Сначала отправь мне файл книги (FB2, EPUB, TXT, RTF, DOC, HTML или ZIP), чтобы бот определил персонажей.")
         return
     await message.answer(CASTING_TEXT, reply_markup=casting_keyboard(state))
 
@@ -689,14 +692,23 @@ async def handle_document(message: types.Message):
             await message.answer(f"Сценарий «{file_name}» ({len(script_data)} реплик) загружен! Нажми «Начать озвучку».")
             return
 
-        if not (file_name.endswith(".txt") or file_name.endswith(".fb2")):
-            await message.answer("Принимаю книги в форматах .fb2 и .txt, либо сценарий .json.")
+        if not file_name.lower().endswith(SUPPORTED_EXTS):
+            await message.answer(f"Принимаю книги в форматах {SUPPORTED_HINT}, либо сценарий .json.")
             return
 
         file_info = await bot.get_file(document.file_id)
-        downloaded_path = os.path.join(config.INPUT_DIR, file_name)
-        status_msg = await message.answer(f"Книга «{file_name}» получена, ставлю на разметку...")
-        await bot.download_file(file_info.file_path, destination=downloaded_path)
+        original_path = os.path.join(ORIGINALS_DIR, file_name)
+        status_msg = await message.answer(f"Книга «{file_name}» получена, готовлю текст...")
+        await bot.download_file(file_info.file_path, destination=original_path)
+        try:
+            imported = await asyncio.to_thread(import_book, original_path, config.INPUT_DIR, config.OUTPUT_DIR,
+                                               file_name)
+        except BookImportError as e:
+            await status_msg.edit_text(f"Книгу «{file_name}» нельзя озвучить: {e}")
+            return
+        downloaded_path = imported["path"]
+        notes = f"\n({imported['format']}: {'; '.join(imported['notes'])})" if imported["notes"] else ""
+        await status_msg.edit_text(f"Книга «{os.path.basename(downloaded_path)}» готова, ставлю на разметку...{notes}")
         state["file"] = downloaded_path
         state["script"] = None
         state["characters"] = {}
@@ -728,7 +740,7 @@ async def start_synthesis(message: types.Message):
         await message.answer("Книга ещё разбирается, подожди окончания разметки.")
         return
     if not state["file"] or not os.path.exists(state["file"]):
-        await message.answer("Сначала отправь мне файл книги (.fb2 или .txt).")
+        await message.answer("Сначала отправь мне файл книги (FB2, EPUB, TXT, RTF, DOC, HTML или ZIP).")
         return
 
     file_name = os.path.basename(state["file"])

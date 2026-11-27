@@ -34,6 +34,11 @@ from src.parser_txt import parse_txt
 from src.role_assigner import assign_roles, save_script, load_script
 from src.tts_engine import TTSEngine
 from src.assembler import AudioAssembler
+from src.book_import import import_book, text_problem, BookImportError
+
+
+class PipelineError(Exception):
+    """Задание нельзя выполнить: main() печатает причину и завершается с кодом 1."""
 
 
 def print_banner():
@@ -90,6 +95,19 @@ def run_pipeline(
 
     print_banner()
 
+    def fail(msg):
+        report("error", f"ОШИБКА: {msg}")
+        raise PipelineError(msg)
+
+    # Книги не в FB2/TXT (EPUB, DOC, RTF, HTML, ZIP) сначала переводим в FB2; бот и веб делают это при загрузке
+    if os.path.splitext(input_file)[1].lower() not in (".fb2", ".txt"):
+        try:
+            imported = import_book(input_file, config.INPUT_DIR, config.OUTPUT_DIR)
+        except BookImportError as e:
+            fail(f"книгу нельзя озвучить: {e}")
+        report("parse", f"  Книга подготовлена: {imported['path']} ({'; '.join(imported['notes'])})")
+        input_file = imported["path"]
+
     base_name = os.path.splitext(os.path.basename(input_file))[0]
     base_output = os.path.join(config.OUTPUT_DIR, base_name)
     cover_image_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_cover.jpg")
@@ -124,11 +142,13 @@ def run_pipeline(
         elif ext == ".txt":
             paragraphs = parse_txt(input_file)
         else:
-            report("error", f"Неподдерживаемый формат: {ext}")
-            return None
+            fail(f"неподдерживаемый формат: {ext}")
 
         report("parse", f"  Книга: «{book_title}» | Автор: {author}")
         report("parse", f"  Извлечено параграфов: {len(paragraphs)}")
+        problem = text_problem("\n".join(p.get("text", "") for p in paragraphs))
+        if problem:
+            fail(f"книгу нельзя озвучить: {problem}")
 
         # ─── Шаг 2: Назначение ролей ───
         report("roles", f"ЭТАП 2: Назначение ролей и голосов ({config.PROJECT_NAME})")
@@ -194,6 +214,11 @@ def run_pipeline(
             report("review", f"  python main.py \"{input_file}\" --from-script \"{config.SCRIPT_JSON_PATH}\"")
             return None
 
+    # Старый сценарий мог быть сделан из испорченного файла: не тратим время на озвучку «�»
+    problem = text_problem("\n".join(e.get("text", "") for e in script))
+    if problem:
+        fail(f"сценарий нельзя озвучить: {problem}")
+
     # ─── Шаг 3: Синтез речи на CPU ───
     report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ + Edge, {config.CPU_THREADS} потока CPU)")
 
@@ -212,6 +237,13 @@ def run_pipeline(
     # У каждого запуска своя папка частей: два одновременных запуска (бот и веб) не портят друг другу книгу
     run_dir = os.path.join(config.AUDIO_PARTS_DIR, f"run_{base_name[:40]}_{os.getpid()}_{int(time.time())}")
     generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir)
+
+    # Если после очистки текста озвучивать почти нечего, это сломанная книга, а не готовая аудиокнига
+    speakable = sum(1 for e in script if e.get("text", "").strip() and e.get("type") != "chapter_title")
+    if speakable >= 10 and len(generated_files) < 0.5 * speakable:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        fail(f"озвучено только {len(generated_files)} фрагментов из {speakable}: "
+             "текст после очистки пустой, проверь кодировку и содержимое книги")
 
     # ─── Шаг 4: Сборка аудиокниги ───
     report("assemble", f"ЭТАП 4: Сборка аудиокниги (Формат: {export_format.upper()})")
@@ -249,7 +281,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=f"{config.PROJECT_NAME} — генератор многоголосых аудиокниг"
     )
-    parser.add_argument("input_file", help="Входной файл книги (.fb2 или .txt)")
+    parser.add_argument("input_file", help="Входной файл книги (.fb2, .txt, .epub, .doc, .docx, .rtf, .html, .zip)")
     parser.add_argument(
         "--format",
         choices=["both", "mp3", "m4b"],
@@ -316,16 +348,19 @@ def main():
 
     excluded = [v.strip() for v in args.exclude.split(",") if v.strip()]
 
-    result = run_pipeline(
-        input_file=args.input_file,
-        narrator_voice=args.narrator,
-        excluded_voices=excluded,
-        review_mode=args.review,
-        from_script=args.from_script,
-        export_format=args.format,
-        jingle_style=args.jingle,
-        analysis_mode=args.mode,
-    )
+    try:
+        result = run_pipeline(
+            input_file=args.input_file,
+            narrator_voice=args.narrator,
+            excluded_voices=excluded,
+            review_mode=args.review,
+            from_script=args.from_script,
+            export_format=args.format,
+            jingle_style=args.jingle,
+            analysis_mode=args.mode,
+        )
+    except PipelineError:
+        sys.exit(1)
 
     if result is None and not args.review:
         sys.exit(1)

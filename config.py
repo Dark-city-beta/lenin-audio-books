@@ -6,8 +6,8 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.6.0"
-PROJECT_NAME = "Lenin Books 0.6"
+VERSION = "0.7.0"
+PROJECT_NAME = "Lenin Books 0.7"
 
 # --- Пути ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))

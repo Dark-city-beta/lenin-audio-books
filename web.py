@@ -9,6 +9,7 @@ from flask import Flask, render_template_string, request, jsonify, send_file
 import config
 from src.parser_fb2 import extract_fb2_metadata
 from src import jobs
+from src.book_import import import_book, BookImportError, SUPPORTED_EXTS, SUPPORTED_HINT
 
 app = Flask(__name__)
 _engine = None  # TTSEngine для сэмплов, создаётся при первом запросе
@@ -30,6 +31,7 @@ state = {
     "result_mp3": None,
     "result_m4b": None,
     "error": None,
+    "import_note": None,
     "script": None,
     "characters": [],  # list of {"name": str, "gender": str, "count": int, "voice": str}
 }
@@ -480,14 +482,14 @@ HTML_TEMPLATE = """
         <div class="card">
             <h2>1. Загрузка книги</h2>
             <div class="upload-area {{ 'has-file' if file_name }}" onclick="document.getElementById('fileInput').click()">
-                <input type="file" id="fileInput" accept=".txt,.fb2" onchange="uploadFile(this)">
+                <input type="file" id="fileInput" accept=".fb2,.epub,.txt,.rtf,.doc,.docx,.html,.htm,.zip" onchange="uploadFile(this)">
                 {% if file_name %}
                     <div>Книга загружена и разобрана:</div>
                     <div class="file-name">📘 {{ file_name }}</div>
                     <div style="color:#888; font-size:12px; margin-top:4px">Нажми чтобы загрузить другой файл</div>
                 {% else %}
                     <div style="font-size:18px; margin-bottom:8px">Нажми или перетащи файл книги</div>
-                    <div style="color:#888">Поддерживаются: .fb2 (с главами и обложкой) или .txt</div>
+                    <div style="color:#888">Поддерживаются: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML и ZIP-архив с книгой (как отдаёт royallib). Кодировка определяется сама.</div>
                 {% endif %}
             </div>
             <div id="analysisStatus" style="margin-top: 10px; font-size: 13px; color: #fcc419; {{ '' if is_analyzing else 'display:none;' }}">
@@ -495,6 +497,14 @@ HTML_TEMPLATE = """
             </div>
             {% if error and not is_running %}
             <div style="margin-top: 10px; font-size: 12px; color: #ff6b6b;">{{ error }}</div>
+            {% endif %}
+            {% if import_note and file_name %}
+            <div style="margin-top: 8px; font-size: 12px; color: #888;">ℹ️ {{ import_note }}</div>
+            {% endif %}
+            {% if file_name and not is_running and not is_analyzing %}
+            <button class="btn-action-small" style="margin-top: 10px;" onclick="resetBook()">
+                🆕 Новая книга (сбросить текущую)
+            </button>
             {% endif %}
         </div>
 
@@ -814,6 +824,14 @@ HTML_TEMPLATE = """
                 });
         }
 
+        function resetBook() {
+            if (!confirm('Сбросить текущую книгу? Готовые файлы озвучки на сервере останутся, настройки голосов тоже.')) return;
+            fetch('/reset', { method: 'POST' }).then(r => r.json()).then(d => {
+                if (d.ok) location.reload();
+                else alert('Ошибка: ' + d.error);
+            });
+        }
+
         function waitAnalysis() {
             const box = document.getElementById('analysisStatus');
             box.style.display = '';
@@ -1068,7 +1086,7 @@ HTML_TEMPLATE = """
 # ═══════════════════════════════════════════════════════════════════════════
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
 PERSISTED = ("file", "file_name", "narrator", "excluded", "export_format", "jingle_style", "analysis_mode",
-             "analysis_job", "synth_job", "loaded_analysis")
+             "analysis_job", "synth_job", "loaded_analysis", "import_note")
 
 
 def save_state() -> None:
@@ -1183,6 +1201,7 @@ def index():
         project_name=config.PROJECT_NAME,
         is_analyzing=state.get("is_analyzing", False),
         error=state.get("error"),
+        import_note=state.get("import_note"),
         stress_text=stress_text,
         stress_disputed=stress_text.count("<- проверьте"),
         excluded=state["excluded"],
@@ -1236,21 +1255,56 @@ def upload():
     f = request.files['file']
     if not f.filename:
         return jsonify(ok=False, error="Пустое имя файла")
-    if not (f.filename.endswith('.txt') or f.filename.endswith('.fb2')):
-        return jsonify(ok=False, error="Принимаю только .txt и .fb2")
+    if not f.filename.lower().endswith(SUPPORTED_EXTS):
+        return jsonify(ok=False, error=f"Принимаю книги в форматах {SUPPORTED_HINT}")
     if state.get("is_analyzing"):
         return jsonify(ok=False, error="Дождись окончания разметки предыдущей книги")
+    if state.get("is_running"):
+        return jsonify(ok=False, error="Идёт озвучка предыдущей книги: дождись её или отмени")
 
     # Только имя файла: «../» и служебные символы из имени убираем
     safe_name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.basename(f.filename)).lstrip(".") or "book.txt"
-    path = os.path.join(config.INPUT_DIR, safe_name)
-    f.save(path)
+    # Присланный файл как есть кладём в input/_originals, в работу идёт подготовленный .fb2/.txt
+    original = os.path.join(ORIGINALS_DIR, safe_name)
+    f.save(original)
+    try:
+        imported = import_book(original, config.INPUT_DIR, config.OUTPUT_DIR, display_name=safe_name)
+    except BookImportError as e:
+        return jsonify(ok=False, error=f"Книгу нельзя озвучить: {e}")
+    except Exception as e:
+        print(f"[Web] Ошибка подготовки книги {safe_name}: {e}", flush=True)
+        return jsonify(ok=False, error=f"Не удалось прочитать книгу: {e}")
 
+    _reset_book_state()
+    path = imported["path"]
     state["file"] = path
-    state["file_name"] = safe_name
-    state["error"] = None
+    state["file_name"] = os.path.basename(path)
+    state["import_note"] = f"Загружен {imported['format']}" + (": " + "; ".join(imported["notes"]) if imported["notes"] else "")
     _start_analysis(path)
-    return jsonify(ok=True, name=safe_name)
+    return jsonify(ok=True, name=state["file_name"], note=state["import_note"])
+
+
+ORIGINALS_DIR = os.path.join(config.INPUT_DIR, "_originals")
+os.makedirs(ORIGINALS_DIR, exist_ok=True)
+
+
+def _reset_book_state() -> None:
+    """Забыть текущую книгу и результат прошлой озвучки (настройки голосов и формата остаются)."""
+    state.update({
+        "file": None, "file_name": None, "script": None, "characters": [], "error": None, "import_note": None,
+        "analysis_job": None, "synth_job": None, "loaded_analysis": None,
+        "is_running": False, "is_analyzing": False, "current_stage": "Ожидание", "progress_lines": [],
+        "result_file": None, "result_mp3": None, "result_m4b": None,
+    })
+
+
+@app.route('/reset', methods=['POST'])
+def reset():
+    _sync_jobs()
+    if state.get("is_analyzing") or state.get("is_running"):
+        return jsonify(ok=False, error="Сейчас идёт разметка или озвучка: дождись её или отмени")
+    _reset_book_state()
+    return jsonify(ok=True)
 
 
 def _start_analysis(file_path: str) -> None:

@@ -39,6 +39,11 @@ class BookImportError(Exception):
     """Понятная пользователю причина, почему книгу нельзя взять в работу."""
 
 
+def _safe_xml(recover: bool = False) -> etree.XMLParser:
+    """XML из присланного файла: без внешних сущностей и сети (иначе файл мог бы подтянуть /etc/... в текст)."""
+    return etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True, recover=recover)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Кодировки
 # ═══════════════════════════════════════════════════════════════════════════
@@ -411,7 +416,7 @@ def read_epub(data: bytes) -> Dict:
     container = read("META-INF/container.xml")
     if container:
         try:
-            croot = etree.fromstring(container)
+            croot = etree.fromstring(container, _safe_xml())
             rf = croot.find(".//{*}rootfile")
             if rf is not None:
                 opf_path = rf.get("full-path")
@@ -422,7 +427,7 @@ def read_epub(data: bytes) -> Dict:
     if not opf_path:
         raise BookImportError("в EPUB нет описания книги (content.opf)")
     base_dir = os.path.dirname(opf_path)
-    opf = etree.fromstring(z.read(opf_path), etree.XMLParser(recover=True))
+    opf = etree.fromstring(z.read(opf_path), _safe_xml(recover=True))
 
     def first_text(xpath):
         el = opf.find(xpath)
@@ -485,13 +490,13 @@ def read_docx(data: bytes) -> Dict:
     book = _new_book()
     z = zipfile.ZipFile(io.BytesIO(data))
     try:
-        root = etree.fromstring(z.read("word/document.xml"))
+        root = etree.fromstring(z.read("word/document.xml"), _safe_xml())
     except KeyError:
         raise BookImportError("в DOCX нет текста документа (word/document.xml)")
     W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     heading_styles = set()
     try:
-        styles = etree.fromstring(z.read("word/styles.xml"))
+        styles = etree.fromstring(z.read("word/styles.xml"), _safe_xml())
         for s in styles.iter(W + "style"):
             name = s.find(W + "name")
             nm = (name.get(W + "val") if name is not None else "") or ""
@@ -519,7 +524,7 @@ def read_docx(data: bytes) -> Dict:
         else:
             book["blocks"].append(("empty", ""))
     try:
-        core = etree.fromstring(z.read("docProps/core.xml"))
+        core = etree.fromstring(z.read("docProps/core.xml"), _safe_xml())
         t = core.find(".//{http://purl.org/dc/elements/1.1/}title")
         a = core.find(".//{http://purl.org/dc/elements/1.1/}creator")
         book["title"] = _norm(t.text) if t is not None and t.text else ""

@@ -105,6 +105,22 @@ fb2_broken = fb2_bad.decode("cp1251").encode("utf-8").decode("utf-8")
 fb2_broken = "".join("�" if "а" <= c.lower() <= "я" else c for c in fb2_broken).encode("utf-8")
 run("fb2 после calibre (знаки �)", "a.fb2", fb2_broken, expect_error=True)
 
+buf = io.BytesIO()
+xxe = ('<?xml version="1.0"?><!DOCTYPE p [<!ENTITY x SYSTEM "file:///etc/hostname">]>'
+       '<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+       '<metadata><dc:title>&x;</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" '
+       'media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>')
+with zipfile.ZipFile(buf, "w") as z:
+    z.writestr("mimetype", "application/epub+zip")
+    z.writestr("OEBPS/content.opf", xxe)
+    z.writestr("OEBPS/c1.xhtml", html.replace("windows-1251", "utf-8"))
+r = run("epub с внешней сущностью (XXE)", "x.epub", buf.getvalue())
+if r:
+    with open("/etc/hostname") as f:
+        host = f.read().strip()
+    title = extract_fb2_metadata(r["path"])["title"]
+    check("XXE: файл сервера не попал в книгу", host not in title, repr(title))
+
 enc = decode_text("Привет, мир. Ёжик в тумане. ".encode("cp1251") * 20)[1]
 check("короткий текст cp1251 не путается с Mac", enc == "cp1251", enc)
 enc = decode_text("Привет, мир. ".encode("cp1251") * 20)[1]

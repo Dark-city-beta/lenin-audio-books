@@ -111,8 +111,13 @@ class AudioAssembler:
         book_title: Optional[str] = None,
         author: Optional[str] = None,
         jingle_style: str = "none",
+        speed: float = 1.0,
     ) -> Dict[str, Optional[str]]:
-        """Собирает книгу. Возвращает {"mp3": путь|None, "m4b": путь|None, "chapters": путь, "duration_sec": float}."""
+        """Собирает книгу. Возвращает {"mp3": путь|None, "m4b": путь|None, "chapters": путь, "duration_sec": float}.
+
+        speed: скорость чтения. Книга собирается в обычном темпе, а ffmpeg (atempo) меняет темп при экспорте,
+        не трогая высоту голоса; время глав пересчитывается, отбивки заранее растягиваются обратно и звучат как есть."""
+        speed = config.normalize_speed(speed)
         base_no_ext = os.path.splitext(base_output_path)[0]
         mp3_path, m4b_path = f"{base_no_ext}.mp3", f"{base_no_ext}.m4b"
         wav_path = f"{base_no_ext}.assembling.wav"
@@ -141,6 +146,9 @@ class AudioAssembler:
                 fade = min(int(self.sample_rate * 0.4), len(jingle))
                 jingle[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
                 jingle = np.concatenate([jingle, np.zeros(int(self.sample_rate * 0.5), dtype=np.float32)])
+                if speed != 1.0:
+                    # общий atempo при экспорте ускорит всё, поэтому отбивку заранее замедляем на столько же
+                    jingle = self._stretch(jingle, 1.0 / speed, base_no_ext)
 
         sr = self.sample_rate
         written = 0  # сэмплов
@@ -182,6 +190,11 @@ class AudioAssembler:
         if not chapters:
             chapters.append({"title": book_title, "start_ms": 0, "end_ms": total_ms})
         chapters = self._merge_heading_only(chapters)
+        if speed != 1.0:  # время глав и длительность в готовом файле, уже после смены темпа
+            chapters = [dict(ch, start_ms=round(ch["start_ms"] / speed), end_ms=round(ch["end_ms"] / speed)) for ch in chapters]
+            total_ms = round(total_ms / speed)
+            chapters[-1]["end_ms"] = total_ms
+            print(f"  Скорость чтения: {config.speed_label(speed)}", flush=True)
 
         with open(chapters_path, "w", encoding="utf-8") as f:
             json.dump({"title": book_title, "author": author, "duration_ms": total_ms, "chapters": chapters}, f, ensure_ascii=False, indent=1)
@@ -196,12 +209,12 @@ class AudioAssembler:
         try:
             if export_format in ("mp3", "both"):
                 print(f"  Экспорт MP3 ({self.mp3_bitrate}, моно): {mp3_path}", flush=True)
-                if self._ffmpeg_export(wav_path, mp3_path, meta_file, cover_image_path if has_cover else None, "mp3"):
+                if self._ffmpeg_export(wav_path, mp3_path, meta_file, cover_image_path if has_cover else None, "mp3", speed):
                     results["mp3"] = mp3_path
                     print(f"  [MP3 ГОТОВ] {os.path.getsize(mp3_path) / 1048576:.1f} МБ", flush=True)
             if export_format in ("m4b", "both"):
                 print(f"  Формирование M4B с оглавлением ({len(chapters)} глав)...", flush=True)
-                if self._ffmpeg_export(wav_path, m4b_path, meta_file, cover_image_path if has_cover else None, "m4b"):
+                if self._ffmpeg_export(wav_path, m4b_path, meta_file, cover_image_path if has_cover else None, "m4b", speed):
                     results["m4b"] = m4b_path
                     print(f"  [M4B ГОТОВ] Аудиокнига M4B собрана: {m4b_path} ({os.path.getsize(m4b_path) / 1048576:.1f} МБ)", flush=True)
         finally:
@@ -231,11 +244,32 @@ class AudioAssembler:
 
     # ─── Экспорт ───────────────────────────────────────────────────────
 
-    def _ffmpeg_export(self, wav_path: str, out_path: str, meta_file: str, cover: Optional[str], kind: str) -> bool:
+    def _stretch(self, data: np.ndarray, tempo: float, tmp_base: str) -> np.ndarray:
+        """Меняет темп звука в tempo раз без смены высоты (ffmpeg atempo). При сбое возвращает звук как был."""
+        src, dst = f"{tmp_base}.stretch_in.wav", f"{tmp_base}.stretch_out.wav"
+        try:
+            sf.write(src, data, self.sample_rate, subtype="PCM_16")
+            proc = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-af", f"atempo={tempo:.6f}", dst],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if proc.returncode == 0 and os.path.exists(dst):
+                return self._read_mono(dst)
+            print(f"  [ПРЕДУПРЕЖДЕНИЕ] не удалось поменять темп отбивки: {proc.stderr[-200:]}", flush=True)
+            return data
+        finally:
+            for p in (src, dst):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    def _ffmpeg_export(self, wav_path: str, out_path: str, meta_file: str, cover: Optional[str], kind: str,
+                       speed: float = 1.0) -> bool:
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path, "-i", meta_file]
         if cover:
             cmd += ["-i", cover]
         cmd += ["-map", "0:a", "-map_metadata", "1", "-map_chapters", "1"]
+        if speed != 1.0:
+            cmd += ["-af", f"atempo={speed:.4f}"]
         if cover:
             cmd += ["-map", "2:v", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
         if kind == "mp3":

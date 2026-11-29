@@ -77,6 +77,7 @@ def run_pipeline(
     jingle_style: str = "none",
     analysis_mode: str = "hybrid",
     progress_callback=None,
+    speed: float = 1.0,
 ):
     """
     Основной пайплайн генерации аудиокниги Lenin Books 0.3.
@@ -87,6 +88,7 @@ def run_pipeline(
         excluded_voices = []
     if export_format is None:
         export_format = getattr(config, "DEFAULT_EXPORT_FORMAT", "both")
+    speed = config.normalize_speed(speed)
 
     def report(stage, msg):
         print(msg, flush=True)
@@ -246,7 +248,7 @@ def run_pipeline(
              "текст после очистки пустой, проверь кодировку и содержимое книги")
 
     # ─── Шаг 4: Сборка аудиокниги ───
-    report("assemble", f"ЭТАП 4: Сборка аудиокниги (Формат: {export_format.upper()})")
+    report("assemble", f"ЭТАП 4: Сборка аудиокниги (Формат: {export_format.upper()}, скорость: {config.speed_label(speed)})")
 
     cover_to_use = cover_image_path if os.path.exists(cover_image_path) else None
 
@@ -259,6 +261,7 @@ def run_pipeline(
         book_title=book_title,
         author=author,
         jingle_style=jingle_style,
+        speed=speed,
     )
 
     if not (results.get("mp3") or results.get("m4b")):
@@ -332,6 +335,13 @@ def main():
         help="Режим анализа: heuristic (парсер) или hybrid (парсер + CPU LLM)",
     )
 
+    parser.add_argument(
+        "--speed",
+        type=float,
+        default=getattr(config, "DEFAULT_SPEED", 1.0),
+        help=f"Скорость чтения, {config.SPEED_MIN}-{config.SPEED_MAX} (1.0 обычная, 1.2 на 20%% быстрее); высота голоса не меняется",
+    )
+
     args = parser.parse_args()
 
     if not os.path.exists(args.input_file):
@@ -358,6 +368,7 @@ def main():
             export_format=args.format,
             jingle_style=args.jingle,
             analysis_mode=args.mode,
+            speed=args.speed,
         )
     except PipelineError:
         sys.exit(1)

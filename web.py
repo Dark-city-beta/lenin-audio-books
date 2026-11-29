@@ -22,6 +22,7 @@ state = {
     "excluded": set(),
     "export_format": getattr(config, "DEFAULT_EXPORT_FORMAT", "both"),
     "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
+    "speed": config.DEFAULT_SPEED,
     "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
     "is_running": False,
     "is_analyzing": False,
@@ -387,6 +388,14 @@ HTML_TEMPLATE = """
         }
         .format-radio-label:hover { border-color: #ff6b6b; }
         .format-radio-label input { accent-color: #ff6b6b; width: 18px; height: 18px; }
+        .speed-box { margin-top: 18px; padding: 12px 14px; border-radius: 8px; background: #252545; border: 1px solid #3d3d6b; }
+        .speed-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+        .speed-value { color: #fcc419; font-weight: 600; }
+        .speed-box input[type=range] { width: 100%; accent-color: #ff6b6b; margin: 12px 0 2px; }
+        .speed-ticks { position: relative; height: 16px; color: #888; font-size: 11px; }
+        .speed-ticks span { position: absolute; top: 0; white-space: nowrap; }
+        .speed-ticks .tick-one { transform: translateX(-50%); color: #bbb; }
+        .speed-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
         .jingle-item {
             display: flex;
             align-items: center;
@@ -734,7 +743,7 @@ HTML_TEMPLATE = """
 
         <!-- 5. Выбор выходного формата -->
         <div class="card">
-            <h2>5. Выбор выходного формата</h2>
+            <h2>5. Формат и скорость чтения</h2>
             <div style="display: flex; flex-direction: column; gap: 8px;">
                 <label class="format-radio-label">
                     <input type="radio" name="formatRadio" value="both" {{ 'checked' if export_format == 'both' }} onchange="setFormat('both')">
@@ -757,6 +766,29 @@ HTML_TEMPLATE = """
                         <div style="color: #888; font-size: 12px;">Специализированный контейнер аудиокниг (Smart AudioBook Player, Apple Books)</div>
                     </div>
                 </label>
+            </div>
+
+            <div class="speed-box">
+                <div class="speed-head">
+                    <b>⏱ Скорость чтения</b>
+                    <span class="speed-value" id="speedValue">{{ speed_text }}</span>
+                </div>
+                <input type="range" id="speedRange" min="{{ speed_min }}" max="{{ speed_max }}" step="{{ speed_step }}" value="{{ speed }}"
+                       oninput="showSpeed(this.value)" onchange="setSpeed(this.value)" {{ 'disabled' if is_running }}>
+                <div class="speed-ticks">
+                    <span style="left: 0;">{{ speed_min }}×</span>
+                    <span class="tick-one" style="left: {{ speed_one_pct }}%;">▲ 1× обычная</span>
+                    <span style="right: 0;">{{ speed_max }}×</span>
+                </div>
+                <div style="color: #888; font-size: 12px; margin-top: 8px;">
+                    Голос не становится выше или ниже, меняется только темп, паузы между репликами тоже. Отбивки между главами звучат как есть.
+                    Уже озвученные фразы берутся из кэша, поэтому пересобрать книгу на другой скорости можно быстро.
+                </div>
+                <div class="speed-actions">
+                    <button class="btn-play" onclick="playSpeedSample()">▶ Послушать рассказчика на этой скорости</button>
+                    <button class="btn-play" onclick="resetSpeed()" {{ 'disabled' if is_running }}>↺ Обычная скорость</button>
+                </div>
+                <div id="speed-player" style="padding: 0 4px;"></div>
             </div>
         </div>
 
@@ -880,6 +912,48 @@ HTML_TEMPLATE = """
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ jingle: style })
             });
+        }
+
+        function speedText(v) {
+            v = Math.round(parseFloat(v) * 100) / 100;
+            if (Math.abs(v - 1) < 0.001) return 'обычная (1×)';
+            const pct = Math.round(Math.abs(v - 1) * 100);
+            return v + '× (' + (v > 1 ? 'быстрее' : 'медленнее') + ' на ' + pct + '%)';
+        }
+
+        function showSpeed(v) {
+            document.getElementById('speedValue').textContent = speedText(v);
+            const a = document.querySelector('#speed-player audio');
+            if (a) a.playbackRate = parseFloat(v);
+        }
+
+        function setSpeed(v) {
+            showSpeed(v);
+            fetch('/set_speed', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ speed: parseFloat(v) })
+            }).then(r => r.json()).then(d => {
+                if (!d.ok) { alert(d.error); return; }
+                document.getElementById('speedRange').value = d.speed;
+                showSpeed(d.speed);
+            });
+        }
+
+        function resetSpeed() {
+            document.getElementById('speedRange').value = 1;
+            setSpeed(1);
+        }
+
+        function playSpeedSample() {
+            // Браузер меняет темп так же, как сборка: без смены высоты голоса (preservesPitch)
+            const box = document.getElementById('speed-player');
+            box.innerHTML = '<audio controls autoplay style="width:100%; margin-top:8px;" src="/sample/{{ narrator }}"></audio>';
+            const a = box.querySelector('audio');
+            a.preservesPitch = true;
+            a.playbackRate = parseFloat(document.getElementById('speedRange').value);
+            a.addEventListener('play', () => { a.playbackRate = parseFloat(document.getElementById('speedRange').value); });
+            a.play().catch(() => {});
         }
 
         function setAnalysisMode(mode) {
@@ -1085,7 +1159,7 @@ HTML_TEMPLATE = """
 # Состояние веба: сохраняется в data/web_state.json, задания выполняет worker
 # ═══════════════════════════════════════════════════════════════════════════
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
-PERSISTED = ("file", "file_name", "narrator", "excluded", "export_format", "jingle_style", "analysis_mode",
+PERSISTED = ("file", "file_name", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode",
              "analysis_job", "synth_job", "loaded_analysis", "import_note")
 
 
@@ -1107,6 +1181,7 @@ def load_state() -> None:
         return
     state.update({k: saved[k] for k in PERSISTED if k in saved})
     state["excluded"] = set(state.get("excluded") or [])
+    state["speed"] = config.normalize_speed(state.get("speed", config.DEFAULT_SPEED))
     if state.get("narrator") not in config.VOICE_CATALOG:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
     if state.get("file") and os.path.exists(_script_path(state["file"])):
@@ -1208,6 +1283,10 @@ def index():
         export_format=state["export_format"],
         jingle_style=state["jingle_style"],
         jingles=getattr(config, "JINGLE_STYLES", {}),
+        speed=f"{state['speed']:g}",
+        speed_text=config.speed_label(state["speed"]),
+        speed_min=f"{config.SPEED_MIN:g}", speed_max=f"{config.SPEED_MAX:g}", speed_step=f"{config.SPEED_STEP:g}",
+        speed_one_pct=f"{(1.0 - config.SPEED_MIN) / (config.SPEED_MAX - config.SPEED_MIN) * 100:.1f}",
         analysis_mode=state["analysis_mode"],
         is_running=state["is_running"],
         current_stage=state["current_stage"],
@@ -1236,6 +1315,17 @@ def set_jingle():
         state["jingle_style"] = j
         return jsonify(ok=True, jingle=j)
     return jsonify(ok=False, error="Неизвестный стиль джингла")
+
+
+@app.route('/set_speed', methods=['POST'])
+def set_speed():
+    raw = (request.json or {}).get("speed")
+    try:
+        float(raw)
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="Скорость должна быть числом")
+    state["speed"] = config.normalize_speed(raw)
+    return jsonify(ok=True, speed=state["speed"], label=config.speed_label(state["speed"]))
 
 
 @app.route('/set_analysis_mode', methods=['POST'])
@@ -1476,6 +1566,7 @@ def start():
         "synth", "web", state["file"],
         {"narrator": state["narrator"], "format": state.get("export_format", "both"),
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
+         "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
     )

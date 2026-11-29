@@ -178,6 +178,36 @@ WEB_PUBLIC_URL = "http://192.168.31.200:5000"
 ENABLE_THOUGHT_EFFECT = True    # Акустический low-pass фильтр для мыслей персонажей
 ENABLE_ACCENT_NORMALIZER = True # Нормализация чисел, дат и контекстных ударений
 
+# --- Скорость чтения ---
+# Готовая книга ускоряется или замедляется при сборке (ffmpeg atempo): высота голоса и тембр не меняются,
+# паузы меняются вместе с речью, отбивки между главами звучат как есть. Кэш озвученных фраз не сбрасывается.
+DEFAULT_SPEED = 1.0
+SPEED_MIN = 0.7
+SPEED_MAX = 1.5
+SPEED_STEP = 0.05
+
+
+def normalize_speed(value) -> float:
+    """Скорость из бота, веба или командной строки: число в пределах SPEED_MIN..SPEED_MAX, шаг SPEED_STEP."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_SPEED
+    if v != v:  # NaN
+        return DEFAULT_SPEED
+    v = min(SPEED_MAX, max(SPEED_MIN, v))
+    return round(round(v / SPEED_STEP) * SPEED_STEP, 2)
+
+
+def speed_label(value) -> str:
+    """1.0 -> «обычная», 1.2 -> «1.2× (быстрее на 20%)»."""
+    v = normalize_speed(value)
+    if abs(v - 1.0) < 1e-9:
+        return "обычная (1×)"
+    pct = round(abs(v - 1.0) * 100)
+    return f"{v:g}× ({'быстрее' if v > 1 else 'медленнее'} на {pct}%)"
+
+
 # --- Музыкальные джинглы между главами ---
 DEFAULT_JINGLE_STYLE = "none"  # "none", "classic", "scifi", "detective", "tale"
 JINGLE_STYLES = {

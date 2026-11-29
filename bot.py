@@ -117,7 +117,7 @@ def _get_tts_engine():
 
 # --- Состояние пользователей: в памяти + data/bot_state/<id>.json (переживает перезапуск) ---
 user_state = {}
-PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "analysis_mode", "characters")
+PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode", "characters")
 
 
 def _default_state() -> dict:
@@ -127,6 +127,7 @@ def _default_state() -> dict:
         "excluded": set(),
         "export_format": getattr(config, "DEFAULT_EXPORT_FORMAT", "both"),
         "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
+        "speed": config.DEFAULT_SPEED,
         "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
         "script": None,
         "characters": {},
@@ -145,6 +146,7 @@ def get_state(user_id: int) -> dict:
                 saved = json.load(f)
             st.update({k: saved[k] for k in PERSISTED if k in saved})
             st["excluded"] = set(st.get("excluded") or [])
+            st["speed"] = config.normalize_speed(st.get("speed", config.DEFAULT_SPEED))
             if st["narrator"] not in config.VOICE_CATALOG:
                 st["narrator"] = config.DEFAULT_NARRATOR_VOICE
             if st.get("file") and os.path.exists(_script_path(st["file"])):
@@ -183,10 +185,44 @@ def main_keyboard():
             [KeyboardButton(text="Начать озвучку")],
             [KeyboardButton(text="🎭 Кастинг героев"), KeyboardButton(text="🎵 Джинглы глав")],
             [KeyboardButton(text="Выбор формата"), KeyboardButton(text="Каталог голосов")],
-            [KeyboardButton(text="Статус")],
+            [KeyboardButton(text="⏱ Скорость чтения"), KeyboardButton(text="Статус")],
         ],
         resize_keyboard=True,
     )
+
+
+SPEED_PRESETS = (0.8, 1.0, 1.2, 1.5)
+
+
+def speed_scale(speed: float) -> str:
+    """Шкала для сообщения: 0.7× ▱▱▰▱▱▱ 1.5×, бегунок стоит на текущей скорости."""
+    steps = round((config.SPEED_MAX - config.SPEED_MIN) / config.SPEED_STEP)
+    pos = round((config.normalize_speed(speed) - config.SPEED_MIN) / config.SPEED_STEP)
+    cells = 12
+    at = round(pos * (cells - 1) / steps) if steps else 0
+    bar = "".join("●" if i == at else "─" for i in range(cells))
+    return f"{config.SPEED_MIN:g}× {bar} {config.SPEED_MAX:g}×"
+
+
+def speed_text(speed: float) -> str:
+    return (
+        "⏱ Скорость чтения\n"
+        "────────────────────────\n\n"
+        f"{speed_scale(speed)}\n"
+        f"Сейчас: {config.speed_label(speed)}\n\n"
+        "Голос не становится выше или ниже, меняется только темп. "
+        "Действует на следующую озвучку; уже озвученные фразы берутся из кэша, поэтому пересборка на другой скорости идёт быстро."
+    )
+
+
+def speed_keyboard(speed: float):
+    speed = config.normalize_speed(speed)
+    presets = [_btn(f"{'✅ ' if abs(speed - p) < 1e-9 else ''}{p:g}×", f"spd:{p:g}") for p in SPEED_PRESETS]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("➖ медленнее", "spd:-"), _btn(f"{speed:g}×", "spd:="), _btn("быстрее ➕", "spd:+")],
+        presets,
+        [_btn(" Готово", "spd:done")],
+    ])
 
 
 def format_keyboard(current_fmt: str):
@@ -360,7 +396,7 @@ async def cmd_start(message: types.Message):
             "1. Отправь мне файл книги: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML или ZIP-архив с ней\n"
             "2. Бот автоматически разберёт текст, найдет персонажей и назначит роли\n"
             "3. По кнопке «🎭 Кастинг героев» можно перенастроить голоса персонажей\n"
-            "4. По кнопке «🎵 Джинглы глав» можно выбрать музыкальные отбивки\n"
+            "4. По кнопке «🎵 Джинглы глав» можно выбрать музыкальные отбивки, по «⏱ Скорость чтения» темп\n"
             "5. Нажми «Начать озвучку» и получи готовую аудиокнигу!"
         )
         await message.answer(text, reply_markup=main_keyboard())
@@ -444,6 +480,39 @@ async def jingle_done_callback(callback: types.CallbackQuery):
     jstyles = getattr(config, "JINGLE_STYLES", {})
     await callback.answer("Стиль джингла сохранён!")
     await callback.message.edit_text(f"Отбивки глав: {jstyles.get(j_id, {}).get('name', j_id)}")
+
+
+@dp.message(F.text == "⏱ Скорость чтения")
+async def choose_speed(message: types.Message):
+    speed = get_state(message.from_user.id).get("speed", config.DEFAULT_SPEED)
+    await message.answer(speed_text(speed), reply_markup=speed_keyboard(speed))
+
+
+@dp.callback_query(F.data.startswith("spd:"))
+async def speed_callback(callback: types.CallbackQuery):
+    state = get_state(callback.from_user.id)
+    cur = config.normalize_speed(state.get("speed", config.DEFAULT_SPEED))
+    arg = callback.data.split(":", 1)[1]
+    if arg == "done":
+        await callback.answer("Скорость сохранена")
+        await callback.message.edit_text(f"Скорость чтения: {config.speed_label(cur)}")
+        return
+    if arg == "=":
+        await callback.answer(config.speed_label(cur))
+        return
+    if arg in ("+", "-"):
+        new = config.normalize_speed(cur + (config.SPEED_STEP if arg == "+" else -config.SPEED_STEP))
+    else:
+        new = config.normalize_speed(arg)
+    if new == cur:
+        await callback.answer("Это уже предел шкалы" if arg in ("+", "-") else config.speed_label(cur))
+        return
+    state["speed"] = new
+    await callback.answer(config.speed_label(new))
+    try:
+        await callback.message.edit_text(speed_text(new), reply_markup=speed_keyboard(new))
+    except Exception:
+        pass
 
 
 @dp.message(F.text == "🎭 Кастинг героев")
@@ -750,6 +819,7 @@ async def start_synthesis(message: types.Message):
         "synth", "bot", state["file"],
         {"narrator": state["narrator"], "format": state.get("export_format", "both"),
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
+         "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
         user_id=uid, chat_id=message.chat.id, message_id=status_msg.message_id,
@@ -887,6 +957,7 @@ async def get_status(message: types.Message):
         f"Рассказчик: {nname} ⭐\n"
         f"Формат: {state.get('export_format', 'both').upper()}\n"
         f"Джинглы глав: {jname}\n"
+        f"Скорость чтения: {config.speed_label(state.get('speed', config.DEFAULT_SPEED))}\n"
         f"Разметка персонажей: {'парсер + Qwen' if state.get('analysis_mode', 'hybrid') == 'hybrid' else 'только парсер'}\n"
     )
     await message.answer(text)

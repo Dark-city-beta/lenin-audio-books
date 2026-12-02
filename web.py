@@ -44,6 +44,7 @@ HTML_TEMPLATE = """
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ project_name }}: студия аудиокниг</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -484,7 +485,7 @@ HTML_TEMPLATE = """
 </head>
 <body>
     <div class="container">
-        <h1>📖 {{ project_name }}</h1>
+        <h1><img src="/favicon.svg" alt="" width="40" height="40" style="border-radius: 8px;"> {{ project_name }}</h1>
         <p class="subtitle">Студия многоголосой озвучки | Интерактивный кастинг и редактор сценария | CPU Mode (0% GPU)</p>
 
         <!-- 1. Загрузка книги -->
@@ -1502,6 +1503,19 @@ def download_script():
     if os.path.exists(script_path):
         return send_file(script_path, as_attachment=True, download_name=os.path.basename(script_path))
     return "Сценарий не найден", 404
+
+
+ICON_PATH = os.path.join(config.PROJECT_ROOT, "assets", "lenin_icon.svg")
+
+
+@app.route('/favicon.svg')
+@app.route('/favicon.ico')
+def favicon():
+    # Векторная иконка проекта (профиль Ленина); /favicon.ico тоже отдаёт SVG для браузеров, что просят его по умолчанию
+    if os.path.exists(ICON_PATH):
+        resp = send_file(ICON_PATH, mimetype="image/svg+xml", max_age=86400)
+        return resp
+    return "Not found", 404
 
 
 @app.route('/sample_jingle/<style>')

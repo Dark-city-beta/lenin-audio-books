@@ -1,15 +1,12 @@
 import os
 import re
-import sys
 import json
 
 
-import html
 import time
 import urllib.request
 from flask import Flask, render_template_string, request, jsonify, send_file
 import config
-from src.parser_fb2 import extract_fb2_metadata
 from src import jobs
 from src.book_import import import_book, BookImportError, SUPPORTED_EXTS, SUPPORTED_HINT
 
@@ -533,11 +530,11 @@ HTML_TEMPLATE = """
                         </thead>
                         <tbody id="scriptTableBody">
                             {% for item in script[:150] %}
-                            <tr id="row-{{ loop.index0 }}">
+                            <tr>
                                 <td class="idx">{{ loop.index }}</td>
                                 <td class="{{ 'spk-narr' if item.type == 'narrator' else 'spk-char' }}">{{ item.speaker or 'Рассказчик' }}</td>
                                 <td>
-                                    <select class="casting-select small" onchange="updateLineVoice({{ loop.index0 }}, this.value)">
+                                    <select class="casting-select small" onchange="updateLineVoice(this, this.value)">
                                         {% for gid, ginfo in voice_groups.items() %}
                                         <optgroup label="{{ ginfo.name }}">
                                             {% for vid, info in voices.items() if info.group == gid %}
@@ -547,8 +544,8 @@ HTML_TEMPLATE = """
                                         {% endfor %}
                                     </select>
                                 </td>
-                                <td><input type="text" class="script-text-input" value="{{ item.text }}" onchange="updateLineText({{ loop.index0 }}, this.value)"></td>
-                                <td><button class="btn-x" onclick="deleteLine({{ loop.index0 }})" title="Удалить реплику">✕</button></td>
+                                <td><input type="text" class="script-text-input" value="{{ item.text }}" onchange="updateLineText(this, this.value)"></td>
+                                <td><button class="btn-x" onclick="deleteLine(this)" title="Удалить реплику">✕</button></td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -1002,33 +999,43 @@ HTML_TEMPLATE = """
             });
         }
 
-        function updateLineText(index, text) {
-            fetch('/update_script_line', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ index: index, text: text })
+        // Номер реплики берём из текущего положения строки: после удаления строк номера сдвигаются
+        function lineIndex(el) {
+            const tr = el.closest('tr');
+            return Array.prototype.indexOf.call(tr.parentNode.children, tr);
+        }
+
+        function renumberLines() {
+            document.querySelectorAll('#scriptTableBody tr').forEach((tr, i) => {
+                const c = tr.querySelector('td.idx');
+                if (c) c.textContent = i + 1;
             });
         }
 
-        function updateLineVoice(index, voice) {
-            fetch('/update_script_line', {
+        function postLine(url, payload) {
+            return fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ index: index, voice: voice })
-            });
-        }
-
-        function deleteLine(index) {
-            if (!confirm('Удалить эту строку из сценария?')) return;
-            fetch('/delete_script_line', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ index: index })
+                body: JSON.stringify(payload)
             }).then(r => r.json()).then(data => {
-                if (data.ok) {
-                    const row = document.getElementById('row-' + index);
-                    if (row) row.remove();
-                }
+                if (!data.ok) alert(data.error || 'Не удалось сохранить, обнови страницу');
+                return data;
+            });
+        }
+
+        function updateLineText(el, text) {
+            postLine('/update_script_line', { index: lineIndex(el), text: text });
+        }
+
+        function updateLineVoice(el, voice) {
+            postLine('/update_script_line', { index: lineIndex(el), voice: voice });
+        }
+
+        function deleteLine(el) {
+            if (!confirm('Удалить эту строку из сценария?')) return;
+            const tr = el.closest('tr');
+            postLine('/delete_script_line', { index: lineIndex(el) }).then(data => {
+                if (data.ok) { tr.remove(); renumberLines(); }
             });
         }
 
@@ -1384,9 +1391,24 @@ def sysinfo():
     return jsonify(mem=mem, cpu=cpu, ip=request.host.split(":")[0], llm=_llm_online())
 
 
+def _json_body() -> dict:
+    """Тело запроса как словарь; кривой JSON или чужой Content-Type не роняет обработчик."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _line_index(data: dict):
+    """Номер реплики сценария, если он целый и в пределах; иначе None."""
+    idx = data.get("index")
+    script = state.get("script") or []
+    if isinstance(idx, bool) or not isinstance(idx, int) or not 0 <= idx < len(script):
+        return None
+    return idx
+
+
 @app.route('/set_format', methods=['POST'])
 def set_format():
-    fmt = request.json.get("format", "both")
+    fmt = _json_body().get("format", "both")
     if fmt in ("both", "mp3", "m4b"):
         state["export_format"] = fmt
         return jsonify(ok=True, format=fmt)
@@ -1395,7 +1417,7 @@ def set_format():
 
 @app.route('/set_jingle', methods=['POST'])
 def set_jingle():
-    j = request.json.get("jingle", "none")
+    j = _json_body().get("jingle", "none")
     if j in getattr(config, "JINGLE_STYLES", {}):
         state["jingle_style"] = j
         return jsonify(ok=True, jingle=j)
@@ -1404,7 +1426,7 @@ def set_jingle():
 
 @app.route('/set_speed', methods=['POST'])
 def set_speed():
-    raw = (request.json or {}).get("speed")
+    raw = _json_body().get("speed")
     try:
         float(raw)
     except (TypeError, ValueError):
@@ -1415,14 +1437,14 @@ def set_speed():
 
 @app.route('/set_series', methods=['POST'])
 def set_series():
-    name = re.sub(r"\s+", " ", str((request.json or {}).get("series", ""))).strip()[:100]
+    name = re.sub(r"\s+", " ", str(_json_body().get("series", ""))).strip()[:100]
     state["series"] = name
     return jsonify(ok=True, series=name)
 
 
 @app.route('/set_analysis_mode', methods=['POST'])
 def set_analysis_mode():
-    m = request.json.get("mode", "hybrid")
+    m = _json_body().get("mode", "hybrid")
     if m in ("heuristic", "hybrid"):
         state["analysis_mode"] = m
         return jsonify(ok=True, mode=m)
@@ -1531,7 +1553,7 @@ def stress_route():
     from src import stress as stress_dict
     if request.method == 'GET':
         return jsonify(ok=True, text=stress_dict.read_text(state["file"]))
-    text = (request.json or {}).get("text", "")
+    text = _json_body().get("text", "")
     stress_dict.write_text(state["file"], text)
     return jsonify(ok=True, **_stress_check(text))
 
@@ -1557,7 +1579,7 @@ def stress_common_route():
     from src import stress as stress_dict
     if request.method == 'GET':
         return jsonify(ok=True, text=stress_dict.read_common())
-    text = (request.json or {}).get("text", "")
+    text = _json_body().get("text", "")
     if len(text) > 2_000_000:
         return jsonify(ok=False, error="Слишком большой словарь")
     stress_dict.write_common(text)
@@ -1571,7 +1593,7 @@ def _save_script() -> None:
 
 @app.route('/update_character_voice', methods=['POST'])
 def update_character_voice():
-    data = request.json or {}
+    data = _json_body()
     char_name, new_voice = data.get("character"), data.get("voice")
     if not char_name or not new_voice or new_voice not in config.VOICE_CATALOG:
         return jsonify(ok=False, error="Некорректные параметры")
@@ -1591,11 +1613,11 @@ def update_character_voice():
 
 @app.route('/update_script_line', methods=['POST'])
 def update_script_line():
-    data = request.json or {}
-    idx = data.get("index")
-    if idx is None or not state.get("script") or idx >= len(state["script"]):
-        return jsonify(ok=False, error="Неверный индекс")
-    if "text" in data:
+    data = _json_body()
+    idx = _line_index(data)
+    if idx is None:
+        return jsonify(ok=False, error="Неверный номер реплики, обнови страницу")
+    if isinstance(data.get("text"), str):
         state["script"][idx]["text"] = data["text"]
     if "voice" in data and data["voice"] in config.VOICE_CATALOG:
         state["script"][idx]["voice"] = data["voice"]
@@ -1605,10 +1627,9 @@ def update_script_line():
 
 @app.route('/delete_script_line', methods=['POST'])
 def delete_script_line():
-    data = request.json or {}
-    idx = data.get("index")
-    if idx is None or not state.get("script") or idx >= len(state["script"]):
-        return jsonify(ok=False, error="Неверный индекс")
+    idx = _line_index(_json_body())
+    if idx is None:
+        return jsonify(ok=False, error="Неверный номер реплики, обнови страницу")
     state["script"].pop(idx)
     _save_script()
     return jsonify(ok=True)

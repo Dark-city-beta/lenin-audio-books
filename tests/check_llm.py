@@ -11,6 +11,8 @@ from src.parser_fb2 import parse_fb2
 from src.role_assigner import assign_roles
 from src.llm_dialog_tagger import refine_dialogues, suggest_stresses
 
+if len(sys.argv) < 2:
+    sys.exit("Укажи книгу: venv/bin/python3 tests/check_llm.py input/книга.txt [макс. строк вывода]")
 path = sys.argv[1]
 show = int(sys.argv[2]) if len(sys.argv) > 2 else 40
 paras = parse_fb2(path) if path.endswith(".fb2") else parse_txt(path)

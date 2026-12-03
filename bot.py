@@ -9,14 +9,13 @@ import os
 import re
 import json
 import traceback
-import subprocess
 from urllib.parse import quote
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import (
     ReplyKeyboardMarkup, KeyboardButton,
     InlineKeyboardMarkup, InlineKeyboardButton,
-    FSInputFile,
+    FSInputFile, ErrorEvent,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -776,15 +775,31 @@ async def handle_document(message: types.Message):
         # Только имя файла: «../» и служебные символы из имени убираем
         file_name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.basename(document.file_name or "book.txt")).lstrip(".") or "book.txt"
 
-        # Загрузка готового сценария script.json
-        if file_name.endswith(".json"):
-            downloaded_json = os.path.join(config.OUTPUT_DIR, file_name)
+        # Загрузка готового сценария script.json: он становится сценарием текущей книги
+        if file_name.lower().endswith(".json"):
+            if not state.get("file") or not os.path.exists(state["file"]):
+                await message.answer("Сценарий относится к книге: сначала отправь файл книги, потом её .json.")
+                return
             file_info = await bot.get_file(document.file_id)
-            await bot.download_file(file_info.file_path, destination=downloaded_json)
-            with open(downloaded_json, "r", encoding="utf-8") as jf:
-                script_data = json.load(jf)
+            buf = await bot.download_file(file_info.file_path)
+            try:
+                script_data = json.loads(buf.read().decode("utf-8-sig"))
+                if not (isinstance(script_data, list) and script_data
+                        and all(isinstance(s, dict) and isinstance(s.get("text"), str) for s in script_data)):
+                    raise ValueError("нужен список фрагментов вида {\"text\": ..., \"speaker\": ..., \"voice\": ...}")
+            except ValueError as e:
+                await message.answer(f"Файл «{file_name}» не похож на сценарий: {e}")
+                return
+            script_path = _script_path(state["file"])
+            with open(script_path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(script_data, f, ensure_ascii=False, indent=2)
+            os.replace(script_path + ".tmp", script_path)
             state["script"] = script_data
-            await message.answer(f"Сценарий «{file_name}» ({len(script_data)} реплик) загружен! Нажми «Начать озвучку».")
+            state["characters"] = {}
+            for item in script_data:
+                state["characters"][item.get("speaker") or "Рассказчик"] = item.get("voice", state["narrator"])
+            await message.answer(f"Сценарий «{file_name}» подключён к книге «{os.path.basename(state['file'])}» "
+                                 f"(фрагментов: {len(script_data)}). Нажми «Начать озвучку».")
             return
 
         if not file_name.lower().endswith(SUPPORTED_EXTS):
@@ -899,9 +914,16 @@ async def watch_job(job_id: int) -> None:
                             logger.warning(f"watch #{job_id} edit: {e}")
                 await asyncio.sleep(4)
                 continue
-            await finish_job(j)
-            jobs.update(job_id, delivered=1)
-            return
+            break
+        # Доставка результата: при обрыве связи с Telegram (VPN) повторяем, а не теряем книгу до перезапуска
+        for attempt in range(1, 7):
+            try:
+                await finish_job(j)
+                jobs.update(job_id, delivered=1)
+                return
+            except Exception as e:
+                logger.error(f"watch #{job_id} доставка, попытка {attempt}: {e}\n{traceback.format_exc()}")
+                await asyncio.sleep(min(30 * attempt, 180))
     except Exception as e:
         logger.error(f"watch #{job_id} error: {e}\n{traceback.format_exc()}")
     finally:
@@ -1031,6 +1053,21 @@ async def send_book_files(chat_id: int, base_name: str, fmt: str):
             url = f"{config.WEB_PUBLIC_URL}/files/{quote(os.path.basename(m4b_path))}"
             await bot.send_message(chat_id, f"📚 M4B с главами ({size_mb:.0f} МБ) больше лимита Telegram.\n"
                                             f"Скачать в домашней сети: {url}")
+
+
+@dp.errors()
+async def on_error(event: ErrorEvent):
+    """Старая кнопка (меню из прошлого сообщения, список голосов поменялся) не должна молча ломать бота."""
+    logger.error("handler error: " + "".join(traceback.format_exception(event.exception)))
+    cq = event.update.callback_query
+    try:
+        if cq is not None:
+            await cq.answer("Меню устарело, открой его заново", show_alert=False)
+        elif event.update.message is not None:
+            await event.update.message.answer(f"Ошибка: {event.exception}")
+    except Exception:
+        pass
+    return True
 
 
 async def wait_for_telegram() -> None:

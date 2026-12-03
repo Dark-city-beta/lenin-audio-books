@@ -4,7 +4,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 import config
-config.DATA_DIR = tempfile.mkdtemp()  # серии пишем во временную папку, не в рабочую
+config.DATA_DIR = tempfile.mkdtemp(prefix="lb_check_")  # серии пишем во временную папку, не в рабочую
+import atexit, shutil
+atexit.register(shutil.rmtree, config.DATA_DIR, True)
 from src import series
 series.SERIES_DIR = os.path.join(config.DATA_DIR, "series")
 from src.parser_txt import segment_paragraph, is_thought_hint

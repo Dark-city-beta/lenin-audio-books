@@ -6,7 +6,10 @@ os.chdir(ROOT)
 import os, tempfile
 from src import stress
 
-book = os.path.join(tempfile.mkdtemp(), "Тест.txt")
+_tmp = tempfile.mkdtemp(prefix="lb_check_")
+import atexit, shutil
+atexit.register(shutil.rmtree, _tmp, True)
+book = os.path.join(_tmp, "Тест.txt")
 open(book, "w").close()
 stress.write_text(book, "# комментарий\nПавка = П+авка\nФросенька = Фр+осенька\nплохая строка\nСерёжа = Серёжа\nОтец Василий = От+ец Вас+илий\n")
 entries = stress.parse(stress.read_text(book))

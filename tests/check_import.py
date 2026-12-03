@@ -1,6 +1,7 @@
 """Проверка приёма книг: кодировки, форматы, испорченные файлы (запуск: venv/bin/python3 tests/check_import.py).
 Все образцы делаются в памяти, внешние файлы не нужны. Печатает OK/FAIL по каждому случаю."""
 import io
+import atexit, shutil
 import os
 import sys
 import tempfile
@@ -32,6 +33,7 @@ def check(name, ok, info=""):
 
 def run(name, filename, data, expect_error=False):
     d = tempfile.mkdtemp(prefix="lb_check_")
+    atexit.register(shutil.rmtree, d, True)  # не оставлять папки в /tmp
     src = os.path.join(d, filename)
     with open(src, "wb") as f:
         f.write(data)

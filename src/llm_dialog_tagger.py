@@ -336,6 +336,37 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
     return n
 
 
+_HERO_RE = re.compile(r"(?:\b[Мм]еня зовут|\b[Мм]о[её] имя|^[Яя] [—–-])\s+"
+                      r"([А-ЯЁ][а-яёА-ЯЁ'’\-]+(?:\s+[А-ЯЁ][а-яёА-ЯЁ'’\-]+)?)")
+
+
+def first_person_hero(script: List[Dict], roster: "Roster") -> Optional[str]:
+    """
+    Имя рассказчика-героя из авторского текста («Меня зовут Ктесиас», «Я — Ктесиас»).
+    Нужен, когда модель подписала его реплики безымянным «Я»: тогда у героя два голоса.
+    """
+    if not any(e.get("type") == "dialogue" and e.get("speaker") == FIRST_PERSON for e in script):
+        return None
+    seen = 0
+    for e in script:
+        if e.get("type") != "narrator":
+            continue
+        seen += 1
+        if seen > 80:  # представляется герой в начале книги
+            break
+        m = _HERO_RE.search((e.get("text") or "").strip())
+        if not m:
+            continue
+        words = m.group(1).split()
+        for cand in (" ".join(words), words[0]):
+            canon = roster.resolve(cand)
+            if canon in roster.chars and canon != FIRST_PERSON:
+                return canon
+        if _is_proper(words[0]):
+            return words[0]
+    return None
+
+
 def unknown_genders(script: List[Dict]) -> None:
     """
     Пол неизвестного говорящего берём только из его ремарки («— сказала она»): эвристика парсера
@@ -667,6 +698,17 @@ def refine_dialogues(
     named = explicit_speakers(script, roster)
     if named:
         report(f"  [LLM] Реплики отданы персонажу, названному в ремарке («отвечал Манилов»): {named}")
+    hero = first_person_hero(script, roster)
+    if hero:
+        if hero not in roster.chars:
+            roster.add(hero, None, [])
+        moved = 0
+        for e in script:
+            if e.get("type") == "dialogue" and e.get("speaker") == FIRST_PERSON:
+                e["speaker"] = hero
+                moved += 1
+        roster.chars[hero]["lines"] += moved
+        report(f"  [LLM] Рассказчик от первого лица: {hero}, его реплик «Я»: {moved}")
     fixed = continue_speakers(script)
     if fixed:
         report(f"  [LLM] Продолжения реплик после ремарки отданы тому же говорящему: {fixed}")

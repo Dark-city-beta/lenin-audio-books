@@ -426,6 +426,124 @@ def continue_speakers(script: List[Dict]) -> int:
     return n
 
 
+def _paragraphs(script: List[Dict]) -> List[Dict]:
+    """Абзацы сценария подряд: {"idx": [индексы], "kind": "dlg"|"narr"|"break", "spk", "anch", "lines"}.
+    dlg: в абзаце есть реплика вслух; anch: в абзаце есть и слова автора (ремарка), говорящий известен."""
+    paras, cur = [], None
+    for i, e in enumerate(script):
+        pid = e.get("pid")
+        if pid is None or e.get("type") == "chapter_title":
+            cur = None
+            paras.append({"idx": [i], "kind": "break"})
+            continue
+        if cur is None or cur["pid"] != pid:
+            cur = {"pid": pid, "idx": [], "kind": "narr"}
+            paras.append(cur)
+        cur["idx"].append(i)
+    for p in paras:
+        if p["kind"] == "break":
+            continue
+        d = [i for i in p["idx"] if script[i].get("type") == "dialogue"
+             and not script[i].get("mind") and not script[i].get("is_thought")]
+        if d:
+            p.update(kind="dlg", spk=script[d[0]].get("speaker"), lines=d,
+                     anch=any(script[i].get("type") != "dialogue" for i in p["idx"]))
+    return paras
+
+
+def fix_alternation(script: List[Dict]) -> List[Tuple[int, str, str]]:
+    """
+    Реплики без ремарок, где модель дала одному персонажу два абзаца подряд. Новый абзац с репликой
+    без ремарки в русской прозе это смена говорящего, а Qwen на коротких репликах путается
+    («— Сказать вам откровенно? / — Да! / — Я в восторге.» все три у рассказчика; «— Так вы
+    полагаете?.. / — Я полагаю... / — А, если хорошо... — сказал Манилов» два абзаца Манилова).
+    Повторный вопрос модели не помогает (проверено), поэтому чиним по чередованию, но осторожно:
+    только в разговоре ровно двоих и только если замена не создаёт нового повтора; спорное
+    («— Глуп, дяденька. / — Отпустите нас, дяденька.», третий участник) не трогаем.
+    Возвращает список исправлений (индекс, было, стало).
+    """
+    ps = _paragraphs(script)
+    changes: List[Tuple[int, str, str]] = []
+    skip = {"Все", None, ""}
+
+    def spk(k):
+        return ps[k]["spk"] if 0 <= k < len(ps) and ps[k]["kind"] == "dlg" else None
+
+    def run_bounds(k):
+        a = b = k
+        while a > 0 and ps[a - 1]["kind"] == "dlg":
+            a -= 1
+        while b + 1 < len(ps) and ps[b + 1]["kind"] == "dlg":
+            b += 1
+        return a, b
+
+    def partner(k, s, a, b):
+        """Единственный другой участник разговора рядом с абзацем k, иначе None."""
+        others = {spk(x) for x in range(max(a, k - 4), min(b, k + 4) + 1)} - {s} - skip
+        return others.pop() if len(others) == 1 else None
+
+    def set_spk(k, name):
+        old = ps[k]["spk"]
+        for i in ps[k]["lines"]:
+            src = next((script[x] for x in range(len(script)) if script[x].get("speaker") == name
+                        and script[x].get("type") == "dialogue"), None)
+            script[i]["speaker"] = name
+            if src and src.get("gender"):
+                script[i]["gender"] = src["gender"]
+        ps[k]["spk"] = name
+        changes.append((ps[k]["lines"][0], old, name))
+
+    k = 0
+    while k < len(ps) - 1:
+        s = spk(k)
+        if s in skip or spk(k + 1) != s:
+            k += 1
+            continue
+        a, b = run_bounds(k)
+        # блок подряд одного говорящего [i..j]
+        i, j = k, k + 1
+        while spk(j + 1) == s:
+            j += 1
+        p = partner(k, s, a, b)
+        implicit = [x for x in range(i, j + 1) if not ps[x]["anch"]]
+        if p is None or not implicit:
+            k = j + 1
+            continue
+        anchors = [x for x in range(i, j + 1) if ps[x]["anch"]]
+        if not anchors:
+            if j - i + 1 >= 3:
+                # S S S -> S P S: меняем внутренние через один, концы не трогаем
+                for x in range(i + 1, j, 2):
+                    set_spk(x, p)
+            else:
+                # S S: меняем тот из двух, у кого сосед не P (иначе появится новый повтор)
+                ok_i = spk(i - 1) != p
+                ok_j = spk(j + 1) != p
+                if ok_i != ok_j:
+                    set_spk(i if ok_i else j, p)
+        elif len(anchors) == 1 and j - i + 1 == 2:
+            # Реплика без ремарки рядом с репликой того же человека с ремаркой: переставляем
+            # говорящих в отрезке без ремарок от неё (до 4 абзацев), чередуя от ремарки
+            anc = anchors[0]
+            step = -1 if anc == j else 1
+            seq, x = [], anc + step
+            while a <= x <= b and not ps[x]["anch"] and len(seq) < 4:
+                seq.append(x)
+                x += step
+            edge = spk(x) if a <= x <= b else None  # соседний абзац с ремаркой за отрезком
+            want = [p if n % 2 == 0 else s for n in range(len(seq))]
+            # «— Кадар? — прорычал Кадин. / — Кадар.» и дальше авторский абзац: после реплики с
+            # ремаркой одна реплика без ремарки чаще продолжение того же человека, такое не трогаем
+            if step == 1 and len(seq) < 2:
+                seq = []
+            if seq and (edge is None or edge != want[-1]) and {spk(y) for y in seq} <= {s, p}:
+                for y, w in zip(seq, want):
+                    if spk(y) != w:
+                        set_spk(y, w)
+        k = j + 1
+    return changes
+
+
 def refine_dialogues(
     script: List[Dict],
     mode: str = "hybrid",
@@ -552,6 +670,10 @@ def refine_dialogues(
     fixed = continue_speakers(script)
     if fixed:
         report(f"  [LLM] Продолжения реплик после ремарки отданы тому же говорящему: {fixed}")
+    if failed < len(chunks):
+        alt = fix_alternation(script)
+        if alt:
+            report(f"  [LLM] Реплики без ремарок переставлены по чередованию: {len(alt)}")
     unknown_genders(script)
 
     # Пол, который модель так и не назвала: берём из разметки реплик (эвристика по глаголам)

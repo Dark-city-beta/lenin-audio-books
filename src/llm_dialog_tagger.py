@@ -364,7 +364,35 @@ def first_person_hero(script: List[Dict], roster: "Roster") -> Optional[str]:
                 return canon
         if _is_proper(words[0]):
             return words[0]
-    return None
+    return _hero_by_address(script, roster)
+
+
+def _hero_by_address(script: List[Dict], roster: "Roster") -> Optional[str]:
+    """
+    Запасной признак: как собеседники обращаются к «Я» («— Ты знаешь, Ктесиас, ...» рядом с его репликами).
+    Имя должно встретиться не меньше двух раз и вдвое чаще любого другого.
+    """
+    names = [n for n in roster.chars if n not in (FIRST_PERSON, UNKNOWN_SPEAKER, "Собеседница", "Второй собеседник", "Все")]
+    pats = {n: re.compile(r"(?:^|[,—–-]\s*)" + re.escape(n.split()[-1]) + r"\s*[,.!?…]") for n in names}
+    dia = [i for i, e in enumerate(script) if e.get("type") == "dialogue"]
+    votes: Dict[str, int] = {}
+    for k, i in enumerate(dia):
+        if script[i].get("speaker") != FIRST_PERSON:
+            continue
+        for j in dia[max(0, k - 2):k] + dia[k + 1:k + 3]:
+            other = script[j]
+            if other.get("speaker") == FIRST_PERSON:
+                continue
+            text = (other.get("text") or "").lstrip("-–— ")
+            for n, pat in pats.items():
+                if other.get("speaker") != n and pat.search(text):
+                    votes[n] = votes.get(n, 0) + 1
+    if not votes:
+        return None
+    ranked = sorted(votes.items(), key=lambda kv: -kv[1])
+    best, n1 = ranked[0]
+    n2 = ranked[1][1] if len(ranked) > 1 else 0
+    return best if n1 >= 2 and n1 >= 2 * n2 else None
 
 
 def unknown_genders(script: List[Dict]) -> None:

@@ -1,5 +1,5 @@
 """
-Lenin Books 0.4: сборщик аудиокниги (AudioAssembler).
+Lenin Audio Books 0.4: сборщик аудиокниги (AudioAssembler).
 
 1. Линейная сборка: части пишутся подряд в WAV на диске (раньше pydub `+=` копировал всю
    книгу на каждом шаге, время росло квадратично, а книга целиком висела в памяти).
@@ -130,7 +130,7 @@ class AudioAssembler:
         wav_path = f"{base_no_ext}.assembling.wav"
         chapters_path = f"{base_no_ext}_chapters.json"
         book_title = book_title or os.path.basename(base_no_ext)
-        author = author or "Lenin Books"
+        author = author or "Lenin Audio Books"
 
         print(f"\n[СБОРКА 0.4] Начало сборки: {book_title}", flush=True)
         print(f"  Формат: {export_format.upper()}", flush=True)

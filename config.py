@@ -1,5 +1,5 @@
 """
-Настройки комплекса Lenin Books 0.4 (AudioBook Director v0.4).
+Настройки комплекса Lenin Audio Books 0.4 (AudioBook Director v0.4).
 Мульти-TTS: Silero v5_6_ru + Silero v5_cis_base (29 голосов) + Microsoft Edge TTS Neural
 Многоголосая озвучка | CPU-режим | M4B + MP3
 """
@@ -7,7 +7,8 @@ import os
 
 # --- Версионирование ---
 VERSION = "0.8.0"
-PROJECT_NAME = "Lenin Books 0.8"
+PROJECT_TITLE = "Lenin Audio Books"
+PROJECT_NAME = f"{PROJECT_TITLE} 0.8"
 
 # --- Пути ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))

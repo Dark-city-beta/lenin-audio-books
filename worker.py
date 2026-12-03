@@ -1,5 +1,5 @@
 """
-Lenin Books 0.6: исполнитель заданий (systemd: lenin-books-worker.service).
+Lenin Audio Books 0.6: исполнитель заданий (systemd: lenin-books-worker.service).
 
 Берёт задания из очереди (src/jobs.py) и запускает main.py. Две независимые полосы:
   analyze  разметка книги (нагружает Qwen на видеокартах), по одному заданию за раз

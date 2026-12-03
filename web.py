@@ -5,6 +5,8 @@ import json
 
 
 import html
+import time
+import urllib.request
 from flask import Flask, render_template_string, request, jsonify, send_file
 import config
 from src.parser_fb2 import extract_fb2_metadata
@@ -46,532 +48,423 @@ HTML_TEMPLATE = """
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ project_name }}: студия аудиокниг</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
     <style>
+        :root {
+            color-scheme: dark;
+            --bg: #020805;
+            --panel: #06140b;
+            --panel-2: #081a0f;
+            --inset: rgba(0, 0, 0, 0.38);
+            --line: #2b8a4b;
+            --line-dim: #17492a;
+            --line-faint: #0f2e1a;
+            --green: #58f58a;
+            --green-dim: #3fb866;
+            --text: #d3ecd9;
+            --muted: #7d9a86;
+            --amber: #ffd23f;
+            --orange: #ff9b3d;
+            --red: #ff4b45;
+            --cyan: #4fd8ff;
+            --violet: #c98bff;
+            --ink: #021a0b;
+            --mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;
+            --sans: 'IBM Plex Sans', 'Segoe UI', Roboto, Arial, sans-serif;
+            --cut: 14px;
+        }
         * { box-sizing: border-box; margin: 0; padding: 0; }
+        html { background: var(--bg); }
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            background: #141424;
-            color: #e0e0e0;
-            padding: 24px 16px;
-        }
-        .container {
-            max-width: 960px;
-            margin: 0 auto;
-        }
-        h1 {
-            font-size: 26px;
-            color: #ff6b6b;
-            margin-bottom: 4px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .subtitle {
-            color: #888;
-            font-size: 13px;
-            margin-bottom: 20px;
-        }
-        .card {
-            background: #1e1e38;
-            border-radius: 12px;
-            padding: 20px;
-            margin-bottom: 16px;
-            border: 1px solid #2d2d54;
-        }
-        .card h2 {
-            font-size: 15px;
-            color: #aaa;
-            margin-bottom: 14px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-        .upload-area {
-            border: 2px dashed #3d3d6b;
-            border-radius: 8px;
-            padding: 24px;
-            text-align: center;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
-        .upload-area:hover {
-            border-color: #ff6b6b;
-            background: rgba(255,107,107,0.05);
-        }
-        .upload-area.drag-over {
-            border-color: #ff6b6b;
-            background: rgba(255,107,107,0.12);
-        }
-        #fileInput { display: none; }
-        .upload-area.has-file {
-            border-color: #51cf66;
-            background: rgba(81,207,102,0.05);
-        }
-        .file-name {
-            font-size: 16px;
-            color: #51cf66;
-            font-weight: bold;
-            margin-top: 6px;
-        }
-        .engine-group {
-            margin-bottom: 18px;
-        }
-        .engine-group-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 8px 12px;
-            background: #252545;
-            border-radius: 8px;
-            margin-bottom: 10px;
-            border-left: 4px solid #4dabf7;
-        }
-        .engine-group-header.edge {
-            border-left-color: #20c997;
-            background: #182830;
-        }
-        .engine-group-title {
-            font-weight: bold;
-            font-size: 13px;
-            color: #fff;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .engine-group-desc {
-            font-size: 11px;
-            color: #aaa;
-        }
-        .voice-item {
-            display: flex;
-            align-items: center;
-            padding: 10px 14px;
-            border-radius: 8px;
-            margin-bottom: 8px;
-            background: #18182e;
-            border: 1px solid #2d2d50;
-            transition: all 0.2s;
-        }
-        .voice-item:hover {
-            border-color: #3d3d70;
-            background: #20203c;
-        }
-        .voice-item.disabled {
-            opacity: 0.4;
-            background: #131320;
-            border-color: #222235;
-        }
-        .voice-toggle {
-            width: 22px;
-            height: 22px;
-            border-radius: 4px;
-            border: 2px solid #555;
-            background: transparent;
-            cursor: pointer;
-            margin-right: 12px;
-            position: relative;
-            flex-shrink: 0;
-            transition: all 0.2s;
-        }
-        .voice-toggle.on {
-            background: #51cf66;
-            border-color: #51cf66;
-        }
-        .voice-toggle.on::after {
-            content: '✓';
-            color: #1a1a2e;
+            font-family: var(--sans);
             font-size: 14px;
-            font-weight: bold;
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
+            line-height: 1.45;
+            background: radial-gradient(130% 90% at 50% 0%, #06200f 0%, #031009 45%, var(--bg) 100%) fixed;
+            color: var(--text);
+            padding: 22px 16px 40px;
+            min-height: 100vh;
         }
-        .voice-info {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            gap: 2px;
+        /* Фон: падающие нули и единицы, экранные строки, затемнение по краям */
+        #matrix { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; opacity: 0.7; }
+        body::before {
+            content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 40;
+            background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
         }
-        .voice-header-row {
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 6px;
+        body::after {
+            content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 41;
+            background: repeating-linear-gradient(to bottom, transparent 0, transparent 2px, rgba(0, 0, 0, 0.16) 3px, transparent 4px);
         }
-        .voice-name {
-            font-size: 15px;
-            font-weight: bold;
-            color: #fff;
+        .container { position: relative; z-index: 1; max-width: 980px; margin: 0 auto; }
+        a { color: var(--cyan); }
+        code { font-family: var(--mono); color: var(--green); background: var(--inset); padding: 0 4px; }
+        b, strong { color: #fff; font-weight: 600; }
+
+        /* Шапка */
+        .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin-bottom: 22px; }
+        .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .logo { width: 54px; height: 54px; border-radius: 6px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255, 75, 69, 0.6), 0 0 18px rgba(255, 75, 69, 0.45); }
+        h1 {
+            font-family: var(--mono); font-weight: 600; font-size: 28px; line-height: 1.15; letter-spacing: 0.5px;
+            color: var(--red); text-shadow: 0 0 8px rgba(255, 75, 69, 0.65), 0 0 22px rgba(255, 75, 69, 0.25);
         }
-        .badge-gender {
-            font-size: 11px;
-            font-weight: 600;
-            padding: 2px 7px;
-            border-radius: 6px;
+        h1 .name { text-transform: uppercase; }
+        h1 .edition { white-space: nowrap; }
+        .subtitle { font-family: var(--mono); font-size: 13px; color: var(--green); margin-top: 6px; letter-spacing: 0.3px; text-shadow: 0 0 6px rgba(88, 245, 138, 0.45); }
+        .cursor { display: inline-block; margin-left: 4px; animation: blink 1.1s steps(1) infinite; }
+        @keyframes blink { 50% { opacity: 0; } }
+        .sys {
+            font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; line-height: 1.55;
+            white-space: nowrap; flex-shrink: 0; padding-top: 2px;
         }
-        .badge-gender.male {
-            background: rgba(51, 154, 240, 0.18);
-            color: #74c0fc;
-            border: 1px solid rgba(51, 154, 240, 0.35);
+        .sys b { color: var(--text); font-weight: 500; }
+        .sys .ok { color: var(--green); }
+        .sys .bad { color: var(--red); }
+        .sys .granted { color: var(--green); margin-top: 6px; text-shadow: 0 0 6px rgba(88, 245, 138, 0.5); }
+        .sys .granted span { color: var(--green-dim); }
+
+        /* Карточки: рамка со срезанными углами и внутренней подсветкой */
+        .card {
+            position: relative; margin-bottom: 20px; padding: 22px 24px;
+            background: var(--line);
+            clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
         }
-        .badge-gender.female {
-            background: rgba(240, 101, 149, 0.18);
-            color: #f783ac;
-            border: 1px solid rgba(240, 101, 149, 0.35);
+        .card::before {
+            content: ""; position: absolute; inset: 1px; z-index: 0;
+            background: radial-gradient(120% 100% at 50% 0%, #0b2615 0%, var(--panel) 55%, #040e08 100%);
+            clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+            box-shadow: inset 0 0 40px rgba(88, 245, 138, 0.06);
         }
-        .badge-engine {
-            font-size: 11px;
-            font-weight: 600;
-            padding: 2px 7px;
-            border-radius: 6px;
+        .card::after {
+            content: ""; position: absolute; inset: 6px; z-index: 0; pointer-events: none;
+            border: 1px solid rgba(88, 245, 138, 0.09);
         }
-        .badge-engine.silero {
-            background: rgba(77, 171, 247, 0.18);
-            color: #4dabf7;
-            border: 1px solid rgba(77, 171, 247, 0.35);
+        .card > * { position: relative; z-index: 1; }
+        .card h2 {
+            font-family: var(--mono); font-size: 16px; font-weight: 500; color: #e6f7ea;
+            text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 16px;
+            display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+            text-shadow: 0 0 6px rgba(88, 245, 138, 0.3);
         }
-        .badge-engine.edge {
-            background: rgba(32, 201, 151, 0.18);
-            color: #20c997;
-            border: 1px solid rgba(32, 201, 151, 0.35);
+        .card h2 i { font-style: normal; color: var(--green-dim); }
+        .card h2 .count { font-size: 12px; color: var(--green); letter-spacing: 0.4px; }
+        .card h3 { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--orange); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
+        .hint { font-size: 12px; color: var(--muted); }
+        .panel { background: var(--inset); border: 1px solid var(--line-dim); padding: 12px 14px; }
+        .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .spread { justify-content: space-between; }
+        .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; } .mt16 { margin-top: 16px; }
+        .msg-error { margin-top: 10px; font-size: 12px; color: var(--red); }
+        .status-line { margin-top: 10px; font-family: var(--mono); font-size: 13px; color: var(--amber); }
+
+        /* Загрузка книги */
+        .upload-area {
+            border: 3px double var(--line); padding: 22px 18px; text-align: center; cursor: pointer;
+            background: rgba(0, 0, 0, 0.32); transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+            box-shadow: inset 0 0 24px rgba(88, 245, 138, 0.06);
         }
-        .badge-engine.silero_cis {
-            background: rgba(204, 93, 232, 0.18);
-            color: #da77f2;
-            border: 1px solid rgba(204, 93, 232, 0.35);
+        .upload-area:hover { border-color: var(--green); box-shadow: inset 0 0 30px rgba(88, 245, 138, 0.12); }
+        .upload-area.drag-over { border-color: var(--amber); background: rgba(255, 210, 63, 0.07); box-shadow: inset 0 0 36px rgba(255, 210, 63, 0.16); }
+        .upload-area.has-file { border-color: var(--green-dim); }
+        #fileInput { display: none; }
+        .upload-cta { font-family: var(--mono); color: var(--green); font-size: 16px; margin-bottom: 8px; text-shadow: 0 0 6px rgba(88, 245, 138, 0.5); }
+        .file-name { font-size: 16px; color: var(--green); font-weight: 600; margin-top: 6px; word-break: break-all; text-shadow: 0 0 6px rgba(88, 245, 138, 0.35); }
+        .field {
+            background: rgba(0, 0, 0, 0.5); color: var(--text); border: 1px solid var(--line-dim); padding: 6px 9px;
+            font-family: var(--mono); font-size: 13px;
         }
-        .engine-group-header.silero_cis {
-            border-left-color: #da77f2;
+        .field:focus, .casting-select:focus, .script-text-input:focus, textarea.code:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 1px rgba(88, 245, 138, 0.3); }
+        textarea.code {
+            width: 100%; background: rgba(0, 0, 0, 0.55); color: var(--text); border: 1px solid var(--line-dim);
+            padding: 10px; font: 13px/1.55 var(--mono); resize: vertical;
         }
-        summary.engine-group-header::-webkit-details-marker { display: none; }
-        .voice-id-tag {
-            font-size: 10px;
-            color: #777;
-            font-family: monospace;
-            background: rgba(255, 255, 255, 0.05);
-            padding: 1px 5px;
-            border-radius: 4px;
-        }
-        .voice-desc {
-            font-size: 12px;
-            color: #aaa;
-            margin-top: 2px;
-        }
-        .voice-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-shrink: 0;
-            margin-left: 12px;
-        }
-        .btn-narrator {
-            padding: 5px 12px;
-            border-radius: 6px;
-            border: 1px solid #4dabf7;
-            background: transparent;
-            color: #4dabf7;
-            cursor: pointer;
-            font-size: 12px;
-            transition: all 0.2s;
-        }
-        .btn-narrator:hover, .btn-narrator.active {
-            background: #4dabf7;
-            color: #1a1a2e;
-            font-weight: bold;
-        }
-        .btn-narrator.active {
-            background: #fcc419;
-            border-color: #fcc419;
-            color: #1a1a2e;
-        }
-        .btn-play {
-            padding: 5px 12px;
-            border-radius: 6px;
-            border: 1px solid #ff6b6b;
-            background: transparent;
-            color: #ff6b6b;
-            cursor: pointer;
-            font-size: 12px;
-            transition: all 0.2s;
-        }
-        .btn-play:hover {
-            background: #ff6b6b;
-            color: white;
-        }
+
+        /* Кнопки в скобках */
         .btn-action-small {
-            padding: 5px 10px;
-            border-radius: 6px;
-            border: 1px solid #555;
-            background: #252545;
-            color: #ccc;
-            cursor: pointer;
-            font-size: 12px;
-            transition: all 0.2s;
+            display: inline-block; font-family: var(--mono); font-size: 12.5px; color: var(--text); text-decoration: none;
+            padding: 5px 10px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); cursor: pointer;
+            transition: border-color 0.2s, color 0.2s, background 0.2s;
         }
-        .btn-action-small:hover {
-            background: #3d3d6b;
-            color: #fff;
+        .btn-action-small::before { content: "[ "; color: var(--amber); }
+        .btn-action-small::after { content: " ]"; color: var(--amber); }
+        .btn-action-small:hover:not(:disabled) { border-color: var(--amber); color: #fff; background: rgba(255, 210, 63, 0.06); }
+        .btn-action-small:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn-play {
+            font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;
+            padding: 6px 12px; border: 1px solid var(--orange); background: rgba(255, 155, 61, 0.06); color: var(--amber);
+            cursor: pointer; transition: background 0.2s, color 0.2s, box-shadow 0.2s; white-space: nowrap;
         }
-        .casting-table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 10px;
+        .btn-play:hover:not(:disabled) { background: var(--orange); color: var(--ink); box-shadow: 0 0 12px rgba(255, 155, 61, 0.5); }
+        .btn-play:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn-narrator {
+            font-family: var(--mono); font-size: 12px; padding: 6px 12px; border: 1px solid var(--line); background: transparent;
+            color: var(--green); cursor: pointer; transition: background 0.2s, color 0.2s; white-space: nowrap;
         }
-        .casting-table th, .casting-table td {
-            padding: 8px 12px;
-            text-align: left;
-            border-bottom: 1px solid #2d2d50;
-        }
-        .casting-table th {
-            color: #888;
-            font-size: 12px;
-            text-transform: uppercase;
-        }
-        .casting-select {
-            background: #141424;
-            color: #fff;
-            border: 1px solid #3d3d6b;
-            padding: 6px 10px;
-            border-radius: 6px;
-            font-size: 13px;
-            width: 100%;
-            max-width: 260px;
-        }
-        .script-table-container {
-            max-height: 420px;
-            overflow-y: auto;
-            border: 1px solid #2d2d50;
-            border-radius: 8px;
-            background: #141424;
-            margin-top: 10px;
-        }
-        .script-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 13px;
-        }
-        .script-table th {
-            position: sticky;
-            top: 0;
-            background: #252545;
-            padding: 8px 10px;
-            color: #aaa;
-            text-align: left;
-            border-bottom: 1px solid #3d3d6b;
-        }
-        .script-table td {
-            padding: 6px 10px;
-            border-bottom: 1px solid #1f1f35;
-            vertical-align: middle;
-        }
-        .script-text-input {
-            width: 100%;
-            background: #1c1c32;
-            border: 1px solid #2d2d54;
-            color: #eee;
-            padding: 5px 8px;
-            border-radius: 4px;
-            font-size: 13px;
-        }
-        .script-text-input:focus {
-            border-color: #4dabf7;
-            outline: none;
-            background: #22223d;
-        }
-        .format-radio-label {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 10px 14px;
-            border-radius: 8px;
-            background: #252545;
-            cursor: pointer;
-            border: 1px solid #3d3d6b;
-            transition: border-color 0.2s;
-            margin-bottom: 8px;
-        }
-        .format-radio-label:hover { border-color: #ff6b6b; }
-        .format-radio-label input { accent-color: #ff6b6b; width: 18px; height: 18px; }
-        .speed-box { margin-top: 18px; padding: 12px 14px; border-radius: 8px; background: #252545; border: 1px solid #3d3d6b; }
-        .speed-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; }
-        .speed-value { color: #fcc419; font-weight: 600; }
-        .speed-box input[type=range] { width: 100%; accent-color: #ff6b6b; margin: 12px 0 2px; }
-        .speed-ticks { position: relative; height: 16px; color: #888; font-size: 11px; }
-        .speed-ticks span { position: absolute; top: 0; white-space: nowrap; }
-        .speed-ticks .tick-one { transform: translateX(-50%); color: #bbb; }
-        .speed-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-        .jingle-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 8px 12px;
-            background: #18182e;
-            border: 1px solid #2d2d50;
-            border-radius: 8px;
-            margin-bottom: 6px;
-        }
+        .btn-narrator:hover { background: var(--green-dim); color: var(--ink); }
+        .btn-narrator.active { background: var(--amber); border-color: var(--amber); color: var(--ink); font-weight: 600; box-shadow: 0 0 12px rgba(255, 210, 63, 0.45); }
+        .btn-x { background: transparent; border: none; color: var(--red); cursor: pointer; font-size: 15px; padding: 2px 6px; }
+        .btn-x:hover { text-shadow: 0 0 8px var(--red); }
         .btn-start {
-            width: 100%;
-            padding: 14px;
-            border-radius: 8px;
-            background: #51cf66;
-            color: #1a1a2e;
-            border: none;
-            font-size: 17px;
-            font-weight: bold;
-            cursor: pointer;
-            transition: all 0.2s;
+            width: 100%; padding: 15px; font-family: var(--mono); font-size: 17px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px;
+            background: rgba(88, 245, 138, 0.1); color: var(--green); border: 2px solid var(--green); cursor: pointer;
+            text-shadow: 0 0 8px rgba(88, 245, 138, 0.6); box-shadow: inset 0 0 22px rgba(88, 245, 138, 0.15), 0 0 16px rgba(88, 245, 138, 0.15);
+            transition: background 0.2s, color 0.2s;
         }
-        .btn-start:hover:not(:disabled) {
-            background: #40c057;
-            transform: translateY(-1px);
+        .btn-start::before { content: "[ "; } .btn-start::after { content: " ]"; }
+        .btn-start:hover:not(:disabled) { background: var(--green); color: var(--ink); text-shadow: none; }
+        .btn-start:disabled { border-color: var(--line-dim); color: var(--muted); background: rgba(0, 0, 0, 0.4); text-shadow: none; box-shadow: none; cursor: not-allowed; }
+        .btn-download {
+            display: inline-block; margin: 8px 10px 0 0; padding: 10px 18px; font-family: var(--mono); font-weight: 600; font-size: 14px;
+            text-decoration: none; color: var(--ink); background: var(--green); box-shadow: 0 0 16px rgba(88, 245, 138, 0.45);
         }
-        .btn-start:disabled {
-            background: #444;
-            color: #888;
-            cursor: not-allowed;
+        .btn-download.m4b { background: var(--cyan); box-shadow: 0 0 16px rgba(79, 216, 255, 0.4); }
+        .btn-download:hover { filter: brightness(1.1); }
+
+        /* Переключатели */
+        input[type=radio] {
+            appearance: none; -webkit-appearance: none; width: 16px; height: 16px; flex-shrink: 0; cursor: pointer;
+            border: 1px solid var(--green-dim); border-radius: 50%; background: rgba(0, 0, 0, 0.5); display: inline-grid; place-content: center;
         }
-        .progress-bar-outer {
-            background: #252545;
-            border-radius: 8px;
-            height: 20px;
-            overflow: hidden;
-            margin: 14px 0;
+        input[type=radio]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; transform: scale(0); transition: transform 0.15s; background: var(--green); box-shadow: 0 0 8px var(--green); }
+        input[type=radio]:checked { border-color: var(--green); box-shadow: 0 0 8px rgba(88, 245, 138, 0.5); }
+        input[type=radio]:checked::before { transform: scale(1); }
+        .mode-label { cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+
+        /* Таблицы */
+        .table-wrap { overflow-x: auto; margin-top: 10px; }
+        .casting-table { width: 100%; border-collapse: collapse; border: 1px solid var(--line); min-width: 520px; }
+        .casting-table th, .casting-table td { padding: 9px 12px; text-align: left; border: 1px solid var(--line-dim); }
+        .casting-table th {
+            font-family: var(--mono); font-weight: 500; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px;
+            border-bottom: 3px double var(--line); background: rgba(0, 0, 0, 0.35);
         }
+        .casting-table td.who { font-weight: 600; color: #fff; }
+        .casting-table td.num { font-family: var(--mono); color: var(--amber); }
+        .casting-select {
+            background: rgba(0, 0, 0, 0.55); color: var(--text); border: 1px solid var(--line-dim); padding: 6px 9px;
+            font-size: 13px; width: 100%; max-width: 270px;
+        }
+        .casting-select.small { font-size: 11px; padding: 3px; }
+        .script-table-container { max-height: 420px; overflow: auto; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.45); margin-top: 10px; }
+        .script-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; }
+        .script-table th {
+            position: sticky; top: 0; z-index: 1; background: #07190d; padding: 8px 10px; text-align: left;
+            font-family: var(--mono); font-weight: 500; font-size: 12px; color: var(--muted); text-transform: uppercase; border-bottom: 1px solid var(--line);
+        }
+        .script-table td { padding: 6px 10px; border-bottom: 1px solid var(--line-faint); vertical-align: middle; }
+        .script-table td.idx { font-family: var(--mono); color: var(--muted); }
+        .spk-narr { font-weight: 600; color: var(--cyan); }
+        .spk-char { font-weight: 600; color: var(--amber); }
+        .script-text-input { width: 100%; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--line-faint); color: var(--text); padding: 5px 8px; font-size: 13px; }
+
+        /* Раскрывающиеся блоки */
+        details.fold { margin-top: 16px; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.3); padding: 10px 14px; }
+        details.fold > summary { cursor: pointer; user-select: none; list-style: none; font-family: var(--mono); font-size: 13.5px; color: var(--cyan); }
+        details.fold > summary::-webkit-details-marker { display: none; }
+        details.fold > summary::before { content: "\\25B8  [ "; color: var(--cyan); }
+        details.fold[open] > summary::before { content: "\\25BE  [ "; }
+        details.fold > summary::after { content: " ]"; }
+        details.fold > summary:hover { text-shadow: 0 0 8px rgba(79, 216, 255, 0.6); }
+        details.fold p { margin: 8px 0; }
+
+        /* Бейджи */
+        .badge-gender, .badge-engine { font-family: var(--mono); font-size: 11px; font-weight: 500; padding: 1px 7px; border: 1px solid; white-space: nowrap; }
+        .badge-gender.male { color: var(--cyan); border-color: rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08); }
+        .badge-gender.female { color: #ff8fc4; border-color: rgba(255, 143, 196, 0.45); background: rgba(255, 143, 196, 0.08); }
+        .badge-engine.silero { color: var(--green); border-color: rgba(88, 245, 138, 0.45); background: rgba(88, 245, 138, 0.08); }
+        .badge-engine.edge { color: var(--cyan); border-color: rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08); }
+        .badge-engine.silero_cis { color: var(--violet); border-color: rgba(201, 139, 255, 0.45); background: rgba(201, 139, 255, 0.08); }
+        .voice-id-tag { font-family: var(--mono); font-size: 10.5px; color: var(--muted); background: rgba(0, 0, 0, 0.4); padding: 1px 5px; }
+
+        /* Каталог голосов */
+        .narrator-banner { border-left: 4px solid var(--amber); background: rgba(255, 210, 63, 0.05); border-top: 1px solid var(--line-dim); border-right: 1px solid var(--line-dim); border-bottom: 1px solid var(--line-dim); padding: 10px 14px; margin-bottom: 14px; }
+        .narrator-banner strong { color: var(--amber); font-size: 15px; margin-left: 4px; }
+        .engine-group { margin-bottom: 18px; }
+        .engine-group-header {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; cursor: pointer; list-style: none;
+            padding: 8px 12px; margin-bottom: 10px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); border-left: 4px solid var(--green);
+        }
+        .engine-group-header.edge { border-left-color: var(--cyan); }
+        .engine-group-header.silero_cis { border-left-color: var(--violet); }
+        summary.engine-group-header::-webkit-details-marker { display: none; }
+        .engine-group-title { font-family: var(--mono); font-weight: 600; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 8px; text-transform: uppercase; }
+        .engine-group-desc { font-size: 11.5px; color: var(--muted); }
+        .voice-item {
+            display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 8px;
+            background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-faint); transition: border-color 0.2s, background 0.2s;
+        }
+        .voice-item:hover { border-color: var(--line); background: rgba(88, 245, 138, 0.04); }
+        .voice-item.disabled { opacity: 0.42; }
+        .voice-toggle { width: 22px; height: 22px; flex-shrink: 0; border: 1px solid var(--green-dim); background: rgba(0, 0, 0, 0.5); cursor: pointer; position: relative; transition: all 0.2s; }
+        .voice-toggle.on { background: var(--green); border-color: var(--green); box-shadow: 0 0 10px rgba(88, 245, 138, 0.55); }
+        .voice-toggle.on::after { content: "\\2713"; color: var(--ink); font-size: 14px; font-weight: 700; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+        .voice-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .voice-header-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+        .voice-name { font-size: 15px; font-weight: 600; color: #fff; }
+        .voice-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+        .voice-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+
+        /* Отбивки, формат, скорость */
+        .jingle-item {
+            display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 8px;
+            background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-dim);
+        }
+        .jingle-item:has(input:checked) { border-color: var(--line); box-shadow: inset 0 0 18px rgba(88, 245, 138, 0.08); }
+        .jingle-item label { cursor: pointer; display: flex; align-items: center; gap: 12px; }
+        .jingle-item .j-name { color: #fff; font-weight: 600; }
+        .format-radio-label {
+            display: flex; align-items: center; gap: 12px; padding: 10px 14px; cursor: pointer;
+            background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-dim); transition: border-color 0.2s;
+        }
+        .format-radio-label:hover, .format-radio-label:has(input:checked) { border-color: var(--line); }
+        .speed-box { margin-top: 18px; padding: 12px 14px; background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-dim); }
+        .speed-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+        .speed-head b { font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.4px; font-weight: 500; }
+        .speed-value { font-family: var(--mono); color: var(--amber); font-weight: 600; }
+        .speed-box input[type=range] { width: 100%; accent-color: var(--green); margin: 12px 0 2px; }
+        .speed-ticks { position: relative; height: 16px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+        .speed-ticks span { position: absolute; top: 0; white-space: nowrap; }
+        .speed-ticks .tick-one { transform: translateX(-50%); color: var(--green-dim); }
+        .speed-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+        audio { width: 100%; margin-top: 8px; filter: hue-rotate(80deg) saturate(0.9); }
+
+        /* Прогресс */
+        .progress-bar-outer { background: rgba(0, 0, 0, 0.55); border: 1px solid var(--line); height: 20px; overflow: hidden; margin: 14px 0; padding: 2px; }
         .progress-bar-inner {
-            background: linear-gradient(90deg, #ff6b6b, #51cf66);
-            height: 100%;
-            width: 0%;
-            transition: width 0.4s ease;
+            height: 100%; width: 0%; transition: width 0.4s ease; box-shadow: 0 0 10px rgba(88, 245, 138, 0.6);
+            background: repeating-linear-gradient(90deg, var(--green) 0 10px, var(--green-dim) 10px 12px);
         }
         .log-box {
-            background: #10101c;
-            border-radius: 8px;
-            padding: 14px;
-            max-height: 250px;
-            overflow-y: auto;
-            font-family: monospace;
-            font-size: 12px;
-            color: #aaa;
-            line-height: 1.5;
-            border: 1px solid #22223a;
+            background: rgba(0, 0, 0, 0.6); border: 1px solid var(--line-dim); padding: 12px 14px; max-height: 250px; overflow-y: auto;
+            font-family: var(--mono); font-size: 12px; color: var(--green-dim); line-height: 1.55;
         }
         .log-line { margin-bottom: 2px; }
-        .log-line.highlight { color: #51cf66; font-weight: bold; }
-        .log-line.error { color: #ff6b6b; }
-        .btn-download {
-            display: inline-block;
-            padding: 10px 18px;
-            border-radius: 6px;
-            background: #ff6b6b;
-            color: white;
-            text-decoration: none;
-            font-weight: bold;
-            font-size: 14px;
-            margin-right: 10px;
-            margin-top: 8px;
-            transition: opacity 0.2s;
+        .log-line::before { content: "> "; color: var(--line); }
+        .log-line.highlight { color: var(--green); font-weight: 600; text-shadow: 0 0 6px rgba(88, 245, 138, 0.5); }
+        .log-line.error { color: var(--red); }
+        .status-badge { display: inline-block; padding: 2px 8px; font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.4px; }
+        .status-running { background: var(--amber); color: var(--ink); box-shadow: 0 0 10px rgba(255, 210, 63, 0.5); }
+        .status-idle { background: rgba(0, 0, 0, 0.5); color: var(--muted); border: 1px solid var(--line-dim); }
+        .done-title { color: var(--green); margin: 4px 0 6px; }
+        .foot { position: relative; z-index: 1; max-width: 980px; margin: 6px auto 0; font-family: var(--mono); font-size: 11px; color: var(--line); text-align: center; letter-spacing: 0.5px; }
+
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.4); }
+        ::-webkit-scrollbar-thumb { background: var(--line-dim); border: 2px solid rgba(0, 0, 0, 0.4); }
+        ::-webkit-scrollbar-thumb:hover { background: var(--line); }
+
+        @media (max-width: 720px) {
+            .top { flex-direction: column; }
+            .sys { text-align: left; white-space: normal; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+            .sys .granted { margin-top: 0; width: 100%; }
+            h1 { font-size: 21px; }
+            .logo { width: 44px; height: 44px; }
+            .subtitle { font-size: 11px; }
+            .card { padding: 18px 16px; --cut: 10px; }
+            .voice-item { flex-wrap: wrap; }
+            .voice-actions { width: 100%; justify-content: flex-start; margin-left: 34px; }
+            .jingle-item { flex-wrap: wrap; }
         }
-        .btn-download.m4b { background: #4dabf7; }
-        .btn-download:hover { opacity: 0.9; }
-        .status-badge {
-            display: inline-block;
-            padding: 3px 8px;
-            border-radius: 4px;
-            font-size: 11px;
-            font-weight: bold;
-            margin-left: 8px;
+        @media (prefers-reduced-motion: reduce) {
+            .cursor { animation: none; }
+            * { transition: none !important; }
         }
-        .status-running { background: #fcc419; color: #1a1a2e; }
-        .status-idle { background: #555; color: #fff; }
     </style>
 </head>
 <body>
+    <canvas id="matrix" aria-hidden="true"></canvas>
     <div class="container">
-        <h1><img src="/favicon.svg" alt="" width="40" height="40" style="border-radius: 8px;"> {{ project_name }}</h1>
-        <p class="subtitle">Студия многоголосой озвучки | Интерактивный кастинг и редактор сценария | CPU Mode (0% GPU)</p>
+        <header class="top">
+            <div class="brand">
+                <img class="logo" src="/favicon.svg" alt="" width="54" height="54">
+                <div>
+                    <h1><span class="name">{{ project_title }}</span> v{{ version }} <span class="edition">[CYBER-EDITION]</span></h1>
+                    <p class="subtitle">STUDIO VOICE OVER // CASTING ENGINE &amp; SCRIPT EDITOR // CPU MODE [0% GPU]<span class="cursor">_</span></p>
+                </div>
+            </div>
+            <div class="sys" id="sysPanel">
+                <div>ПАМЯТЬ: <b id="sysMem">...</b></div>
+                <div>ЗАГРУЗКА CPU: <b id="sysCpu">...</b></div>
+                <div>IP: <b id="sysIp">{{ host_ip }}</b></div>
+                <div>QWEN: <b id="sysLlm">...</b></div>
+                <div class="granted">«ACCESS GRANTED» <span>SYS OP: ACTIVE</span></div>
+            </div>
+        </header>
 
         <!-- 1. Загрузка книги -->
         <div class="card">
-            <h2>1. Загрузка книги</h2>
+            <h2><span>1. Загрузка книги <i>/ Load book</i></span></h2>
             <div id="uploadArea" class="upload-area {{ 'has-file' if file_name }}" onclick="document.getElementById('fileInput').click()">
                 <input type="file" id="fileInput" accept=".fb2,.epub,.txt,.rtf,.doc,.docx,.html,.htm,.zip" onchange="uploadFile(this)">
                 {% if file_name %}
+                    <div class="upload-cta">[ Выберите файл ]</div>
                     <div>Книга загружена и разобрана:</div>
                     <div class="file-name">📘 {{ file_name }}</div>
-                    <div style="color:#888; font-size:12px; margin-top:4px">Нажми чтобы загрузить другой файл</div>
+                    <div class="hint mt8">Нажми или перетащи сюда файл, чтобы загрузить другую книгу</div>
                 {% else %}
-                    <div style="font-size:18px; margin-bottom:8px">Нажми или перетащи файл книги</div>
-                    <div style="color:#888">Поддерживаются: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML и ZIP-архив с книгой (как отдаёт royallib). Кодировка определяется сама.</div>
+                    <div class="upload-cta">[ Выберите или перетащите файл книги ]</div>
+                    <div class="hint">Поддерживаются: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML и ZIP-архив с книгой (как отдаёт royallib). Кодировка определяется сама.</div>
                 {% endif %}
             </div>
-            <div id="analysisStatus" style="margin-top: 10px; font-size: 13px; color: #fcc419; {{ '' if is_analyzing else 'display:none;' }}">
+            <div id="analysisStatus" class="status-line" style="{{ '' if is_analyzing else 'display:none;' }}">
                 ⏳ Разметка книги...
             </div>
             {% if error and not is_running %}
-            <div style="margin-top: 10px; font-size: 12px; color: #ff6b6b;">{{ error }}</div>
+            <div class="msg-error">{{ error }}</div>
             {% endif %}
-            {% if import_note and file_name %}
-            <div style="margin-top: 8px; font-size: 12px; color: #888;">ℹ️ {{ import_note }}</div>
+            {% if (import_note and file_name) or (file_name and not is_running and not is_analyzing) %}
+            <div class="row spread mt12">
+                <span class="hint">{% if import_note and file_name %}ℹ️ {{ import_note }}{% endif %}</span>
+                {% if file_name and not is_running and not is_analyzing %}
+                <button class="btn-action-small" onclick="resetBook()">Новая книга (сбросить текущую)</button>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if file_name and not is_running and not is_analyzing %}
-            <button class="btn-action-small" style="margin-top: 10px;" onclick="resetBook()">
-                🆕 Новая книга (сбросить текущую)
-            </button>
-            {% endif %}
-            <div style="margin-top: 14px; padding: 10px 12px; background: #18182e; border: 1px solid #2d2d50; border-radius: 8px; font-size: 13px;">
-                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <span style="font-weight: bold; color: #fff;">📚 Серия книг:</span>
-                    <input id="seriesInput" list="seriesList" value="{{ series_input }}" placeholder="определить по книге"
-                           style="flex: 1; min-width: 180px; background: #10101e; color: #e0e0e0; border: 1px solid #2d2d50; border-radius: 6px; padding: 6px 8px;">
+            <div class="panel mt16">
+                <div class="row">
+                    <b>📚 Серия книг:</b>
+                    <input id="seriesInput" class="field" list="seriesList" value="{{ series_input }}" placeholder="определить по книге" style="flex: 1; min-width: 180px;">
                     <datalist id="seriesList">{% for s in series_all %}<option value="{{ s.name }}">{{ s.characters }} персонажей, книг: {{ s.books }}</option>{% endfor %}</datalist>
                     <button class="btn-action-small" onclick="setSeries()">Запомнить</button>
-                    <span id="seriesSaved" style="font-size: 12px; color: #51cf66;"></span>
+                    <span id="seriesSaved" style="font-size: 12px; color: var(--green);"></span>
                 </div>
-                <div style="font-size: 12px; color: #888; margin-top: 6px;">
+                <div class="hint mt8">
                     У книг одной серии общие персонажи и голоса: Ариман звучит одинаково во всех рассказах.
                     Пусто: серия берётся из FB2 или из названия «Серия: книга». Задай до загрузки книги
                     или нажми «Переразметить».
-                    {% if book_series %}<br>Текущая книга в серии <b style="color:#4dabf7">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.{% endif %}
+                    {% if book_series %}<br>Текущая книга в серии <b style="color: var(--cyan)">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.{% endif %}
                 </div>
             </div>
         </div>
 
-        <!-- 2. Сценарий и Кастинг персонажей (Появляется при наличии книги) -->
+        <!-- 2. Кастинг персонажей и сценарий (появляется, когда книга разобрана) -->
         {% if script %}
         <div class="card" id="scriptCard">
             <h2>
-                <span>🎭 2. Кастинг персонажей и Сценарий</span>
-                <span style="font-size: 12px; font-weight: normal; color: #51cf66;">
-                    {{ script|length }} фрагментов / {{ characters|length }} персонажей
-                </span>
+                <span>🎭 2. Кастинг персонажей и сценарий <i>/ Casting</i></span>
+                <span class="count">{{ script|length }} фрагментов / {{ characters|length }} персонажей</span>
             </h2>
 
-            <!-- Режим разметки -->
-            <div style="background: #18182e; padding: 12px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #2d2d50; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-                <div style="display: flex; align-items: center; gap: 16px;">
-                    <span style="font-size: 13px; font-weight: bold; color: #fff;">Режим анализа диалогов:</span>
-                    <label style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px;">
+            <div class="panel row spread" style="margin-bottom: 16px;">
+                <div class="row" style="gap: 16px;">
+                    <b style="font-size: 13px;">Режим анализа диалогов:</b>
+                    <label class="mode-label">
                         <input type="radio" name="analysisMode" value="hybrid" {{ 'checked' if analysis_mode == 'hybrid' }} onchange="setAnalysisMode('hybrid')">
                         <span>🧠 Парсер + Qwen (ИИ на сервере, точнее)</span>
                     </label>
-                    <label style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px;">
+                    <label class="mode-label">
                         <input type="radio" name="analysisMode" value="heuristic" {{ 'checked' if analysis_mode == 'heuristic' }} onchange="setAnalysisMode('heuristic')">
                         <span>⚡ Только парсер (быстро)</span>
                     </label>
                 </div>
-                <button class="btn-action-small" onclick="reanalyzeBook()" id="btnReanalyze">
-                    🔄 Переразметить
-                </button>
+                <button class="btn-action-small" onclick="reanalyzeBook()" id="btnReanalyze">🔄 Переразметить</button>
             </div>
 
-            <!-- Сводная таблица персонажей -->
-            <h3 style="font-size: 14px; color: #ff6b6b; margin-bottom: 8px;">Кастинг голосов для персонажей:</h3>
-            <p style="font-size: 12px; color: #888; margin-bottom: 12px;">Смена голоса в таблице мгновенно переназначает диктора для ВСЕХ реплик этого персонажа в книге.</p>
-            
+            <h3>Кастинг голосов для персонажей:</h3>
+            <p class="hint">Смена голоса в таблице мгновенно переназначает диктора для ВСЕХ реплик этого персонажа в книге.</p>
+
+            <div class="table-wrap">
             <table class="casting-table">
                 <thead>
                     <tr>
@@ -584,11 +477,9 @@ HTML_TEMPLATE = """
                 <tbody>
                     {% for c in characters %}
                     <tr>
-                        <td style="font-weight: bold; color: #fff;">{{ 'Рассказчик' if c.name == 'narrator' else c.name }}</td>
-                        <td>
-                            <span class="badge-gender {{ c.gender }}">{{ '👨 Мужской' if c.gender == 'male' else '👩 Женский' }}</span>
-                        </td>
-                        <td style="color: #fcc419;">{{ c.count }}</td>
+                        <td class="who">{{ 'Рассказчик' if c.name == 'narrator' else c.name }}</td>
+                        <td><span class="badge-gender {{ c.gender }}">{{ '👨 Мужской' if c.gender == 'male' else '👩 Женский' }}</span></td>
+                        <td class="num">{{ c.count }}</td>
                         <td>
                             <select class="casting-select" onchange="updateCharacterVoice('{{ c.name }}', this.value)">
                                 {% for gid, ginfo in voice_groups.items() %}
@@ -606,31 +497,27 @@ HTML_TEMPLATE = """
                     {% endfor %}
                 </tbody>
             </table>
+            </div>
 
             <!-- Словарь ударений книги -->
-            <details style="margin-top: 18px; border: 1px solid #2d2d50; border-radius: 8px; padding: 10px 14px; background: #18182e;" {{ 'open' if stress_disputed }}>
-                <summary style="cursor: pointer; font-weight: bold; font-size: 14px; color: #4dabf7; user-select: none;">
-                    🔤 Ударения в именах и словах{{ ' (спорных: ' ~ stress_disputed ~ ')' if stress_disputed }}
-                </summary>
-                <p style="font-size: 12px; color: #888; margin: 8px 0;">
+            <details class="fold" {{ 'open' if stress_disputed }}>
+                <summary>🔤 Ударения в именах и словах{{ ' (спорных: ' ~ stress_disputed ~ ')' if stress_disputed }}</summary>
+                <p class="hint">
                     Формат: <code>слово = сл+ово</code> (знак + перед ударной гласной). Строки с # не применяются:
                     уберите #, чтобы закрепить ударение, или исправьте его. Ударение применяется ко всем падежам слова.
                     Edge ставит ударения сам и этот словарь не использует.
                 </p>
-                <textarea id="stressText" spellcheck="false" style="width: 100%; min-height: 220px; background: #10101e; color: #e0e0e0; border: 1px solid #2d2d50; border-radius: 6px; padding: 8px; font: 13px/1.5 ui-monospace, Consolas, monospace;">{{ stress_text }}</textarea>
-                <div style="display: flex; gap: 10px; align-items: center; margin-top: 8px;">
+                <textarea id="stressText" class="code" spellcheck="false" style="min-height: 220px;">{{ stress_text }}</textarea>
+                <div class="row mt8">
                     <button class="btn-action-small" onclick="saveStress()">💾 Сохранить ударения</button>
-                    <span id="stressSaved" style="font-size: 12px; color: #51cf66;"></span>
+                    <span id="stressSaved" style="font-size: 12px; color: var(--green);"></span>
                 </div>
             </details>
 
             <!-- Построчный редактор реплик -->
-            <details style="margin-top: 18px; border: 1px solid #2d2d50; border-radius: 8px; padding: 10px 14px; background: #18182e;">
-                <summary style="cursor: pointer; font-weight: bold; font-size: 14px; color: #4dabf7; user-select: none;">
-                    📝 Построчный редактор реплик сценария (нажмите, чтобы развернуть)
-                </summary>
-                <p style="font-size: 12px; color: #888; margin: 8px 0;">Вы можете изменить текст реплики (например, добавить знак ударения «+»), сменить голос конкретной фразы или удалить строку.</p>
-                
+            <details class="fold">
+                <summary>📝 Построчный редактор реплик сценария (нажмите, чтобы развернуть)</summary>
+                <p class="hint">Вы можете изменить текст реплики (например, добавить знак ударения «+»), сменить голос конкретной фразы или удалить строку.</p>
                 <div class="script-table-container">
                     <table class="script-table">
                         <thead>
@@ -645,12 +532,10 @@ HTML_TEMPLATE = """
                         <tbody id="scriptTableBody">
                             {% for item in script[:150] %}
                             <tr id="row-{{ loop.index0 }}">
-                                <td style="color: #777;">{{ loop.index }}</td>
-                                <td style="font-weight: bold; color: {{ '#4dabf7' if item.type == 'narrator' else '#fcc419' }};">
-                                    {{ item.speaker or 'Рассказчик' }}
-                                </td>
+                                <td class="idx">{{ loop.index }}</td>
+                                <td class="{{ 'spk-narr' if item.type == 'narrator' else 'spk-char' }}">{{ item.speaker or 'Рассказчик' }}</td>
                                 <td>
-                                    <select class="casting-select" style="font-size: 11px; padding: 3px;" onchange="updateLineVoice({{ loop.index0 }}, this.value)">
+                                    <select class="casting-select small" onchange="updateLineVoice({{ loop.index0 }}, this.value)">
                                         {% for gid, ginfo in voice_groups.items() %}
                                         <optgroup label="{{ ginfo.name }}">
                                             {% for vid, info in voices.items() if info.group == gid %}
@@ -660,70 +545,63 @@ HTML_TEMPLATE = """
                                         {% endfor %}
                                     </select>
                                 </td>
-                                <td>
-                                    <input type="text" class="script-text-input" value="{{ item.text }}" onchange="updateLineText({{ loop.index0 }}, this.value)">
-                                </td>
-                                <td>
-                                    <button style="background: transparent; border: none; color: #ff6b6b; cursor: pointer; font-size: 14px;" onclick="deleteLine({{ loop.index0 }})" title="Удалить реплику">✕</button>
-                                </td>
+                                <td><input type="text" class="script-text-input" value="{{ item.text }}" onchange="updateLineText({{ loop.index0 }}, this.value)"></td>
+                                <td><button class="btn-x" onclick="deleteLine({{ loop.index0 }})" title="Удалить реплику">✕</button></td>
                             </tr>
                             {% endfor %}
                         </tbody>
                     </table>
                 </div>
                 {% if script|length > 150 %}
-                <div style="color: #888; font-size: 12px; margin-top: 6px; text-align: center;">(Отображены первые 150 реплик для экономии ресурсов)</div>
+                <div class="hint mt8" style="text-align: center;">(Отображены первые 150 реплик для экономии ресурсов)</div>
                 {% endif %}
             </details>
 
-            <div style="display: flex; gap: 10px; margin-top: 14px;">
-                <a href="/download_script" class="btn-action-small" style="text-decoration: none; display: inline-block;">📥 Скачать script.json</a>
+            <div class="mt16">
+                <a href="/download_script" class="btn-action-small">📥 Скачать script.json</a>
             </div>
         </div>
         {% endif %}
 
-        <!-- 3. Музыкальные отбивки между главами (Джинглы) -->
+        <!-- 3. Музыкальные отбивки между главами -->
         <div class="card">
-            <h2>3. Музыкальные отбивки между главами (Джинглы)</h2>
-            <div style="font-size: 13px; color: #aaa; margin-bottom: 12px;">
-                Короткие инструментальные интерлюдии с мягким затуханием (fade out) на границах глав:
-            </div>
-
+            <h2><span>3. Музыкальные отбивки между главами <i>/ Jingles</i></span></h2>
+            <p class="hint" style="margin-bottom: 12px;">Короткие инструментальные интерлюдии с мягким затуханием (fade out) на границах глав:</p>
             {% for j_id, j_info in jingles.items() %}
             <div class="jingle-item">
-                <label style="cursor: pointer; display: flex; align-items: center; gap: 10px;">
-                    <input type="radio" name="jingleRadio" value="{{ j_id }}" {{ 'checked' if jingle_style == j_id }} onchange="setJingle('{{ j_id }}')" style="accent-color: #ff6b6b; width: 18px; height: 18px;">
+                <label>
+                    <input type="radio" name="jingleRadio" value="{{ j_id }}" {{ 'checked' if jingle_style == j_id }} onchange="setJingle('{{ j_id }}')">
                     <div>
-                        <b style="color: #fff;">{{ j_info.name }}</b>
-                        <div style="color: #888; font-size: 12px;">{{ j_info.desc }}</div>
+                        <div class="j-name">{{ j_info.name }}</div>
+                        <div class="hint">{{ j_info.desc }}</div>
                     </div>
                 </label>
                 {% if j_id != 'none' %}
-                <button class="btn-play" onclick="playJingle('{{ j_id }}')">▶ Послушать</button>
+                <button class="btn-play" onclick="playJingle('{{ j_id }}')">▶ Послушать / Play</button>
                 {% endif %}
             </div>
             <div id="jingle-player-{{ j_id }}" style="padding: 0 8px;"></div>
             {% endfor %}
         </div>
 
-        <!-- 4. Настройка голосов -->
+        <!-- 4. Каталог голосов -->
         <div class="card">
-            <h2>4. Каталог голосов ({{ voices|length }})</h2>
-            <div style="color: #4dabf7; font-weight: 500; margin-bottom: 16px; background: rgba(77,171,247,0.1); padding: 10px 14px; border-radius: 8px; border-left: 4px solid #4dabf7; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+            <h2><span>4. Каталог голосов ({{ voices|length }}) <i>/ Voices</i></span></h2>
+            <div class="narrator-banner row spread">
                 <div>
                     📖 Основной голос рассказчика (авторский текст):
-                    <strong style="color: #fcc419; font-size: 15px; margin-left: 4px;">{{ voices[narrator].name }} ({{ '👨 Мужской' if voices[narrator].gender == 'male' else '👩 Женский' }})</strong>
+                    <strong>{{ voices[narrator].name }} ({{ '👨 Мужской' if voices[narrator].gender == 'male' else '👩 Женский' }})</strong>
                 </div>
                 <span class="badge-engine {{ voices[narrator].engine }}">{{ voice_groups[voices[narrator].group].name }}</span>
             </div>
-            <div style="font-size: 12px; color: #aaa; margin-bottom: 14px;">
+            <p class="hint" style="margin-bottom: 14px;">
                 Галочка: голос участвует в автоматической раздаче персонажам. Главным героям достаются самые непохожие голоса.
                 Edge в автоматическую раздачу не входит: это облако, и если оно не ответит, реплику прочитает запасной голос Silero.
-            </div>
+            </p>
 
             {% for gid, ginfo in voice_groups.items() %}
             <details class="engine-group" {{ 'open' if gid != 'silero_cis' }}>
-                <summary class="engine-group-header {{ gid }}" style="cursor: pointer; list-style: none;">
+                <summary class="engine-group-header {{ gid }}">
                     <div class="engine-group-title">
                         <span>{{ ginfo.name }}</span>
                         {% set n = voices.values()|selectattr('group', 'equalto', gid)|list|length %}
@@ -748,14 +626,10 @@ HTML_TEMPLATE = """
                         <div class="voice-desc">{{ info.desc }}</div>
                     </div>
                     <div class="voice-actions">
-                        <button class="btn-narrator {{ 'active' if vid == narrator }}"
-                                onclick="setNarrator('{{ vid }}')"
-                                id="narrator-btn-{{ vid }}">
+                        <button class="btn-narrator {{ 'active' if vid == narrator }}" onclick="setNarrator('{{ vid }}')" id="narrator-btn-{{ vid }}">
                             {{ '⭐ Рассказчик' if vid == narrator else 'Сделать рассказчиком' }}
                         </button>
-                        <button class="btn-play" onclick="playSample('{{ vid }}')" id="play-{{ vid }}">
-                            ▶ Послушать
-                        </button>
+                        <button class="btn-play" onclick="playSample('{{ vid }}')" id="play-{{ vid }}">▶ Послушать</button>
                     </div>
                 </div>
                 <div id="player-{{ vid }}" style="padding: 0 8px 6px 8px;"></div>
@@ -764,46 +638,44 @@ HTML_TEMPLATE = """
             {% endfor %}
 
             <!-- Общий словарь ударений -->
-            <details style="margin-top: 18px; border: 1px solid #2d2d50; border-radius: 8px; padding: 10px 14px; background: #18182e;">
-                <summary style="cursor: pointer; font-weight: bold; font-size: 14px; color: #4dabf7; user-select: none;">
-                    📚 Общий словарь ударений для всех книг ({{ common_count }} форм)
-                </summary>
-                <p style="font-size: 12px; color: #888; margin: 8px 0;">
+            <details class="fold">
+                <summary>📚 Общий словарь ударений для всех книг ({{ common_count }} форм)</summary>
+                <p class="hint">
                     Формат: <code>слово = сл+ово</code> применяется только к этой форме слова;
                     <code>слово = сл+ово *</code> со звёздочкой ко всем падежам. Строки с # не применяются.
                     Словарь книги важнее общего. Edge ставит ударения сам и словари не использует.
                 </p>
-                <textarea id="commonStressText" spellcheck="false" style="width: 100%; min-height: 260px; background: #10101e; color: #e0e0e0; border: 1px solid #2d2d50; border-radius: 6px; padding: 8px; font: 13px/1.5 ui-monospace, Consolas, monospace;">{{ common_stress_text }}</textarea>
-                <div style="display: flex; gap: 10px; align-items: center; margin-top: 8px;">
+                <textarea id="commonStressText" class="code" spellcheck="false" style="min-height: 260px;">{{ common_stress_text }}</textarea>
+                <div class="row mt8">
                     <button class="btn-action-small" onclick="saveStress('common')">💾 Сохранить общий словарь</button>
-                    <span id="commonStressSaved" style="font-size: 12px; color: #51cf66;"></span>
+                    <span id="commonStressSaved" style="font-size: 12px; color: var(--green);"></span>
                 </div>
             </details>
         </div>
 
-        <!-- 5. Выбор выходного формата -->
+        <!-- 5. Формат и скорость -->
         <div class="card">
-            <h2>5. Формат и скорость чтения</h2>
+            <h2><span>5. Формат и скорость чтения <i>/ Output</i></span></h2>
             <div style="display: flex; flex-direction: column; gap: 8px;">
                 <label class="format-radio-label">
                     <input type="radio" name="formatRadio" value="both" {{ 'checked' if export_format == 'both' }} onchange="setFormat('both')">
                     <div>
-                        <b>📦 Оба формата (MP3 + M4B) — Рекомендуется</b>
-                        <div style="color: #888; font-size: 12px;">Создаст универсальный MP3 и аудиокнигу M4B с интерактивными главами и обложкой</div>
+                        <b>📦 Оба формата (MP3 + M4B), рекомендуется</b>
+                        <div class="hint">Создаст универсальный MP3 и аудиокнигу M4B с интерактивными главами и обложкой</div>
                     </div>
                 </label>
                 <label class="format-radio-label">
                     <input type="radio" name="formatRadio" value="mp3" {{ 'checked' if export_format == 'mp3' }} onchange="setFormat('mp3')">
                     <div>
                         <b>🎵 Только MP3</b>
-                        <div style="color: #888; font-size: 12px;">Классический файл для любых магнитол, плееров и старых телефонов</div>
+                        <div class="hint">Классический файл для любых магнитол, плееров и старых телефонов</div>
                     </div>
                 </label>
                 <label class="format-radio-label">
                     <input type="radio" name="formatRadio" value="m4b" {{ 'checked' if export_format == 'm4b' }} onchange="setFormat('m4b')">
                     <div>
                         <b>📚 Только M4B</b>
-                        <div style="color: #888; font-size: 12px;">Специализированный контейнер аудиокниг (Smart AudioBook Player, Apple Books)</div>
+                        <div class="hint">Специализированный контейнер аудиокниг (Smart AudioBook Player, Apple Books)</div>
                     </div>
                 </label>
             </div>
@@ -820,10 +692,10 @@ HTML_TEMPLATE = """
                     <span class="tick-one" style="left: {{ speed_one_pct }}%;">▲ 1× обычная</span>
                     <span style="right: 0;">{{ speed_max }}×</span>
                 </div>
-                <div style="color: #888; font-size: 12px; margin-top: 8px;">
+                <p class="hint mt8">
                     Голос не становится выше или ниже, меняется только темп, паузы между репликами тоже. Отбивки между главами звучат как есть.
                     Уже озвученные фразы берутся из кэша, поэтому пересобрать книгу на другой скорости можно быстро.
-                </div>
+                </p>
                 <div class="speed-actions">
                     <button class="btn-play" onclick="playSpeedSample()">▶ Послушать рассказчика на этой скорости</button>
                     <button class="btn-play" onclick="resetSpeed()" {{ 'disabled' if is_running }}>↺ Обычная скорость</button>
@@ -834,48 +706,87 @@ HTML_TEMPLATE = """
 
         <!-- 6. Запуск -->
         <div class="card">
-            <h2>6. Запуск озвучки</h2>
-            <button class="btn-start" id="btnStart" onclick="startSynthesis()"
-                    {{ 'disabled' if is_running or not file_name }}>
+            <h2><span>6. Запуск озвучки <i>/ Run</i></span></h2>
+            <button class="btn-start" id="btnStart" onclick="startSynthesis()" {{ 'disabled' if is_running or not file_name }}>
                 {{ 'Идёт озвучка...' if is_running else 'Начать озвучку (CPU Mode)' }}
             </button>
-            <button class="btn-action-small" id="btnCancel" onclick="cancelJob()"
-                    style="margin-top: 10px; {{ '' if is_running else 'display:none;' }}">✖ Отменить озвучку</button>
-            <div style="font-size: 12px; color: #888; margin-top: 8px;">
-                Озвучка идёт в отдельном сервисе: можно закрыть страницу, перезапуск бота или веба её не прервёт.
-            </div>
+            <button class="btn-action-small mt12" id="btnCancel" onclick="cancelJob()" style="{{ '' if is_running else 'display:none;' }}">✖ Отменить озвучку</button>
+            <p class="hint mt8">Озвучка идёт в отдельном сервисе: можно закрыть страницу, перезапуск бота или веба её не прервёт.</p>
         </div>
 
-        <!-- 7. Прогресс и Результат -->
+        <!-- 7. Прогресс и результат -->
         <div class="card" id="progressCard" style="{{ '' if is_running or progress_lines else 'display:none' }}">
             <h2>
-                Прогресс
-                <span class="status-badge {{ 'status-running' if is_running else 'status-idle' }}" id="statusBadge">
-                    {{ 'В работе' if is_running else current_stage }}
-                </span>
+                <span>Прогресс <i>/ Progress</i></span>
+                <span class="status-badge {{ 'status-running' if is_running else 'status-idle' }}" id="statusBadge">{{ 'В работе' if is_running else current_stage }}</span>
             </h2>
             <div class="progress-bar-outer"><div class="progress-bar-inner" id="progressBar"></div></div>
             <div class="log-box" id="logBox">
                 {% for line in progress_lines %}
-                <div class="log-line {{ 'highlight' if 'ГОТОВО' in line or 'M4B ГОТОВ' in line or 'MP3 ГОТОВ' in line else '' }}">
-                    {{ line }}
-                </div>
+                <div class="log-line {{ 'highlight' if 'ГОТОВО' in line or 'M4B ГОТОВ' in line or 'MP3 ГОТОВ' in line else '' }}">{{ line }}</div>
                 {% endfor %}
             </div>
-
-            <div id="downloadArea" style="margin-top: 16px; {{ '' if result_mp3 or result_m4b else 'display:none' }}">
-                <h3 style="color:#51cf66; margin-bottom:8px">Готово к скачиванию:</h3>
+            <div id="downloadArea" class="mt16" style="{{ '' if result_mp3 or result_m4b else 'display:none' }}">
+                <h3 class="done-title">Готово к скачиванию:</h3>
                 <div id="downloadButtons">
-                    {% if result_mp3 %}
-                    <a href="/download/mp3" class="btn-download">🎵 Скачать MP3</a>
-                    {% endif %}
-                    {% if result_m4b %}
-                    <a href="/download/m4b" class="btn-download m4b">📚 Скачать M4B (с главами)</a>
-                    {% endif %}
+                    {% if result_mp3 %}<a href="/download/mp3" class="btn-download">🎵 Скачать MP3</a>{% endif %}
+                    {% if result_m4b %}<a href="/download/m4b" class="btn-download m4b">📚 Скачать M4B (с главами)</a>{% endif %}
                 </div>
             </div>
         </div>
     </div>
+    <div class="foot">{{ project_title|upper }} // FREEMAN // QWEN + SILERO // OFFLINE STUDIO</div>
+
+    <script>
+        // Фон в духе терминала: редкие столбцы нулей и единиц, медленно и только когда вкладка видна
+        (function () {
+            const cv = document.getElementById('matrix');
+            if (!cv || !cv.getContext) return;
+            const ctx = cv.getContext('2d');
+            const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const size = 15;
+            let cols = [], w = 0, h = 0;
+            function resize() {
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                w = window.innerWidth; h = window.innerHeight;
+                cv.width = w * dpr; cv.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                const n = Math.ceil(w / size);
+                cols = Array.from({ length: n }, () => ({ y: Math.random() * h, v: 0.4 + Math.random() * 0.9, on: Math.random() < 0.8 }));
+                ctx.fillStyle = '#020805'; ctx.fillRect(0, 0, w, h);
+            }
+            function frame() {
+                ctx.fillStyle = 'rgba(2, 8, 5, 0.07)';
+                ctx.fillRect(0, 0, w, h);
+                ctx.font = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--mono');
+                cols.forEach((c, i) => {
+                    if (!c.on) return;
+                    const bright = Math.random() < 0.06;
+                    ctx.fillStyle = bright ? 'rgba(150, 255, 180, 0.85)' : 'rgba(60, 190, 100, 0.55)';
+                    ctx.fillText(Math.random() < 0.5 ? '0' : '1', i * size, c.y);
+                    c.y += size * c.v;
+                    if (c.y > h + size) { c.y = -size * Math.random() * 20; c.on = Math.random() < 0.8; }
+                });
+            }
+            resize();
+            window.addEventListener('resize', resize);
+            if (still) { for (let k = 0; k < 60; k++) frame(); return; }
+            setInterval(() => { if (!document.hidden) frame(); }, 90);
+        })();
+
+        // Состояние сервера в шапке
+        function refreshSys() {
+            fetch('/sysinfo').then(r => r.json()).then(d => {
+                document.getElementById('sysMem').textContent = d.mem;
+                document.getElementById('sysCpu').textContent = d.cpu;
+                document.getElementById('sysIp').textContent = d.ip;
+                const llm = document.getElementById('sysLlm');
+                llm.textContent = d.llm ? 'ONLINE' : 'OFFLINE';
+                llm.className = d.llm ? 'ok' : 'bad';
+            }).catch(() => {});
+        }
+        refreshSys();
+        setInterval(() => { if (!document.hidden) refreshSys(); }, 5000);
+    </script>
 
     <script>
         let pollTimer = null;
@@ -975,8 +886,8 @@ HTML_TEMPLATE = """
                 body: JSON.stringify({ text: document.getElementById(common ? 'commonStressText' : 'stressText').value })
             }).then(r => r.json()).then(d => {
                 const el = document.getElementById(common ? 'commonStressSaved' : 'stressSaved');
-                if (!d.ok) { el.style.color = '#ff6b6b'; el.textContent = d.error; return; }
-                el.style.color = d.bad.length ? '#fcc419' : '#51cf66';
+                if (!d.ok) { el.style.color = 'var(--red)'; el.textContent = d.error; return; }
+                el.style.color = d.bad.length ? 'var(--amber)' : 'var(--green)';
                 el.textContent = 'Сохранено, применяется слов: ' + d.applied +
                     (d.bad.length ? '. Не понял строки: ' + d.bad.join('; ') : '');
             });
@@ -1047,7 +958,7 @@ HTML_TEMPLATE = """
                 body: JSON.stringify({ series: document.getElementById('seriesInput').value })
             }).then(r => r.json()).then(d => {
                 const el = document.getElementById('seriesSaved');
-                el.style.color = d.ok ? '#51cf66' : '#ff6b6b';
+                el.style.color = d.ok ? 'var(--green)' : 'var(--red)';
                 el.textContent = d.ok ? (d.series ? 'Серия: ' + d.series : 'Серия определится по книге') : d.error;
             });
         }
@@ -1395,6 +1306,9 @@ def index():
         voices=config.VOICE_CATALOG,
         voice_groups=config.VOICE_GROUPS,
         project_name=config.PROJECT_NAME,
+        project_title=config.PROJECT_TITLE,
+        version=config.VERSION.rsplit('.', 1)[0],
+        host_ip=request.host.split(':')[0],
         is_analyzing=state.get("is_analyzing", False),
         error=state.get("error"),
         import_note=state.get("import_note"),
@@ -1423,6 +1337,42 @@ def index():
         script=state.get("script"),
         characters=state.get("characters", []),
     )
+
+
+_LLM_STATE = {"t": 0.0, "ok": False}
+
+
+def _llm_online() -> bool:
+    """Отвечает ли llama-server с Qwen (кэш 15 с, чтобы шапка не дёргала сервер)."""
+    now = time.time()
+    if now - _LLM_STATE["t"] > 15:
+        try:
+            with urllib.request.urlopen(config.LLM_API_URL.rstrip("/") + "/health", timeout=0.8) as r:
+                ok = r.status == 200
+        except Exception:
+            ok = False
+        _LLM_STATE.update(t=now, ok=ok)
+    return _LLM_STATE["ok"]
+
+
+@app.route('/sysinfo')
+def sysinfo():
+    """Панель состояния сервера в шапке: память, загрузка CPU, IP, доступность Qwen."""
+    try:
+        info = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0])
+        used = (info["MemTotal"] - info["MemAvailable"]) / 1048576
+        mem = f"{used:.1f} / {info['MemTotal'] / 1048576:.0f} GB"
+    except Exception:
+        mem = "?"
+    try:
+        cpu = f"{min(os.getloadavg()[0] / (os.cpu_count() or 1) * 100, 999):.0f}%"
+    except Exception:
+        cpu = "?"
+    return jsonify(mem=mem, cpu=cpu, ip=request.host.split(":")[0], llm=_llm_online())
 
 
 @app.route('/set_format', methods=['POST'])

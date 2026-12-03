@@ -1,5 +1,5 @@
 """
-Lenin Books 0.4 (AudioBook Director v0.4)
+Lenin Audio Books 0.4 (AudioBook Director v0.4)
 Генератор аудиокниг из FB2 и TXT файлов.
 Silero v5_6 + Silero СНГ + Edge | Многоголосая озвучка | CPU-оптимизация | M4B + MP3
 
@@ -81,7 +81,7 @@ def run_pipeline(
     series_name: str = "",
 ):
     """
-    Основной пайплайн генерации аудиокниги Lenin Books 0.3.
+    Основной пайплайн генерации аудиокниги Lenin Audio Books 0.3.
     """
     if narrator_voice is None:
         narrator_voice = config.DEFAULT_NARRATOR_VOICE
@@ -116,7 +116,7 @@ def run_pipeline(
     cover_image_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_cover.jpg")
 
     book_title = base_name
-    author = "Lenin Books"
+    author = "Lenin Audio Books"
 
     if from_script:
         report("parse", f"Загрузка сценария из {from_script}")

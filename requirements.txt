@@ -1,4 +1,4 @@
-# Lenin Books 0.6: версии, с которыми проект работает на Freeman (Python 3.10, CPU).
+# Lenin Audio Books 0.6: версии, с которыми проект работает на Freeman (Python 3.10, CPU).
 # torch ставится отдельно, CPU-сборка:
 #   pip install torch==2.12.1 --index-url https://download.pytorch.org/whl/cpu
 # Системные пакеты: ffmpeg (ffmpeg, ffprobe).

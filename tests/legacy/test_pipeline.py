@@ -9,7 +9,7 @@ import json
 import os
 
 print("=" * 70)
-print("ДИАГНОСТИКА ПАЙПЛАЙНА Lenin Books")
+print("ДИАГНОСТИКА ПАЙПЛАЙНА Lenin Audio Books")
 print("=" * 70)
 
 # ============================================================

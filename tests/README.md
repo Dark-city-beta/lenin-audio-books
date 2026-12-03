@@ -1,4 +1,4 @@
-# Проверки Lenin Books
+# Проверки Lenin Audio Books
 
 Запускать из корня проекта (`/home/dark/lenin_books`):
 

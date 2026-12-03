@@ -1,5 +1,5 @@
 """
-Lenin Books 0.5: разметка говорящих через локальную LLM (llama-server на Freeman, OpenAI-совместимый API).
+Lenin Audio Books 0.5: разметка говорящих через локальную LLM (llama-server на Freeman, OpenAI-совместимый API).
 
 Как работает:
 1. Сценарий (после парсера и эвристики) режется на фрагменты ~LLM_CHUNK_CHARS символов,

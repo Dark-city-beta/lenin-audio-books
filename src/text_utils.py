@@ -1,5 +1,5 @@
 """
-Lenin Books 0.3 — Text utilities with normalizer integration.
+Lenin Audio Books 0.3 — Text utilities with normalizer integration.
 Cleans and formats text before Silero TTS v5, preserving stress marks (+).
 """
 import re

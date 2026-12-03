@@ -1,5 +1,5 @@
 """
-Lenin Books 0.4: генерация mp3-сэмплов всех голосов каталога в assets/voice_samples/.
+Lenin Audio Books 0.4: генерация mp3-сэмплов всех голосов каталога в assets/voice_samples/.
 
     python generate_voice_samples.py            # только отсутствующие
     python generate_voice_samples.py --force    # пересоздать все

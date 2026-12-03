@@ -1,5 +1,5 @@
 """
-Lenin Books 0.7: приём книги любого распространённого формата.
+Lenin Audio Books 0.7: приём книги любого распространённого формата.
 
 Что делает import_book():
   * распаковывает .zip (так отдают книги royallib и многие библиотеки), достаёт обложку из архива;
@@ -978,7 +978,7 @@ def write_fb2(book: Dict, path: str) -> None:
         etree.SubElement(cp, E("image")).set("{%s}href" % XLINK_NS, "#cover.img")
     etree.SubElement(ti, E("lang")).text = book.get("lang") or "ru"
     di = etree.SubElement(desc, E("document-info"))
-    etree.SubElement(di, E("program-used")).text = "Lenin Books book_import"
+    etree.SubElement(di, E("program-used")).text = "Lenin Audio Books book_import"
 
     body = etree.SubElement(root, E("body"))
     section = None

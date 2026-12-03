@@ -1,5 +1,5 @@
 """
-Lenin Books 0.4: мульти-TTS движок.
+Lenin Audio Books 0.4: мульти-TTS движок.
 
 Движки (поле "engine" в config.VOICE_CATALOG):
   silero      Silero v5_6_ru, 5 голосов, сам ставит ударения и решает омографы

@@ -1,5 +1,5 @@
 """
-Модуль назначения ролей и голосов для Lenin Books (v4 Universal Morphological).
+Модуль назначения ролей и голосов для Lenin Audio Books (v4 Universal Morphological).
 Использует универсальный морфологический словарь OpenCorpora (pymorphy3) для:
 1. Строгой валидации именительного падежа (has_nomn) и одушевлённости (anim/Name).
 2. Автоматического определения грамматического пола без привязки к конкретной книге.
@@ -615,7 +615,7 @@ def assign_roles(
             entry["pid"] = para["pid"]
         script.append(entry)
 
-    # Lenin Books 0.4: финальная раздача голосов (главным героям самые непохожие голоса)
+    # Lenin Audio Books 0.4: финальная раздача голосов (главным героям самые непохожие голоса)
     from src.casting import cast_voices
     cast_voices(script, narrator_voice, excluded_voices)
 

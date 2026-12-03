@@ -1,5 +1,5 @@
 """
-Lenin Books 0.3 (AudioBook Director v0.3)
+Lenin Audio Books 0.3 (AudioBook Director v0.3)
 Telegram-бот для управления многоголосым комплексом озвучки аудиокниг.
 Silero TTS v5 + Edge TTS Neural | CPU-оптимизация | Интерактивный кастинг | MP3 + M4B
 """
@@ -746,7 +746,7 @@ async def play_sample(callback: types.CallbackQuery):
             await callback.answer("Отправляю образец...")
         group = config.VOICE_GROUPS.get(info["group"], {}).get("name", "")
         await callback.message.answer_audio(
-            FSInputFile(sample_path), title=f"{info['name']} ({group})", performer="Lenin Books",
+            FSInputFile(sample_path), title=f"{info['name']} ({group})", performer="Lenin Audio Books",
             caption=f"{voice_title(voice_id, True)}\n{info['desc']}",
         )
     except Exception as e:
@@ -996,7 +996,7 @@ async def send_book_files(chat_id: int, base_name: str, fmt: str):
     chapters_json = os.path.join(config.OUTPUT_DIR, f"{base_name}_chapters.json")
     limit_mb = getattr(config, "TELEGRAM_MAX_FILE_MB", 48)
     timeout = getattr(config, "TELEGRAM_UPLOAD_TIMEOUT_SEC", 600)
-    author = "Lenin Books"
+    author = "Lenin Audio Books"
     try:
         with open(chapters_json, "r", encoding="utf-8") as f:
             author = json.load(f).get("author") or author

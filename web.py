@@ -313,6 +313,8 @@ HTML_TEMPLATE = """
         .jingle-item:has(input:checked) { border-color: var(--line); box-shadow: inset 0 0 18px rgba(88, 245, 138, 0.08); }
         .jingle-item label { cursor: pointer; display: flex; align-items: center; gap: 12px; }
         .jingle-item .j-name { color: #fff; font-weight: 600; }
+        .jingle-menu > summary b { color: var(--amber); font-weight: 600; }
+        .jingle-menu .jingle-item:last-of-type { margin-bottom: 4px; }
         .format-radio-label {
             display: flex; align-items: center; gap: 12px; padding: 10px 14px; cursor: pointer;
             background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-dim); transition: border-color 0.2s;
@@ -566,7 +568,9 @@ HTML_TEMPLATE = """
         <!-- 3. Музыкальные отбивки между главами -->
         <div class="card">
             <h2><span>3. Музыкальные отбивки между главами <i>/ Jingles</i></span></h2>
-            <p class="hint" style="margin-bottom: 12px;">Короткие инструментальные интерлюдии с мягким затуханием (fade out) на границах глав:</p>
+            <details class="fold jingle-menu" id="jingleMenu">
+                <summary>Отбивка: <b id="jingleCurrent">{{ jingles[jingle_style].name if jingle_style in jingles else 'Без музыки' }}</b> (нажмите, чтобы выбрать)</summary>
+            <p class="hint" style="margin: 10px 0 12px;">Короткие инструментальные интерлюдии с мягким затуханием (fade out) на границах глав:</p>
             {% for j_id, j_info in jingles.items() %}
             <div class="jingle-item">
                 <label>
@@ -582,6 +586,7 @@ HTML_TEMPLATE = """
             </div>
             <div id="jingle-player-{{ j_id }}" style="padding: 0 8px;"></div>
             {% endfor %}
+            </details>
         </div>
 
         <!-- 4. Каталог голосов -->
@@ -902,6 +907,10 @@ HTML_TEMPLATE = """
         }
 
         function setJingle(style) {
+            const radio = document.querySelector('input[name="jingleRadio"][value="' + style + '"]');
+            const label = radio && radio.closest('.jingle-item').querySelector('.j-name');
+            const cur = document.getElementById('jingleCurrent');
+            if (label && cur) cur.textContent = label.textContent;
             fetch('/set_jingle', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

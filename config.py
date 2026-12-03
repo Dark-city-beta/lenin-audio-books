@@ -218,13 +218,16 @@ def speed_label(value) -> str:
 
 
 # --- Музыкальные джинглы между главами ---
-DEFAULT_JINGLE_STYLE = "none"  # "none", "classic", "scifi", "detective", "tale"
+DEFAULT_JINGLE_STYLE = "none"  # ключ из JINGLE_STYLES; файлы assets/jingles/jingle_<ключ>.wav (generate_jingles.py)
 JINGLE_STYLES = {
     "none": {"name": "Без музыки", "desc": "Только естественная пауза тишины (2.5 с)"},
     "classic": {"name": "Классика (Рояль)", "desc": "Гармоничные аккорды фортепиано", "file": "assets/jingles/jingle_classic.wav"},
     "scifi": {"name": "Фантастика (Эмбиент)", "desc": "Атмосферный синтезаторный пэд", "file": "assets/jingles/jingle_scifi.wav"},
     "detective": {"name": "Детектив (Саспенс)", "desc": "Низкое пиццикато и загадочные струнные", "file": "assets/jingles/jingle_detective.wav"},
     "tale": {"name": "Сказка (Колокольчики)", "desc": "Перезвон музыкальной шкатулки", "file": "assets/jingles/jingle_tale.wav"},
+    "metal": {"name": "Метал-кор (Электрогитара)", "desc": "Бодрый гитарный проигрыш с барабанами, для приключений и боевиков", "file": "assets/jingles/jingle_metal.wav"},
+    "horror": {"name": "Мрачный (Ужасы)", "desc": "Низкий гул, сердцебиение, скрежет и тяжёлый удар", "file": "assets/jingles/jingle_horror.wav"},
+    "darkfantasy": {"name": "Дарк фэнтези (Хор)", "desc": "Мужской хор, низкие струнные, литавры и погребальный колокол", "file": "assets/jingles/jingle_darkfantasy.wav"},
 }
 
 # --- Режим разметки текста ---

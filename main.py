@@ -343,7 +343,7 @@ def main():
 
     parser.add_argument(
         "--jingle",
-        choices=["none", "classic", "scifi", "detective", "tale"],
+        choices=list(getattr(config, "JINGLE_STYLES", {"none": {}})),
         default=getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
         help="Стиль музыкальных отбивок между главами (по умолчанию: none)",
     )

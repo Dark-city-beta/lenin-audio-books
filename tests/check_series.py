@@ -55,6 +55,12 @@ k, _ = kinds("— Решение за мной, — сказал Астреос.
 check("кавычки в конце реплики отдельной строкой", k[-1] == ("dialogue", "«Но чего ради, Ариман?»", False) and k[-2][1] == "- Клятва связывает нас.")
 k, _ = kinds("— Что все сокровища тогда в мире! «Не имей денег, имей хороших людей», сказал один мудрец.")
 check("цитата внутри фразы остаётся в реплике", len(k) == 1)
+k, _ = kinds("- Гм!.. Хорошо... - говорит Очумелов строго, кашляя и шевеля бровями. Хорошо... Чья собака? "
+             "Елдырин, - обращается надзиратель к городовому, - узнай, чья это собака!")
+check("Чехов: дефисы и пропущенное тире после деепричастий",
+      [x[0] for x in k] == ["dialogue", "narrator", "dialogue", "narrator", "dialogue"]
+      and k[1][1] == "говорит Очумелов строго, кашляя и шевеля бровями." and k[2][1].startswith("- Хорошо... Чья"))
+check("«думает вслух» это речь", not is_thought_hint("думает вслух городовой."))
 k, _ = kinds("Фемистоклюс сказал: «Париж».")
 check("ответ после двоеточия реплика", k[-1][0] == "dialogue")
 k, _ = kinds("— О, вы еще не знаете его, — отвечал Манилов, у него много остроумия. Фемистоклюс, — продолжал он, снова обратясь к нему, — хочешь быть посланником?")
@@ -81,6 +87,58 @@ sc = [{"type": "dialogue", "speaker": "Чичиков", "text": "- Прощай�
 continue_speakers(sc)
 check("тот же абзац после ремарки в одну фразу", sc[2]["speaker"] == "Чичиков")
 check("у реплики своя ремарка, новый абзац: не трогаем", sc[5]["speaker"] == "Чичиков" and sc[7]["speaker"] == "Манилов")
+# Аверченко: ремарка без «сказал» и рассказчик «я»
+from src.llm_dialog_tagger import explicit_speakers, unknown_genders
+sc = [{"type": "dialogue", "speaker": "Правый", "text": "- Не хотелось бы,", "pid": 3},
+      {"type": "narrator", "text": "поморщился художник.", "pid": 3},
+      {"type": "dialogue", "speaker": "Я", "text": "- Это нарушает самоопределение артиста.", "pid": 3},
+      {"type": "dialogue", "speaker": "Левый", "text": "- Очень просто,", "pid": 4},
+      {"type": "narrator", "text": "согласился я.", "pid": 4},
+      {"type": "dialogue", "speaker": "Левый", "text": "- Всякий живет как хочет.", "pid": 4},
+      {"type": "dialogue", "speaker": "Левый", "text": "- Да нет! Мы не хотим…", "pid": 5},
+      {"type": "dialogue", "speaker": "Я", "text": "- Как жаловаться?", "pid": 6},
+      {"type": "narrator", "text": "яростно заревел я.", "pid": 6}]
+r = Roster()
+r.add("Я", "male", []); r.add("Правый", "male", []); r.add("Левый", "male", [])
+explicit_speakers(sc, r); continue_speakers(sc)
+check("«поморщился художник.» продолжение за тем же", sc[2]["speaker"] == "Правый")
+check("«согласился я» отдаёт реплику рассказчику", sc[3]["speaker"] == "Я" and sc[5]["speaker"] == "Я")
+check("новый абзац не трогаем", sc[6]["speaker"] == "Левый" and sc[7]["speaker"] == "Я")
+sc = [{"type": "dialogue", "speaker": "Манилов", "gender": "male", "text": "- именно, очень многие умирали!", "pid": 9},
+      {"type": "narrator", "text": "Тут он оборотился к Чичикову и прибавил еще:", "pid": 9},
+      {"type": "dialogue", "speaker": "Приказчик", "gender": "male", "text": "- Точно, очень многие.", "pid": 9},
+      {"type": "dialogue", "speaker": "Иван", "gender": "male", "text": "- Привет,", "pid": 10},
+      {"type": "narrator", "text": "сказал Иван. Она посмотрела на него и ответила:", "pid": 10},
+      {"type": "dialogue", "speaker": "Маша", "gender": "female", "text": "- Привет.", "pid": 10}]
+sc += [{"type": "dialogue", "speaker": "Манилов", "gender": "male", "text": "«Да, именно недурно»", "pid": 11},
+       {"type": "narrator", "text": "повторял он. Когда приходил к нему мужик и, почесавши затылок, говорил:", "pid": 11},
+       {"type": "dialogue", "speaker": "Мужик", "gender": "male", "text": "«Барин, позволь отлучиться»", "pid": 11}]
+continue_speakers(sc)
+check("«Тут он ... прибавил еще:» тот же говорящий", sc[2]["speaker"] == "Манилов")
+check("«...Когда приходил мужик и говорил:» не Манилов", sc[8]["speaker"] == "Мужик")
+check("«Она ... ответила:» после Ивана не трогаем", sc[5]["speaker"] == "Маша")
+sc = [{"type": "dialogue", "speaker": "Очумелов", "text": "- А может быть, и генеральская...", "pid": 20, "is_thought": True},
+      {"type": "narrator", "text": "думает вслух городовой.", "pid": 20},
+      {"type": "dialogue", "speaker": "Очумелов", "text": "- Нет, не генеральская...", "pid": 21},
+      {"type": "narrator", "text": "глубокомысленно замечает городовой.", "pid": 21},
+      {"type": "dialogue", "speaker": "Хрюкин", "text": "«Нет»", "pid": 22, "is_thought": True},
+      {"type": "narrator", "text": "подумал Очумелов.", "pid": 22}]
+r = Roster()
+r.add("Очумелов", "male", []); r.add("Городовой", "male", []); r.add("Хрюкин", "male", [])
+explicit_speakers(sc, r)
+check("Чехов: «думает вслух городовой» это речь городового",
+      sc[0]["speaker"] == "Городовой" and not sc[0]["is_thought"] and sc[2]["speaker"] == "Городовой")
+check("«подумал Очумелов» остаётся мыслью", sc[4]["speaker"] == "Очумелов" and sc[4]["is_thought"])
+sc = [{"type": "dialogue", "speaker": "Собеседник", "gender": "female", "text": "- Эта самая.", "pid": 1},
+      {"type": "dialogue", "speaker": "Собеседник", "gender": "male", "text": "- Кто там?", "pid": 2},
+      {"type": "narrator", "text": "отозвалась она.", "pid": 2}]
+unknown_genders(sc)
+check("пол неизвестного только по ремарке", sc[0]["gender"] == "male" and sc[1]["speaker"] == "Собеседница")
+sc = [{"type": "narrator", "text": "В передней шептались:", "pid": 30}] + \
+     [{"type": "dialogue", "speaker": "Собеседник", "text": t, "pid": 31 + i}
+      for i, t in enumerate(["- Влетели в историю!", "- Нет, с мозгами парень.", "- Слава Богу, отделались."])]
+unknown_genders(sc)
+check("разговор двух неизвестных чередуется", [x["speaker"] for x in sc[1:]] == ["Собеседник", "Второй собеседник", "Собеседник"])
 r = Roster()
 r.add("Манилов", "male", ["Павел Иванович"])
 r.drop_vocatives("Манилов", "- О! Павел Иванович, позвольте мне быть откровенным")

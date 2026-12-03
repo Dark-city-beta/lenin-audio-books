@@ -195,7 +195,7 @@ def run_pipeline(
                     json.dump(roster, f, ensure_ascii=False, indent=1)
                 try:
                     from src import stress as stress_dict
-                    names = [n for n in roster if n != "Собеседник"]
+                    names = [n for n in roster if n not in ("Собеседник", "Собеседница", "Второй собеседник")]
                     disputed = stress_dict.review_names(input_file, names, book_title, suggest_stresses(names))
                     report("roles", f"  Ударения в именах: {stress_dict.stress_path(input_file)}"
                                     + (f" (спорных: {disputed})" if disputed else ""))

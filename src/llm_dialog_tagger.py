@@ -21,6 +21,9 @@ import config
 NARRATOR_WORDS = {"автор", "рассказчик", "narrator"}
 UNKNOWN_WORDS = {"неизвестный", "неизвестно", "собеседник", "unknown", "персонаж", "?", ""}
 UNKNOWN_SPEAKER = "Собеседник"
+UNKNOWN_FEMALE = "Собеседница"
+UNKNOWN_SECOND = "Второй собеседник"
+FIRST_PERSON = "Я"  # рассказчик от первого лица, если модель не знает его имени
 
 SYSTEM_PROMPT = (
     "Ты помогаешь делать многоголосую аудиокнигу. Тебе дают фрагмент книги, разбитый на строки "
@@ -28,7 +31,8 @@ SYSTEM_PROMPT = (
     "персонажа: «подумал он»), ТЕЛЕПАТИЯ (мысленная речь, в книге между знаками +), "
     "ГЛАВА (заголовок), КОНТЕКСТ (предыдущие строки, в скобках уже "
     "известный говорящий), ДАЛЕЕ (следующие строки: в них часто стоит ремарка «ответил Павка» к "
-    "последней реплике). КОНТЕКСТ и ДАЛЕЕ размечать не нужно.\n"
+    "последней реплике). КОНТЕКСТ и ДАЛЕЕ размечать не нужно. Знак ~ перед типом значит, что строка "
+    "продолжает тот же абзац книги, что и предыдущая строка; без ~ строка начинает новый абзац.\n"
     "Задача: для каждой строки из списка «Нужно разметить» определи, кто её произносит или думает.\n"
     "Правила:\n"
     "1. Если это уже известный персонаж, пиши его имя точно как в списке известных персонажей "
@@ -37,15 +41,22 @@ SYSTEM_PROMPT = (
     "2. Новому персонажу дай короткое каноническое имя, как его чаще называет автор (имя, прозвище "
     "или роль: «Мать», «Старик», «Кондуктор»), и добавь его в characters с полом и вариантами имени. "
     "Пол определяй по тексту: окончания глаголов (сказала, подумала), местоимения она/он, имя.\n"
-    "3. Говорящего определяй по смыслу: ремарки автора («сказал он», «спросила Мать»), обращения, "
-    "чередование реплик в диалоге двух людей, кто к кому обращается. Обращение внутри реплики "
+    "3. Говорящего определяй по смыслу: ремарки автора («сказал он», «спросила Мать», «согласился я»), "
+    "обращения, кто к кому обращается, кто на чей вопрос отвечает. «Слышит Очумелов», «видит она» "
+    "называют слушателя, а не говорящего. Все реплики одного абзаца (строки с ~) "
+    "произносит один персонаж, если ремарка прямо не называет другого. Новый абзац с репликой без "
+    "ремарки обычно значит смену говорящего: в диалоге двух людей реплики чередуются. Обращение внутри реплики "
     "(«Павел Иванович!», «душенька», «сударыня») называет собеседника, а не говорящего: никто не "
     "обращается по имени к самому себе, и обращение не вариант имени говорящего.\n"
     "4. Хор или группа людей: «Все» или собирательное имя («Ученики», «Солдаты»). "
-    "Не объединяй разных людей в одного персонажа только из-за похожего названия.\n"
+    "Не объединяй разных людей в одного персонажа только из-за похожего названия. Если в сцене двое "
+    "безымянных одного типа (два молодых человека, два солдата), дай им разные имена по признакам из "
+    "текста («Левый молодой человек» и «Правый молодой человек», «Старший», «Младший»), а когда они "
+    "говорят вместе («согласились оба»), пиши «Все».\n"
     "5. Мысли персонажа (МЫСЛЬ, ТЕЛЕПАТИЯ, а также РЕЧЬ, если по ремарке это мысль: «подумала она», "
     "«мелькнула мысль», «мысленно сказал») принадлежат этому персонажу: верни его имя и добавь номер "
-    "строки в thoughts. Мысль персонажа никогда не отдавай автору.\n"
+    "строки в thoughts. Мысль персонажа никогда не отдавай автору. «Думает вслух» это речь вслух, "
+    "не мысль.\n"
     "6. Если повествование от первого лица и говорит или думает сам рассказчик («подумал я», «сказал я»), "
     "это персонаж-рассказчик: пиши его имя, если оно известно, иначе «Я».\n"
     "7. Если строка РЕЧЬ на самом деле не реплика (надпись, цитата, название), верни «АВТОР».\n"
@@ -285,7 +296,7 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
     Если там известный персонаж, а модель отдала реплику другому, верим ремарке.
     Возвращает число исправлений.
     """
-    from src.parser_txt import _SPEECH_VERB_RE
+    from src.parser_txt import _SPEECH_VERB_RE, is_thought_hint
     n = 0
     for j in range(len(script) - 1):
         e, remark = script[j], script[j + 1]
@@ -294,18 +305,74 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
         if e.get("pid") is None or e.get("pid") != remark.get("pid"):
             continue
         rt = (remark.get("text") or "").strip()
-        if not rt[:1].islower() or not _SPEECH_VERB_RE.match(rt):
+        if not rt[:1].islower():
             continue
-        m = re.match(r"^\w+\s+([А-ЯЁ][\w-]+(?:\s+[А-ЯЁ][\w-]+)?)", rt)
-        if not m:
+        # Глагол в начале ремарки («отвечал Манилов», «яростно заревел я»), за ним подлежащее
+        verb = _SPEECH_VERB_RE.search(rt[:40])
+        if not verb or len(rt[:verb.start()].split()) > 2:
             continue
-        canon = roster.resolve(m.group(1))
+        # «сказал он», «думает вслух городовой»: это речь вслух, а не мысль (кроме «мысленно сказал»)
+        if not e.get("mind") and e.get("is_thought") and not is_thought_hint(rt):
+            e["is_thought"] = False
+        # Подлежащее: имя («Манилов», «Азек Ариман»), «я» или роль из состава книги («городовой»)
+        # Подлежащее среди первых слов после глагола, до знака препинания («думает вслух городовой»)
+        head = re.split(r"[,.!?…:;—–(]", rt[verb.end():], maxsplit=1)[0].split()[:3]
+        canon = None
+        for k, word in enumerate(head):
+            if word == "я":
+                canon = roster.resolve(FIRST_PERSON)
+            else:
+                pair = " ".join(head[k:k + 2])
+                canon = roster.resolve(pair) if len(head) > k + 1 and head[k + 1][:1].isupper() else None
+                if canon not in roster.chars:
+                    canon = roster.resolve(word[:1].upper() + word[1:])
+            if canon in roster.chars:
+                break
         if canon not in roster.chars or canon == e.get("speaker"):
             continue
         e["speaker"] = canon
         e["gender"] = roster.chars[canon]["gender"] or e.get("gender")
         n += 1
     return n
+
+
+def unknown_genders(script: List[Dict]) -> None:
+    """
+    Пол неизвестного говорящего берём только из его ремарки («— сказала она»): эвристика парсера
+    гадает по случайным словам («Эта самая» -> женщина «Эта»). Женщина -> «Собеседница».
+    """
+    from src.parser_txt import _SPEECH_VERB_RE
+    for j, e in enumerate(script):
+        if e.get("type") != "dialogue" or e.get("speaker") not in (UNKNOWN_SPEAKER, UNKNOWN_FEMALE):
+            continue
+        remark = ""
+        nxt = script[j + 1] if j + 1 < len(script) else {}
+        prv = script[j - 1] if j > 0 else {}
+        if nxt.get("type") == "narrator" and nxt.get("pid") == e.get("pid") and (nxt.get("text") or "")[:1].islower():
+            remark = nxt["text"]
+        elif prv.get("type") == "narrator" and (prv.get("text") or "").rstrip().endswith(":"):
+            remark = re.split(r"(?<=[.!?…])\s", prv["text"].strip())[-1]
+        verb = _SPEECH_VERB_RE.search(remark[:60]) if remark else None
+        female = bool(verb and re.search(r"(ла|лась)$", verb.group(0)))
+        e["speaker"] = UNKNOWN_FEMALE if female else UNKNOWN_SPEAKER
+        e["gender"] = "female" if female else "male"
+
+    # Несколько абзацев подряд одни реплики неизвестных без ремарок: это разговор двоих
+    # («— Влетели в историю! / — Нет, с мозгами парень.»), чередуем двух собеседников
+    run: List[int] = []
+    for j, e in enumerate(script + [{}]):
+        prev_pid = script[run[-1]].get("pid") if run else None
+        if (e.get("type") == "dialogue" and e.get("speaker") == UNKNOWN_SPEAKER and not e.get("mind")
+                and e.get("pid") is not None and e.get("pid") != prev_pid
+                and (not run or run[-1] == j - 1)):
+            run.append(j)
+            continue
+        if len(run) >= 2:
+            for k, idx in enumerate(run):
+                if k % 2:
+                    script[idx]["speaker"] = UNKNOWN_SECOND
+        run = [j] if (e.get("type") == "dialogue" and e.get("speaker") == UNKNOWN_SPEAKER
+                      and not e.get("mind") and e.get("pid") is not None) else []
 
 
 def continue_speakers(script: List[Dict]) -> int:
@@ -332,12 +399,24 @@ def continue_speakers(script: List[Dict]) -> int:
         comma = body[0].islower() and rt.endswith(",")
         pid = e.get("pid")
         nxt = script[j + 1] if j + 1 < len(script) else {}
-        same_para = (pid is not None and pid == remark.get("pid") == prev.get("pid")
-                     and rt[0].islower() and _SPEECH_VERB_RE.search(rt)
-                     and not re.search(r"[.!?…]\s+\S", rt)  # ремарка в одну фразу
-                     and not (nxt.get("type") == "narrator" and nxt.get("pid") == pid
-                              and _SPEECH_VERB_RE.search((nxt.get("text") or "")[:80])))
-        if not (comma or same_para):
+        # Ремарка речи со строчной буквы («— поморщился художник.») относится к реплике перед ней, а речь
+        # дальше в том же абзаце продолжает тот же человек, если у неё нет своей такой ремарки.
+        # Нужен именно глагол речи в начале ремарки: в переводной фантастике между репликами двух
+        # людей в одном абзаце часто стоит действие («— Это ты? — плоть отслоилась. — Да.»)
+        nt = (nxt.get("text") or "").strip()
+        verb = _SPEECH_VERB_RE.search(rt[:40])
+        same_para = bool(pid is not None and pid == remark.get("pid") == prev.get("pid")
+                         and rt[0].islower() and verb and len(rt[:verb.start()].split()) <= 2
+                         and not re.search(r"[.!?…]\s+\S", rt)  # ремарка в одну фразу
+                         and not (nxt.get("type") == "narrator" and nxt.get("pid") == pid and nt[:1].islower()))
+        # «— ...умирали! — Тут он оборотился к Чичикову и прибавил еще: — Точно, очень многие.»
+        # Только последняя фраза ремарки, и «он/она» в её начале: в «повторял он. Когда приходил
+        # к нему мужик и говорил:» речь вводит мужик
+        last = re.split(r"(?<=[.!?…])\s+", rt)[-1]
+        pron = re.match(r"^(?:\S+\s+){0,2}?(он|она)\b", last, re.IGNORECASE)
+        colon_same = (pid is not None and pid == remark.get("pid") == prev.get("pid") and rt.endswith(":")
+                      and pron and ("female" if pron.group(1).lower() == "она" else "male") == (prev.get("gender") or "male"))
+        if not (comma or same_para or colon_same):
             continue
         if e.get("speaker") != prev["speaker"]:
             e["speaker"] = prev["speaker"]
@@ -398,11 +477,13 @@ def refine_dialogues(
         targets = []
         for j in range(start, end):
             e = script[j]
+            # «~»: строка продолжает абзац предыдущей строки (модель видит, где новый абзац)
+            same = "~" if j > 0 and e.get("pid") is not None and script[j - 1].get("pid") == e.get("pid") else ""
             if _is_target(e):
                 targets.append(j)
-                lines.append(f"{j}|{_line_type(e)}|{_line_text(e, 1200)}")
+                lines.append(f"{j}|{same}{_line_type(e)}|{_line_text(e, 1200)}")
             else:
-                lines.append(f"{j}|{_line_type(e)}|{_line_text(e, 700)}")
+                lines.append(f"{j}|{same}{_line_type(e)}|{_line_text(e, 700)}")
         # Строки после фрагмента: ремарка к последней реплике часто стоит после неё
         for j in range(end, min(end + 2, len(script))):
             if script[j].get("type") == "chapter_title":
@@ -471,6 +552,7 @@ def refine_dialogues(
     fixed = continue_speakers(script)
     if fixed:
         report(f"  [LLM] Продолжения реплик после ремарки отданы тому же говорящему: {fixed}")
+    unknown_genders(script)
 
     # Пол, который модель так и не назвала: берём из разметки реплик (эвристика по глаголам)
     for name, info in roster.chars.items():

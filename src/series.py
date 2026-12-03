@@ -129,7 +129,7 @@ def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = No
         from src.llm_dialog_tagger import _is_proper
         for spk, n in counts.items():
             # «Собеседник» (неизвестный) и «Я» (рассказчик от первого лица) в каждой книге свои
-            if spk in ("Собеседник", "Я", "Все"):
+            if spk in ("Собеседник", "Собеседница", "Второй собеседник", "Я", "Все"):
                 continue
             entry = next((e for e in script if e.get("type") == "dialogue" and e.get("speaker") == spk), {})
             c = chars.get(spk)
@@ -157,7 +157,7 @@ def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = No
 
 def set_voice(name: str, character: str, voice: str) -> bool:
     """Ручная смена голоса персонажа: запоминаем для всей серии."""
-    if not name or not character or character in ("narrator", "Рассказчик", "Собеседник"):
+    if not name or not character or character in ("narrator", "Рассказчик", "Собеседник", "Собеседница", "Второй собеседник"):
         return False
     with _locked(name):
         data = load(name)

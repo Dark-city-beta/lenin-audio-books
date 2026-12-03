@@ -740,6 +740,23 @@ HTML_TEMPLATE = """
                 {% endfor %}
             </details>
             {% endfor %}
+
+            <!-- Общий словарь ударений -->
+            <details style="margin-top: 18px; border: 1px solid #2d2d50; border-radius: 8px; padding: 10px 14px; background: #18182e;">
+                <summary style="cursor: pointer; font-weight: bold; font-size: 14px; color: #4dabf7; user-select: none;">
+                    📚 Общий словарь ударений для всех книг ({{ common_count }} форм)
+                </summary>
+                <p style="font-size: 12px; color: #888; margin: 8px 0;">
+                    Формат: <code>слово = сл+ово</code> применяется только к этой форме слова;
+                    <code>слово = сл+ово *</code> со звёздочкой ко всем падежам. Строки с # не применяются.
+                    Словарь книги важнее общего. Edge ставит ударения сам и словари не использует.
+                </p>
+                <textarea id="commonStressText" spellcheck="false" style="width: 100%; min-height: 260px; background: #10101e; color: #e0e0e0; border: 1px solid #2d2d50; border-radius: 6px; padding: 8px; font: 13px/1.5 ui-monospace, Consolas, monospace;">{{ common_stress_text }}</textarea>
+                <div style="display: flex; gap: 10px; align-items: center; margin-top: 8px;">
+                    <button class="btn-action-small" onclick="saveStress('common')">💾 Сохранить общий словарь</button>
+                    <span id="commonStressSaved" style="font-size: 12px; color: #51cf66;"></span>
+                </div>
+            </details>
         </div>
 
         <!-- 5. Выбор выходного формата -->
@@ -885,13 +902,14 @@ HTML_TEMPLATE = """
             });
         }
 
-        function saveStress() {
-            fetch('/stress', {
+        function saveStress(which) {
+            const common = which === 'common';
+            fetch(common ? '/stress_common' : '/stress', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text: document.getElementById('stressText').value })
+                body: JSON.stringify({ text: document.getElementById(common ? 'commonStressText' : 'stressText').value })
             }).then(r => r.json()).then(d => {
-                const el = document.getElementById('stressSaved');
+                const el = document.getElementById(common ? 'commonStressSaved' : 'stressSaved');
                 if (!d.ok) { el.style.color = '#ff6b6b'; el.textContent = d.error; return; }
                 el.style.color = d.bad.length ? '#fcc419' : '#51cf66';
                 el.textContent = 'Сохранено, применяется слов: ' + d.applied +
@@ -1264,10 +1282,19 @@ def _stress_text() -> str:
         return ""
 
 
+def _common_stress_text() -> str:
+    try:
+        from src import stress as stress_dict
+        return stress_dict.read_common()
+    except Exception:
+        return ""
+
+
 @app.route('/')
 def index():
     _sync_jobs()
     stress_text = _stress_text()
+    common_stress_text = _common_stress_text()
     return render_template_string(
         HTML_TEMPLATE,
         file_name=state["file_name"],
@@ -1280,6 +1307,8 @@ def index():
         import_note=state.get("import_note"),
         stress_text=stress_text,
         stress_disputed=stress_text.count("<- проверьте"),
+        common_stress_text=common_stress_text,
+        common_count=len(_parse_stress(common_stress_text)),
         excluded=state["excluded"],
         export_format=state["export_format"],
         jingle_style=state["jingle_style"],
@@ -1442,10 +1471,35 @@ def stress_route():
         return jsonify(ok=True, text=stress_dict.read_text(state["file"]))
     text = (request.json or {}).get("text", "")
     stress_dict.write_text(state["file"], text)
-    applied = stress_dict.parse(text)
+    return jsonify(ok=True, **_stress_check(text))
+
+
+def _parse_stress(text: str) -> dict:
+    try:
+        from src import stress as stress_dict
+        return stress_dict.parse(text)
+    except Exception:
+        return {}
+
+
+def _stress_check(text: str) -> dict:
+    applied = _parse_stress(text)
     bad = [ln.strip() for ln in text.splitlines()
            if ln.strip() and not ln.lstrip().startswith("#") and ln.split("=")[0].strip() not in applied]
-    return jsonify(ok=True, applied=len(applied), bad=bad[:10])
+    return dict(applied=len(applied), bad=bad[:10])
+
+
+@app.route('/stress_common', methods=['GET', 'POST'])
+def stress_common_route():
+    """Общий словарь ударений для всех книг (stress_common.txt)."""
+    from src import stress as stress_dict
+    if request.method == 'GET':
+        return jsonify(ok=True, text=stress_dict.read_common())
+    text = (request.json or {}).get("text", "")
+    if len(text) > 2_000_000:
+        return jsonify(ok=False, error="Слишком большой словарь")
+    stress_dict.write_common(text)
+    return jsonify(ok=True, **_stress_check(text))
 
 
 def _save_script() -> None:

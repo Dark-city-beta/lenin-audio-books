@@ -64,9 +64,16 @@ class AudioAssembler:
         except Exception:
             return None
 
-    def _pause_for_part(self, part_type: str) -> int:
+    @staticmethod
+    def _pause_for_part(e: Dict, nxt: Optional[Dict] = None) -> int:
+        """Пауза после части. Реплика и ремарка из одного абзаца («— Пошли, — сказала она»)
+        идут почти встык; между абзацами пауза длиннее, после авторского абзаца ещё длиннее.
+        В сценариях без номера абзаца (размечены до декабря 2026) пауза по типу части, как раньше."""
+        part_type = e.get("type", "narrator")
         if part_type == "chapter_title":
             return config.PAUSE_AFTER_CHAPTER_MS
+        if nxt is not None and e.get("pid") is not None and e.get("pid") == nxt.get("pid"):
+            return config.PAUSE_SAME_PARAGRAPH_MS
         if part_type == "dialogue":
             return config.PAUSE_AFTER_DIALOGUE_MS
         return config.PAUSE_AFTER_NARRATOR_MS
@@ -177,7 +184,8 @@ class AudioAssembler:
                 out.write(np.clip(data, -1.0, 1.0))
                 written += len(data)
 
-                pause = int(sr * self._pause_for_part(part_type) / 1000)
+                nxt = entries[index + 1] if index + 1 < total else None
+                pause = int(sr * self._pause_for_part(e, nxt) / 1000)
                 out.write(np.zeros(pause, dtype=np.float32))
                 written += pause
 

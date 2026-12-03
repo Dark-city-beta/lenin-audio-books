@@ -116,7 +116,10 @@ class TTSEngine:
             model_tag = f"edge:{info.get('voice_id')}"
         else:
             model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
-        content_key = f"{model_tag}|{voice}|{text}".encode("utf-8")
+        content_key = f"{model_tag}|{voice}|{text}"
+        if len(text) > config.TTS_MAX_CHUNK_LENGTH:
+            content_key += "|p2"  # стыки кусков с паузой как между предложениями (декабрь 2026)
+        content_key = content_key.encode("utf-8")
         return hashlib.sha256(content_key).hexdigest()
 
     def _fallback_voice(self, voice: str) -> str:
@@ -223,7 +226,7 @@ class TTSEngine:
                 self._ensure_wav_peak(filepath)
                 generated_files.append({
                     "part_id": part_id, "filepath": filepath, "voice": used_voice,
-                    "type": entry["type"], "is_thought": is_thought, "text": text,
+                    "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
                 })
             except Exception as e:
                 errors += 1
@@ -232,7 +235,7 @@ class TTSEngine:
                 sf.write(filepath, silence, self.sample_rate)  # только в часть книги, НЕ в кэш
                 generated_files.append({
                     "part_id": part_id, "filepath": filepath, "voice": voice,
-                    "type": entry["type"], "is_thought": is_thought, "text": text,
+                    "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
                 })
 
         print(f"\n[TTS 0.4] Сгенерировано {len(generated_files)} аудиофайлов (из кэша: {cache_hits}).", flush=True)
@@ -265,7 +268,7 @@ class TTSEngine:
             speaker = "eugene" if "eugene" in model.speakers else model.speakers[0]
 
         chunks = split_into_chunks(text, config.TTS_MAX_CHUNK_LENGTH, precleaned=precleaned)
-        audio_parts = []
+        audio_parts, chunk_ends = [], []
         for chunk in chunks:
             chunk = chunk.strip()
             if not chunk:
@@ -276,16 +279,20 @@ class TTSEngine:
             audio_parts.append(self._get_model(engine).apply_tts(
                 text=chunk, speaker=speaker, sample_rate=self.sample_rate,
             ))
+            chunk_ends.append(chunk[-1:])
 
         if not audio_parts:
             return torch.zeros(self.sample_rate)
 
-        pause = torch.zeros(int(self.sample_rate * 0.1))
+        # Длинный абзац синтезируется кусками. Внутри куска Silero сам держит паузу ~0,4 с
+        # между предложениями и ~0,1 с на запятой; на стыке кусков даём столько же, иначе
+        # в длинных абзацах предложение на стыке набегает на следующее.
         result_parts = []
         for j, part in enumerate(audio_parts):
             result_parts.append(self._trim_trailing_noise(part))
             if j < len(audio_parts) - 1:
-                result_parts.append(pause)
+                sec = config.CHUNK_PAUSE_SENTENCE_S if chunk_ends[j] in ".!?" else config.CHUNK_PAUSE_COMMA_S
+                result_parts.append(torch.zeros(int(self.sample_rate * sec)))
         return torch.cat(result_parts)
 
     def _synthesize_edge(self, text: str, voice_id: str, rate: str = "+0%", pitch: str = "+0Hz") -> torch.Tensor:

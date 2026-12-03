@@ -152,6 +152,9 @@ ATTRIBUTION_VERBS = [
 # --- TTS ---
 SILERO_SAMPLE_RATE = 48000
 TTS_MAX_CHUNK_LENGTH = 900
+# Тишина на стыке кусков длинного абзаца (Silero сам держит ~0,4 с между предложениями внутри куска)
+CHUNK_PAUSE_SENTENCE_S = 0.3
+CHUNK_PAUSE_COMMA_S = 0.05
 
 # --- Сборщик & Форматы ---
 TARGET_LOUDNESS_LUFS = -19.0
@@ -159,8 +162,10 @@ TARGET_LOUDNESS_LUFS = -19.0
 ASSEMBLER_MAX_PEAK = 0.85
 # Потолок для сырых WAV-сегментов TTS перед кэшем и сборкой.
 TTS_RAW_MAX_PEAK = 0.92
-PAUSE_AFTER_NARRATOR_MS = 800
-PAUSE_AFTER_DIALOGUE_MS = 350
+# Паузы между частями книги, мс
+PAUSE_AFTER_NARRATOR_MS = 800      # после авторского абзаца
+PAUSE_AFTER_DIALOGUE_MS = 550      # после реплики, дальше новый абзац (обычно отвечает другой)
+PAUSE_SAME_PARAGRAPH_MS = 300      # реплика и ремарка внутри одного абзаца
 PAUSE_AFTER_CHAPTER_MS = 2500
 # Речь в моно: 96 кбит/с MP3 и 64 кбит/с AAC звучат чисто и в 2-3 раза меньше прежних 192k
 MP3_BITRATE = "96k"

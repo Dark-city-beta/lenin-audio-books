@@ -1,6 +1,6 @@
 import json
 
-with open('/home/dark/lenin_books/output/script.json', 'r', encoding='utf-8') as f:
+with open('/home/dark/lenin_audio_books/output/script.json', 'r', encoding='utf-8') as f:
     data = json.load(f)
 
 segments = data if isinstance(data, list) else data.get('segments', [])

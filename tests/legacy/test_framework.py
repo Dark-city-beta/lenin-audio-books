@@ -1,5 +1,5 @@
 import re, os
-os.chdir("/home/dark/lenin_books")
+os.chdir("/home/dark/lenin_audio_books")
 import pymorphy3
 
 morph = pymorphy3.MorphAnalyzer()

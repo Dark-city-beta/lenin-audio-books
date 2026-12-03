@@ -1,5 +1,5 @@
 import os
-os.chdir("/home/dark/lenin_books")
+os.chdir("/home/dark/lenin_audio_books")
 from src.parser_txt import parse_txt
 from src.role_assigner import assign_roles
 

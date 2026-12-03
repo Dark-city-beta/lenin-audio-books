@@ -1,6 +1,6 @@
 # Проверки Lenin Audio Books
 
-Запускать из корня проекта (`/home/dark/lenin_books`):
+Запускать из корня проекта (`/home/dark/lenin_audio_books`):
 
 | Скрипт | Что проверяет | Время |
 |---|---|---|

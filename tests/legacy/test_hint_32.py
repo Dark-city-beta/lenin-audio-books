@@ -1,5 +1,5 @@
 import os
-os.chdir("/home/dark/lenin_books")
+os.chdir("/home/dark/lenin_audio_books")
 from src.role_assigner import extract_speaker_smart
 
 hint = "приказал хозяин и, обернувшись к стоящей рядом с ним за стойкой продавщице, попросил: - Зина, отведи мальчика в судомойню, скажи Фросеньке, чтобы дала ему работу вместо Гришки."

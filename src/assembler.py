@@ -170,10 +170,10 @@ class AudioAssembler:
                     if written > chapter_start:
                         chapters.append({"title": current_title, "start_ms": chapter_start * 1000 // sr, "end_ms": written * 1000 // sr})
                     current_title = re.sub(r"\s+", " ", (e.get("text") or "").replace("+", "").strip(" *\t\n")) or f"Глава {len(chapters) + 1}"
+                    chapter_start = written  # глава начинается со своей отбивки: главы идут встык, без «ничьих» кусков
                     if jingle is not None:
                         out.write(jingle)
                         written += len(jingle)
-                    chapter_start = written
 
                 data = self._read_mono(e["filepath"]) * gains.get(e.get("voice", "?"), 1.0)
                 if e.get("is_thought") and getattr(config, "ENABLE_THOUGHT_EFFECT", True):

@@ -100,6 +100,11 @@ HTML_TEMPLATE = """
             border-color: #ff6b6b;
             background: rgba(255,107,107,0.05);
         }
+        .upload-area.drag-over {
+            border-color: #ff6b6b;
+            background: rgba(255,107,107,0.12);
+        }
+        #fileInput { display: none; }
         .upload-area.has-file {
             border-color: #51cf66;
             background: rgba(81,207,102,0.05);
@@ -492,7 +497,7 @@ HTML_TEMPLATE = """
         <!-- 1. Загрузка книги -->
         <div class="card">
             <h2>1. Загрузка книги</h2>
-            <div class="upload-area {{ 'has-file' if file_name }}" onclick="document.getElementById('fileInput').click()">
+            <div id="uploadArea" class="upload-area {{ 'has-file' if file_name }}" onclick="document.getElementById('fileInput').click()">
                 <input type="file" id="fileInput" accept=".fb2,.epub,.txt,.rtf,.doc,.docx,.html,.htm,.zip" onchange="uploadFile(this)">
                 {% if file_name %}
                     <div>Книга загружена и разобрана:</div>
@@ -875,10 +880,18 @@ HTML_TEMPLATE = """
     <script>
         let pollTimer = null;
 
+        const BOOK_EXTS = ['fb2', 'epub', 'txt', 'rtf', 'doc', 'docx', 'html', 'htm', 'zip'];
+
         function uploadFile(input) {
             if (!input.files || !input.files[0]) return;
+            const file = input.files[0];
+            const ext = (file.name.split('.').pop() || '').toLowerCase();
+            if (!BOOK_EXTS.includes(ext)) {
+                alert('Этот файл не книга: ' + file.name + '. Подходят ' + BOOK_EXTS.join(', ').toUpperCase());
+                return;
+            }
             const formData = new FormData();
-            formData.append('file', input.files[0]);
+            formData.append('file', file);
 
             const btn = document.getElementById('btnStart');
             if (btn) { btn.disabled = true; btn.textContent = 'Анализ книги...'; }
@@ -888,8 +901,43 @@ HTML_TEMPLATE = """
                 .then(data => {
                     if (data.ok) waitAnalysis();
                     else { alert('Ошибка: ' + data.error); if (btn) { btn.disabled = false; btn.textContent = 'Начать озвучку (CPU Mode)'; } }
+                })
+                .catch(err => {
+                    alert('Не удалось загрузить файл: ' + err);
+                    if (btn) { btn.disabled = false; btn.textContent = 'Начать озвучку (CPU Mode)'; }
                 });
+            if (input.value !== undefined) input.value = '';  // тот же файл можно выбрать ещё раз
         }
+
+        // Перетаскивание файла в область загрузки. Файл, брошенный мимо области,
+        // браузер не открывает вместо страницы.
+        (function () {
+            const area = document.getElementById('uploadArea');
+            const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+            let depth = 0;
+            window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+            window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
+            if (!area) return;
+            area.addEventListener('dragenter', e => {
+                if (!hasFiles(e)) return;
+                e.preventDefault(); depth++; area.classList.add('drag-over');
+            });
+            area.addEventListener('dragover', e => {
+                if (!hasFiles(e)) return;
+                e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+            });
+            area.addEventListener('dragleave', () => {
+                depth = Math.max(0, depth - 1);
+                if (!depth) area.classList.remove('drag-over');
+            });
+            area.addEventListener('drop', e => {
+                e.preventDefault(); depth = 0; area.classList.remove('drag-over');
+                const files = e.dataTransfer && e.dataTransfer.files;
+                if (!files || !files.length) return;
+                if (files.length > 1) { alert('Перетащите один файл книги'); return; }
+                uploadFile({ files: files });
+            });
+        })();
 
         function resetBook() {
             if (!confirm('Сбросить текущую книгу? Готовые файлы озвучки на сервере останутся, настройки голосов тоже.')) return;

@@ -21,31 +21,46 @@ NS = {"fb": FB2_NS}
 
 def parse_fb2(filepath: str) -> List[Dict]:
     """
-    Парсит FB2 файл и возвращает список параграфов.
-    
-    Каждый параграф — словарь:
-    {"type": "chapter_title" | "paragraph" | "empty_line", "text": "..."}
+    Парсит FB2 файл и возвращает сегменты, как парсер TXT:
+    {"type": "chapter_title" | "narrator" | "dialogue" | "empty_line", "text": "...",
+     "attribution_hint": ремарка к реплике, "italic": абзац целиком курсивом, "mind": мысленная речь}
+
+    Абзац с прямой речью делится на реплику и слова автора («— Пошли, — сказала она. Она встала.»:
+    «Пошли» читает персонаж, остальное рассказчик).
     """
+    from src.parser_txt import _link_attribution_hints, _cleanup_segments
+
     tree = etree.parse(filepath)
     root = tree.getroot()
-    
+
     paragraphs = []
-    
+
     bodies = root.findall(f".//{{{FB2_NS}}}body")
-    
+
     for body in bodies:
         body_name = body.get("name", "")
         if body_name in ("notes", "footnotes"):
             continue
-        _process_sections(body, paragraphs)
-    
-    paragraphs = [p for p in paragraphs if p["text"].strip()]
-    return paragraphs
+        _process_sections(body, paragraphs, {"mind_open": False})
+
+    paragraphs = [p for p in paragraphs if p["text"].strip() or p["type"] == "empty_line"]
+    _link_attribution_hints(paragraphs)
+    return [p for p in _cleanup_segments(paragraphs)]
+
+
+def extract_fb2_sequences(filepath: str) -> List[str]:
+    """Серии книги из <title-info><sequence name=...>."""
+    try:
+        root = etree.parse(filepath).getroot()
+        ti = root.find(f".//{{{FB2_NS}}}title-info")
+        return [s.get("name", "").strip() for s in ti.findall(f"{{{FB2_NS}}}sequence") if s.get("name")] if ti is not None else []
+    except Exception:
+        return []
 
 
 def extract_fb2_metadata(filepath: str) -> Dict[str, str]:
     """Извлекает название книги и автора из <description> FB2."""
-    meta = {"title": "", "author": "Неизвестный автор"}
+    meta = {"title": "", "author": "Неизвестный автор", "sequences": extract_fb2_sequences(filepath)}
     try:
         tree = etree.parse(filepath)
         root = tree.getroot()
@@ -137,22 +152,38 @@ def _get_all_text(element) -> str:
     return _clean_text(text)
 
 
-def _process_sections(element, paragraphs: list):
+def _italic_share(p) -> float:
+    """Доля текста абзаца внутри <emphasis> (курсив)."""
+    total = len(re.sub(r"\s+", "", "".join(p.itertext())))
+    if not total:
+        return 0.0
+    em = sum(len(re.sub(r"\s+", "", "".join(e.itertext())))
+             for e in p.iter(f"{{{FB2_NS}}}emphasis") if not any(a.tag == f"{{{FB2_NS}}}emphasis" for a in e.iterancestors()))
+    return min(1.0, em / total)
+
+
+def _process_sections(element, paragraphs: list, st: dict):
+    from src.parser_txt import segment_paragraph, normalize_dashes
     for child in element:
         tag = child.tag
         if tag.startswith("{"):
             tag = tag.split("}")[1]
-            
+
         if tag == "section":
-            _process_sections(child, paragraphs)
+            _process_sections(child, paragraphs, st)
         elif tag == "title":
             text = _get_all_text(child)
             if text:
-                paragraphs.append({"type": "chapter_title", "text": text})
+                paragraphs.append({"type": "chapter_title", "text": normalize_dashes(text)})
+            st["mind_open"] = False
         elif tag == "p":
             text = _get_all_text(child)
             if text:
-                paragraphs.append({"type": "paragraph", "text": text})
+                segs, st["mind_open"] = segment_paragraph(text, st["mind_open"])
+                if _italic_share(child) >= 0.9:
+                    for s in segs:
+                        s["italic"] = True
+                paragraphs.extend(segs)
         elif tag == "empty-line":
             paragraphs.append({"type": "empty_line", "text": ""})
         elif tag == "poem":
@@ -163,12 +194,13 @@ def _process_sections(element, paragraphs: list):
                     if text:
                         poem_lines.append(text)
             if poem_lines:
-                paragraphs.append({"type": "paragraph", "text": "\n".join(poem_lines)})
-        elif tag == "epigraph":
+                paragraphs.append({"type": "narrator", "text": normalize_dashes("\n".join(poem_lines))})
+        elif tag in ("epigraph", "cite"):
+            # Эпиграф и цитата читает рассказчик, даже если там кавычки
             for p in child.findall(f".//{{{FB2_NS}}}p"):
                 text = _get_all_text(p)
                 if text:
-                    paragraphs.append({"type": "paragraph", "text": text})
+                    paragraphs.append({"type": "narrator", "text": normalize_dashes(text)})
 
 
 def _clean_text(text: str) -> str:

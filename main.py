@@ -78,6 +78,7 @@ def run_pipeline(
     analysis_mode: str = "hybrid",
     progress_callback=None,
     speed: float = 1.0,
+    series_name: str = "",
 ):
     """
     Основной пайплайн генерации аудиокниги Lenin Books 0.3.
@@ -132,6 +133,7 @@ def run_pipeline(
         report("parse", f"ЭТАП 1: Парсинг файла: {input_file}")
 
         ext = os.path.splitext(input_file)[1].lower()
+        meta = {}
         if ext == ".fb2":
             paragraphs = parse_fb2(input_file)
             # Извлекаем метаданные и обложку
@@ -155,6 +157,13 @@ def run_pipeline(
         # ─── Шаг 2: Назначение ролей ───
         report("roles", f"ЭТАП 2: Назначение ролей и голосов ({config.PROJECT_NAME})")
 
+        # Серия: один состав персонажей и голосов на все книги цикла
+        from src import series as series_db
+        series_name = series_db.detect(book_title, author, meta.get("sequences"), series_name)
+        series_chars = series_db.known_characters(series_name)
+        if series_name:
+            report("roles", f"  Серия: «{series_name}», известных персонажей: {len(series_chars)}")
+
         book_aliases = load_book_aliases(input_file)
         script = assign_roles(
             paragraphs,
@@ -163,17 +172,25 @@ def run_pipeline(
             aliases=book_aliases,
         )
 
+        roster = None
         if analysis_mode == "hybrid":
-            roster = None
             try:
                 from src.llm_dialog_tagger import refine_dialogues, suggest_stresses
-                script, roster = refine_dialogues(script, mode="hybrid", progress_callback=report, book_aliases=book_aliases)
+                script, roster = refine_dialogues(script, mode="hybrid", progress_callback=report,
+                                                  book_aliases=book_aliases, series_chars=series_chars)
             except Exception as e:
                 report("roles", f"  [LLM] Не удалось уточнить разметку: {e}")
+
+        # Голоса: персонажи серии со своими прежними голосами, новым свободные
+        from src.casting import cast_voices
+        cast_voices(script, narrator_voice, excluded_voices, fixed=series_db.fixed_voices(series_name))
+        if series_name:
+            new = series_db.update(series_name, input_file, script, roster)
+            report("roles", f"  Серия «{series_name}»: новых персонажей {new}, файл {series_db.path(series_name)}")
+        series_db.save_book_series(input_file, series_name)
+
+        if analysis_mode == "hybrid":
             if roster:
-                # Состав персонажей поменялся: раздаём голоса заново
-                from src.casting import cast_voices
-                cast_voices(script, narrator_voice, excluded_voices)
                 with open(os.path.join(config.OUTPUT_DIR, f"{base_name}_characters.json"), "w", encoding="utf-8") as f:
                     json.dump(roster, f, ensure_ascii=False, indent=1)
                 try:
@@ -338,6 +355,11 @@ def main():
     )
 
     parser.add_argument(
+        "--series",
+        default="",
+        help="Серия книг: персонажи и их голоса общие для всех книг серии (по умолчанию из FB2 или названия «Серия: книга»)",
+    )
+    parser.add_argument(
         "--speed",
         type=float,
         default=getattr(config, "DEFAULT_SPEED", 1.0),
@@ -371,6 +393,7 @@ def main():
             jingle_style=args.jingle,
             analysis_mode=args.mode,
             speed=args.speed,
+            series_name=args.series,
         )
     except PipelineError:
         sys.exit(1)

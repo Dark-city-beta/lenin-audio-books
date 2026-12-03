@@ -4,6 +4,7 @@
 и слова автора с поддержкой пунктуации прямой речи, многострочных реплик и хинтов.
 """
 
+import itertools
 import re
 from typing import List, Dict
 
@@ -46,10 +47,11 @@ def parse_txt(filepath: str) -> List[Dict]:
     from src.book_import import decode_text
     with open(filepath, "rb") as file:
         raw_text, _enc = decode_text(file.read())
-    raw_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    raw_text = normalize_dashes(raw_text.replace("\r\n", "\n").replace("\r", "\n"))
 
     paragraphs = _split_into_paragraphs(raw_text)
     segments: List[Dict] = []
+    mind_open = False
 
     for para in paragraphs:
         p_type = para.get("type", "paragraph")
@@ -59,11 +61,140 @@ def parse_txt(filepath: str) -> List[Dict]:
 
         if p_type in ("chapter_title", "empty_line"):
             segments.append(para)
+            if p_type == "chapter_title":
+                mind_open = False
         else:
-            segments.extend(_parse_paragraph(p_text))
+            segs, mind_open = segment_paragraph(p_text, mind_open)
+            segments.extend(segs)
 
     _link_attribution_hints(segments)
     return _cleanup_segments(segments)
+
+
+# ─── Общая разбивка абзаца (TXT и FB2) ──────────────────────────────────
+
+# Все виды длинного тире приводим к «—»: в разных изданиях одной серии речь бывает и через «―»
+_DASHES = str.maketrans({"―": "—", "‒": "—", "⸺": "—"})
+# Мысленная речь (телепатия) «+ Ты слышишь меня? + послал он»: плюс, не касающийся букв и цифр.
+# Знак ударения «з+амок» всегда стоит вплотную к гласной и сюда не попадает.
+_MIND_PLUS = re.compile(r"(?<![А-Яа-яЁёA-Za-z0-9+])\+(?![А-Яа-яЁёA-Za-z0-9+])")
+_THINK_RE = re.compile(
+    r"\b(по)?дума(л|ла|ли|ло|лось|ет|ют|ешь|ю|я)\b|\bмысл|\bпро себя\b|\bв голове\b|\bв разуме\b|"
+    r"\bв сознании\b|\bпронеслось\b|\bмелькнул|\bпослал(а|и)?\b|\bтелепат",
+    re.IGNORECASE,
+)
+
+
+def normalize_dashes(text: str) -> str:
+    return text.translate(_DASHES)
+
+
+def is_thought_hint(text: str) -> bool:
+    """Ремарка о мысли («подумал он», «мелькнула мысль»): смотрим только её первое предложение."""
+    if not text:
+        return False
+    t = text.strip(" —–-,")
+    parts = re.split(r"(?<=[.!?…])\s", t)
+    # Ремарка перед двоеточием вводит реплику своим последним предложением, после реплики первым
+    clause = parts[-1] if t.endswith(":") else parts[0]
+    think = _THINK_RE.search(clause)
+    if not think:
+        return False
+    # «сказал Манилов, которому понравилась такая мысль»: глагол речи раньше слова о мысли, это речь
+    for m in _SPEECH_VERB_RE.finditer(clause[:think.start()]):
+        if not m.group(0).lower().startswith(("подум", "дум")):
+            return False
+    return True
+
+
+_LETTER = re.compile(r"[А-Яа-яЁёA-Za-z0-9]")
+
+
+def _plus_marks(text: str) -> List[tuple]:
+    """
+    Знаки «+» мысленной речи: (позиция, 'open' | 'close' | '?').
+    «+Нет+, – сказал я» и «+ Хелекфон? + послал я»: открывающий плюс стоит перед словом,
+    закрывающий после слова или знака препинания. Плюс между двумя буквами (з+амок) это ударение.
+    """
+    marks = []
+    for m in re.finditer(r"\+", text):
+        i = m.start()
+        b = text[i - 1] if i > 0 else ""
+        a = text[i + 1] if i + 1 < len(text) else ""
+        if (b and _LETTER.match(b) and a and _LETTER.match(a)) or b == "+" or a == "+":
+            continue
+        b_open = not b or b.isspace() or b in "«\"„“(—–-"
+        a_close = not a or a.isspace() or a in ".,!?…:;»\"“”)—–-"
+        if b_open and not a_close:
+            kind = "open"
+        elif not b_open and a_close:
+            kind = "close"
+        elif not b:
+            kind = "open"
+        elif not a:
+            kind = "close"
+        else:
+            kind = "?"
+        marks.append((i, kind))
+    return marks
+
+
+_PID = itertools.count(1)
+
+
+def segment_paragraph(text: str, mind_open: bool = False):
+    """Как _segment_paragraph, плюс номер абзаца pid у каждого сегмента (по нему видно, где кончается абзац)."""
+    segs, inside = _segment_paragraph(text, mind_open)
+    pid = next(_PID)
+    for s in segs:
+        s["pid"] = pid
+    return segs, inside
+
+
+def _segment_paragraph(text: str, mind_open: bool = False):
+    """
+    Абзац -> сегменты речи и слов автора. Возвращает (сегменты, mind_open):
+    mind_open = мысленная речь «+ ...» не закрылась и продолжается в следующем абзаце.
+    """
+    text = normalize_dashes(text).strip()
+    if not text:
+        return [], False
+    marks = _plus_marks(text)
+    if not marks:  # мысленная речь без плюсов на следующий абзац не переносится
+        return _parse_paragraph(text), False
+    if mind_open and marks[0][1] == "open":
+        mind_open = False  # прошлый абзац просто не закрыл плюс
+
+    pieces, pos = [], 0
+    for i, _k in marks:
+        pieces.append(text[pos:i])
+        pos = i + 1
+    pieces.append(text[pos:])
+    segments: List[Dict] = []
+    inside = mind_open
+    for k, piece in enumerate(pieces):
+        piece = piece.strip()
+        if k > 0:  # знак перед этим куском открывает или закрывает мысленную речь
+            kind = marks[k - 1][1]
+            inside = True if kind == "open" else False if kind == "close" else not inside
+        if piece and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", piece):
+            if inside:
+                segments.append({"type": "dialogue", "text": "«" + piece.strip(" «»") + "»",
+                                 "attribution_hint": None, "mind": True})
+            else:
+                segments.extend(_parse_paragraph(piece))
+    # Ремарка к мысленной речи: «+ Ариман? + послал он» или «Он послал: + ... +»
+    for idx, seg in enumerate(segments):
+        if seg.get("mind"):
+            nxt = segments[idx + 1] if idx + 1 < len(segments) else None
+            prv = segments[idx - 1] if idx > 0 else None
+            if prv and prv["type"] == "narrator" and prv["text"].rstrip().endswith(":"):
+                seg["attribution_hint"] = prv["text"]
+            elif nxt and nxt["type"] == "narrator" and len(nxt["text"]) < 300:
+                seg["attribution_hint"] = nxt["text"]
+            elif prv and prv["type"] == "narrator":
+                seg["attribution_hint"] = prv["text"]
+    return segments, inside
 
 
 def _split_into_paragraphs(raw_text: str) -> List[Dict]:
@@ -150,13 +281,13 @@ def _parse_paragraph(text: str) -> List[Dict]:
     if not text:
         return []
 
-    # 1. Диалог в кавычках-ёлочках «...»
-    if "«" in text and "»" in text:
-        return _parse_inline(text)
-
-    # 2. Диалог с начальным тире
+    # 1. Диалог с начальным тире (кавычки внутри него это цитаты в речи: «Сын отечества»)
     if _starts_with_dash_dialogue(text):
         return _parse_dash_dialogue(text)
+
+    # 2. Диалог в кавычках-ёлочках «...»
+    if "«" in text and "»" in text:
+        return _parse_inline(text)
 
     # 3. Обычное повествование
     return [{"type": "narrator", "text": text, "attribution_hint": None}]
@@ -174,8 +305,12 @@ def _parse_dash_dialogue(text: str) -> List[Dict]:
     if len(tokens) == 1:
         return [{"type": "dialogue", "text": "- " + tokens[0].strip(), "attribution_hint": None}]
 
+    tokens = _repair_missing_dash(tokens)
+    # «— Что? — спросил Ариман. Демон дрожал. «Он распадается», — прошептал он»: после ремарки
+    # речь идёт в кавычках, и чередование по тире ломается. С первой такой ремарки разбираем по кавычкам
+    cut = next((i for i in range(1, len(tokens), 2) if "«" in tokens[i] and "»" in tokens[i]), len(tokens))
     segments = []
-    for idx, tok in enumerate(tokens):
+    for idx, tok in enumerate(tokens[:cut]):
         tok = tok.strip()
         if not tok:
             continue
@@ -188,12 +323,58 @@ def _parse_dash_dialogue(text: str) -> List[Dict]:
                 hint = tokens[idx + 1].strip()
             elif idx > 0:
                 hint = tokens[idx - 1].strip()
+            # «— ...и это связывает нас. «Но чего ради, Ариман?»»: кавычки в самом конце реплики после
+            # законченной фразы обычно мысль или чужие слова, отдельная строка (решит Qwen)
+            tail_q = re.match(r"^(.*?[.!?…])\s+(«[^«»]+»)[.!?…]?$", tok, re.S)
+            if tail_q:
+                segments.append({"type": "dialogue", "text": "- " + tail_q.group(1).strip(), "attribution_hint": hint})
+                segments.append({"type": "dialogue", "text": tail_q.group(2), "attribution_hint": None})
+                continue
             segments.append({"type": "dialogue", "text": "- " + tok, "attribution_hint": hint})
         else:
             # Ремарка автора
             segments.append({"type": "narrator", "text": tok, "attribution_hint": None})
 
+    if cut < len(tokens):
+        tail = _parse_inline(" — ".join(t.strip() for t in tokens[cut:]))
+        for k, seg in enumerate(tail):
+            # «…», — прошептала она. — Скоро.  Ремарка после кавычек, за ней снова речь через тире
+            split = _remark_then_speech(seg["text"]) if seg["type"] == "narrator" and k > 0 \
+                and tail[k - 1]["type"] == "dialogue" else None
+            segments.extend(split or [seg])
     return segments
+
+
+def _remark_then_speech(text: str):
+    toks = re.split(r"(?<=[.!?…,:])\s+[-—–]\s+", text.strip().lstrip(",—–- ").strip())
+    if len(toks) < 2 or not _SPEECH_VERB_RE.search(toks[0][:80]):
+        return None
+    return [{"type": "dialogue", "text": "- " + t.strip(), "attribution_hint": toks[i - 1].strip()} if i % 2
+            else {"type": "narrator", "text": t.strip(), "attribution_hint": None}
+            for i, t in enumerate(toks) if t.strip()]
+
+
+def _repair_missing_dash(tokens: List[str]) -> List[str]:
+    """
+    Опечатка издания: «— О, вы не знаете его, — отвечал Манилов, у него много остроумия...
+    Фемистоклюс, — продолжал он, — хочешь?» После «отвечал Манилов,» пропущено тире, и дальше
+    реплики и ремарки меняются местами. Признак: на месте реплики стоит ремарка («продолжал он,»),
+    а предыдущая ремарка начинается с глагола речи и после запятой продолжается речью.
+    """
+    tokens = list(tokens)
+    i = 2
+    while i < len(tokens):
+        cur, prev = tokens[i].strip(), tokens[i - 1].strip()
+        if (cur and cur[0].islower() and len(cur) < 120 and cur[-1] in ",:"
+                and _SPEECH_VERB_RE.match(cur) and _SPEECH_VERB_RE.match(prev)
+                and re.match(r"^\w+\s+(он|она|оно|они|[А-ЯЁ]\w+)\b", cur)):
+            m = re.match(r"^([^,.!?…:;]{1,60}?,)\s+(\S.*)$", prev, re.S)
+            if m:
+                tokens[i - 1:i] = [m.group(1), m.group(2)]  # дальше чётность восстанавливается сама
+                i += 3
+                continue
+        i += 2
+    return tokens
 
 
 def _parse_inline(text: str) -> List[Dict]:
@@ -277,6 +458,12 @@ def _is_inline_dialogue(before: str, speech: str, after: str) -> bool:
 
     if before.rstrip().endswith(":"):
         return True
+    after_remark = bool(after and after[0] in (",", ".", "—", "–", "-") and _SPEECH_VERB_RE.search(after[:120]))
+    # Слово или название в кавычках посреди авторской фразы: «сказал ему даже один раз «вы»»,
+    # «почитаешь «Сын отечества»». Это не реплика
+    if not after_remark and len(inner.split()) <= 2 and not re.search(r"[.!?…,]", inner) \
+            and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", before):
+        return False
     if bool(before and _SPEECH_VERB_RE.search(before)):
         return True
     if bool(after and after[0] in (",", ".", "\u2014", "\u2013", "-") and _SPEECH_VERB_RE.search(after[:120])):
@@ -320,6 +507,9 @@ def _cleanup_segments(segments: List[Dict]) -> List[Dict]:
             continue
 
         item = dict(seg)
+        if item.get("type") == "narrator":
+            # ремарка после реплики в кавычках: «Я здесь», — сказал он -> «сказал он»
+            text = re.sub(r"^[,\s]*[—–-]\s+", "", text) or text
         item["text"] = text
         if item.get("attribution_hint"):
             cleaned_hint = re.sub(r"\s+", " ", item["attribution_hint"]).strip()

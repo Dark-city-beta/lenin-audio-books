@@ -6,8 +6,8 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.7.0"
-PROJECT_NAME = "Lenin Books 0.7"
+VERSION = "0.8.0"
+PROJECT_NAME = "Lenin Books 0.8"
 
 # --- Пути ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -176,6 +176,9 @@ WEB_PUBLIC_URL = "http://192.168.31.200:5000"
 
 # --- Режиссура и звук ---
 ENABLE_THOUGHT_EFFECT = True    # Акустический low-pass фильтр для мыслей персонажей
+# Чьим голосом читать мысли и мысленную речь: "character" голосом персонажа (с фильтром мыслей),
+# "narrator" голосом рассказчика. Одно правило на всю книгу и серию.
+THOUGHT_VOICE = "character"
 ENABLE_ACCENT_NORMALIZER = True # Нормализация чисел, дат и контекстных ударений
 
 # --- Скорость чтения ---

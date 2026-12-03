@@ -73,8 +73,13 @@ def voice_pool(gender: str, narrator_voice: str, excluded_voices: Optional[List[
 
 
 def cast_voices(script: List[Dict], narrator_voice: str,
-                excluded_voices: Optional[List[str]] = None, verbose: bool = True) -> Dict[str, str]:
-    """Назначает голоса всем персонажам сценария (меняет script на месте). Возвращает {персонаж: голос}."""
+                excluded_voices: Optional[List[str]] = None, verbose: bool = True,
+                fixed: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """
+    Назначает голоса всем персонажам сценария (меняет script на месте). Возвращает {персонаж: голос}.
+    fixed: голоса персонажей серии {имя: голос}. Они сохраняются, если голос включён, не занят
+    рассказчиком и подходит по полу; новым персонажам достаются голоса, не занятые серией.
+    """
     counts: Counter = Counter()
     genders: Dict[str, Counter] = {}
     for e in script:
@@ -84,28 +89,66 @@ def cast_voices(script: List[Dict], narrator_voice: str,
             genders.setdefault(spk, Counter())[e.get("gender") or "male"] += 1
 
     pools = {g: voice_pool(g, narrator_voice, excluded_voices) for g in ("male", "female")}
-    used = {"male": 0, "female": 0}
+    fixed = fixed or {}
+    series_taken = {v for v in fixed.values() if v}
     mapping: Dict[str, str] = {}
+    kept = []
+    narr = config.VOICE_CATALOG.get(narrator_voice, {})
+    reserved = {narrator_voice, narr.get("fallback")} if narr.get("engine") == "edge" else {narrator_voice}
+    excluded = set(excluded_voices or [])
+    # Главные герои этой книги: их голос не делим ни с кем, даже если так записано в серии
+    top = {s for s, _n in counts.most_common(3)}
+    holder: Dict[str, str] = {}
     for spk, _n in counts.most_common():
+        g = genders[spk].most_common(1)[0][0]
+        v = fixed.get(spk)
+        # Голос серии (в том числе выбранный вручную, даже Edge) оставляем, если он включён и не у рассказчика
+        if v and v in config.VOICE_CATALOG and v not in excluded and v not in reserved \
+                and config.VOICE_CATALOG[v]["gender"] == g and holder.get(v) not in top:
+            mapping[spk] = v
+            kept.append(spk)
+            holder.setdefault(v, spk)
+
+    for spk, _n in counts.most_common():
+        if spk in mapping:
+            continue
         g = genders[spk].most_common(1)[0][0]
         g = g if g in pools else "male"
         pool = pools[g]
-        mapping[spk] = pool[used[g] % len(pool)]
-        used[g] += 1
+        in_book = set(mapping.values())
+        # Сначала голоса, не занятые ни серией, ни этой книгой; потом не занятые книгой
+        free = [v for v in pool if v not in series_taken and v not in in_book] or [v for v in pool if v not in in_book]
+        if free:
+            mapping[spk] = free[0]
+        else:
+            # Голосов не хватило: повторяем голос самого незаметного персонажа книги,
+            # чтобы эпизодический герой не заговорил голосом главного
+            weight = {v: 0 for v in pool}
+            for other, v in mapping.items():
+                if v in weight:
+                    weight[v] = max(weight[v], counts[other])
+            mapping[spk] = min(pool, key=lambda v: (weight[v], pool.index(v)))
 
+    thought_to_narrator = getattr(config, "THOUGHT_VOICE", "character") == "narrator"
     for e in script:
         if e.get("type") == "dialogue":
             e["voice"] = mapping.get(e.get("speaker") or "Персонаж", e.get("voice"))
+            if thought_to_narrator and e.get("is_thought"):
+                e["voice"] = narrator_voice
         else:
             e["voice"] = narrator_voice
 
     if verbose and mapping:
         narr = config.VOICE_CATALOG.get(narrator_voice, {})
-        print(f"  Автокастинг: рассказчик {narr.get('name', narrator_voice)} ({narrator_voice})", flush=True)
-        for spk, vid in mapping.items():
+        print(f"  Автокастинг: рассказчик {narr.get('name', narrator_voice)} ({narrator_voice})"
+              + (f", голосов из серии: {len(kept)}" if fixed else ""), flush=True)
+        for spk, _n in counts.most_common():
+            vid = mapping[spk]
             info = config.VOICE_CATALOG.get(vid, {})
-            print(f"    {spk} ({counts[spk]} репл.) -> {info.get('name', vid)} [{vid}, {info.get('pitch', '')}]", flush=True)
-        for g, n in used.items():
+            mark = " (серия)" if spk in kept else ""
+            print(f"    {spk} ({counts[spk]} репл.) -> {info.get('name', vid)} [{vid}, {info.get('pitch', '')}]{mark}", flush=True)
+        for g in ("male", "female"):
+            n = sum(1 for s in counts if genders[s].most_common(1)[0][0] == g)
             if n > len(pools[g]):
                 print(f"  ВНИМАНИЕ: {g}-персонажей {n}, а голосов {len(pools[g])}: часть голосов повторяется", flush=True)
     return mapping

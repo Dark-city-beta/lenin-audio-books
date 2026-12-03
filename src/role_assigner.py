@@ -467,14 +467,19 @@ def assign_roles(
                         recent_speakers.remove(canon_spk)
                     recent_speakers.insert(0, canon_spk)
 
-            script.append({
+            entry = {
                 "part_id": len(script) + 1,
                 "type": "narrator",
                 "speaker": "narrator",
                 "voice": narrator_voice,
                 "gender": "male",
                 "text": text,
-            })
+            }
+            if para.get("italic"):
+                entry["italic"] = True  # курсив: LLM решит, мысль ли это персонажа
+            if para.get("pid"):
+                entry["pid"] = para["pid"]
+            script.append(entry)
             continue
 
         # ДИАЛОГ: Определение говорящего
@@ -591,8 +596,11 @@ def assign_roles(
         recent_speakers.insert(0, final_spk)
         last_dialogue_speaker = final_spk
 
-        is_thought = bool(re.search(r"\b(подумал|подумала|подумалось|в мыслях|про себя|мысленно)\b", text, re.IGNORECASE))
-        script.append({
+        # Мысль: мысленная речь «+ ... +», ремарка «подумал он» / «мелькнула мысль», или такое слово в самой реплике
+        from src.parser_txt import is_thought_hint
+        is_thought = bool(para.get("mind")) or is_thought_hint(hint or "") or bool(
+            re.search(r"\b(подумал|подумала|подумалось|в мыслях|про себя|мысленно)\b", text, re.IGNORECASE))
+        entry = {
             "part_id": len(script) + 1,
             "type": "dialogue",
             "speaker": final_spk,
@@ -600,7 +608,12 @@ def assign_roles(
             "gender": assigned_gender,
             "text": text,
             "is_thought": is_thought,
-        })
+        }
+        if para.get("mind"):
+            entry["mind"] = True
+        if para.get("pid"):
+            entry["pid"] = para["pid"]
+        script.append(entry)
 
     # Lenin Books 0.4: финальная раздача голосов (главным героям самые непохожие голоса)
     from src.casting import cast_voices

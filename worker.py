@@ -38,6 +38,8 @@ def build_cmd(job: dict) -> list:
            "--mode", p.get("analysis_mode") or getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid")]
     if p.get("excluded"):
         cmd += ["--exclude", ",".join(p["excluded"])]
+    if p.get("series"):
+        cmd += ["--series", str(p["series"])[:100]]
     if job["kind"] == "analyze":
         return cmd + ["--review"]
     cmd += ["--format", p.get("format") or "both", "--jingle", p.get("jingle") or "none",

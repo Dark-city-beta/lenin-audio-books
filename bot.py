@@ -117,7 +117,7 @@ def _get_tts_engine():
 
 # --- Состояние пользователей: в памяти + data/bot_state/<id>.json (переживает перезапуск) ---
 user_state = {}
-PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode", "characters")
+PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode", "characters", "series")
 
 
 def _default_state() -> dict:
@@ -129,6 +129,7 @@ def _default_state() -> dict:
         "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
         "speed": config.DEFAULT_SPEED,
         "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
+        "series": "",  # серия книг, заданная командой /series ("" = определить по книге)
         "script": None,
         "characters": {},
     }
@@ -397,12 +398,35 @@ async def cmd_start(message: types.Message):
             "2. Бот автоматически разберёт текст, найдет персонажей и назначит роли\n"
             "3. По кнопке «🎭 Кастинг героев» можно перенастроить голоса персонажей\n"
             "4. По кнопке «🎵 Джинглы глав» можно выбрать музыкальные отбивки, по «⏱ Скорость чтения» темп\n"
-            "5. Нажми «Начать озвучку» и получи готовую аудиокнигу!"
+            "5. Нажми «Начать озвучку» и получи готовую аудиокнигу!\n\n"
+            "Серия книг: /series Название (до отправки книги). У книг одной серии общие персонажи и голоса."
         )
         await message.answer(text, reply_markup=main_keyboard())
     except Exception as e:
         logger.error(f"cmd_start error: {e}")
         await message.answer(f"Ошибка: {e}")
+
+
+@dp.message(Command("series"))
+async def cmd_series(message: types.Message):
+    """/series Название: книги серии получают общих персонажей и голоса. /series - : определять по книге."""
+    from src import series as series_db
+    state = get_state(message.from_user.id)
+    arg = (message.text or "").split(maxsplit=1)
+    name = re.sub(r"\s+", " ", arg[1]).strip()[:100] if len(arg) > 1 else None
+    if name is None:
+        known = series_db.list_series()
+        lines = [f"Серия сейчас: «{state.get('series')}»" if state.get("series") else
+                 "Серия сейчас определяется по книге (из FB2 или названия «Серия: книга»)."]
+        if known:
+            lines.append("\nИзвестные серии:")
+            lines += [f"• {s['name']}: персонажей {s['characters']}, книг {s['books']}" for s in known[:30]]
+        lines.append("\nЗадать: /series Название\nСбросить: /series -")
+        await message.answer("\n".join(lines))
+        return
+    state["series"] = "" if name in ("-", "—", "нет", "сброс") else name
+    await message.answer(f"Серия: «{state['series']}». Следующие книги получат общих персонажей и голоса."
+                         if state["series"] else "Серия будет определяться по книге.")
 
 
 @dp.message(F.text == "Выбор формата")
@@ -605,6 +629,8 @@ async def assign_voice_to_char(callback: types.CallbackQuery):
             script_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_script.json")
             with open(script_path, "w", encoding="utf-8") as f:
                 json.dump(state["script"], f, ensure_ascii=False, indent=2)
+            from src import series as series_db
+            series_db.set_voice(series_db.book_series(state["file"]), full_name, voice_id)
     if full_name == "narrator":
         state["narrator"] = voice_id
     await callback.answer(f"«{_char_label(full_name)}» теперь: {config.VOICE_CATALOG[voice_id]['name']}")
@@ -785,7 +811,7 @@ async def handle_document(message: types.Message):
         job_id = jobs.enqueue(
             "analyze", "bot", downloaded_path,
             {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
-             "excluded": sorted(state["excluded"])},
+             "excluded": sorted(state["excluded"]), "series": state.get("series", "")},
             user_id=message.from_user.id, chat_id=message.chat.id, message_id=status_msg.message_id,
         )
         start_watcher(job_id)

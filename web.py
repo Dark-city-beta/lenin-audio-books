@@ -24,6 +24,7 @@ state = {
     "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
     "speed": config.DEFAULT_SPEED,
     "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
+    "series": "",  # серия книг, заданная вручную ("" = определить по книге)
     "is_running": False,
     "is_analyzing": False,
     "current_stage": "Ожидание",
@@ -516,6 +517,22 @@ HTML_TEMPLATE = """
                 🆕 Новая книга (сбросить текущую)
             </button>
             {% endif %}
+            <div style="margin-top: 14px; padding: 10px 12px; background: #18182e; border: 1px solid #2d2d50; border-radius: 8px; font-size: 13px;">
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <span style="font-weight: bold; color: #fff;">📚 Серия книг:</span>
+                    <input id="seriesInput" list="seriesList" value="{{ series_input }}" placeholder="определить по книге"
+                           style="flex: 1; min-width: 180px; background: #10101e; color: #e0e0e0; border: 1px solid #2d2d50; border-radius: 6px; padding: 6px 8px;">
+                    <datalist id="seriesList">{% for s in series_all %}<option value="{{ s.name }}">{{ s.characters }} персонажей, книг: {{ s.books }}</option>{% endfor %}</datalist>
+                    <button class="btn-action-small" onclick="setSeries()">Запомнить</button>
+                    <span id="seriesSaved" style="font-size: 12px; color: #51cf66;"></span>
+                </div>
+                <div style="font-size: 12px; color: #888; margin-top: 6px;">
+                    У книг одной серии общие персонажи и голоса: Ариман звучит одинаково во всех рассказах.
+                    Пусто: серия берётся из FB2 или из названия «Серия: книга». Задай до загрузки книги
+                    или нажми «Переразметить».
+                    {% if book_series %}<br>Текущая книга в серии <b style="color:#4dabf7">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.{% endif %}
+                </div>
+            </div>
         </div>
 
         <!-- 2. Сценарий и Кастинг персонажей (Появляется при наличии книги) -->
@@ -975,6 +992,18 @@ HTML_TEMPLATE = """
             a.play().catch(() => {});
         }
 
+        function setSeries() {
+            fetch('/set_series', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ series: document.getElementById('seriesInput').value })
+            }).then(r => r.json()).then(d => {
+                const el = document.getElementById('seriesSaved');
+                el.style.color = d.ok ? '#51cf66' : '#ff6b6b';
+                el.textContent = d.ok ? (d.series ? 'Серия: ' + d.series : 'Серия определится по книге') : d.error;
+            });
+        }
+
         function setAnalysisMode(mode) {
             fetch('/set_analysis_mode', {
                 method: 'POST',
@@ -1282,6 +1311,22 @@ def _stress_text() -> str:
         return ""
 
 
+def _series_list() -> list:
+    try:
+        from src import series as series_db
+        return series_db.list_series()
+    except Exception:
+        return []
+
+
+def _book_series() -> str:
+    try:
+        from src import series as series_db
+        return series_db.book_series(state["file"]) if state.get("file") else ""
+    except Exception:
+        return ""
+
+
 def _common_stress_text() -> str:
     try:
         from src import stress as stress_dict
@@ -1308,6 +1353,9 @@ def index():
         stress_text=stress_text,
         stress_disputed=stress_text.count("<- проверьте"),
         common_stress_text=common_stress_text,
+        series_input=state.get("series", ""),
+        series_all=_series_list(),
+        book_series=_book_series(),
         common_count=len(_parse_stress(common_stress_text)),
         excluded=state["excluded"],
         export_format=state["export_format"],
@@ -1356,6 +1404,13 @@ def set_speed():
         return jsonify(ok=False, error="Скорость должна быть числом")
     state["speed"] = config.normalize_speed(raw)
     return jsonify(ok=True, speed=state["speed"], label=config.speed_label(state["speed"]))
+
+
+@app.route('/set_series', methods=['POST'])
+def set_series():
+    name = re.sub(r"\s+", " ", str((request.json or {}).get("series", ""))).strip()[:100]
+    state["series"] = name
+    return jsonify(ok=True, series=name)
 
 
 @app.route('/set_analysis_mode', methods=['POST'])
@@ -1433,7 +1488,7 @@ def _start_analysis(file_path: str) -> None:
     state["analysis_job"] = jobs.enqueue(
         "analyze", "web", file_path,
         {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
-         "excluded": sorted(state["excluded"])},
+         "excluded": sorted(state["excluded"]), "series": state.get("series", "")},
     )
     state["is_analyzing"] = True
 
@@ -1521,6 +1576,9 @@ def update_character_voice():
             if c["name"] == char_name:
                 c["voice"] = new_voice
         _save_script()
+        if state.get("file"):
+            from src import series as series_db
+            series_db.set_voice(series_db.book_series(state["file"]), char_name, new_voice)
     return jsonify(ok=True)
 
 

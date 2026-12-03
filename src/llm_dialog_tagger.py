@@ -24,26 +24,40 @@ UNKNOWN_SPEAKER = "Собеседник"
 
 SYSTEM_PROMPT = (
     "Ты помогаешь делать многоголосую аудиокнигу. Тебе дают фрагмент книги, разбитый на строки "
-    "вида «номер|ТИП|текст». ТИП: АВТОР (слова автора), РЕЧЬ (прямая речь), ГЛАВА (заголовок), "
-    "КОНТЕКСТ (предыдущие строки, в скобках уже известный говорящий), ДАЛЕЕ (следующие строки: "
-    "в них часто стоит ремарка «ответил Павка» к последней реплике). КОНТЕКСТ и ДАЛЕЕ размечать не нужно.\n"
-    "Задача: для каждой строки из списка «Нужно разметить» определи, кто её произносит.\n"
+    "вида «номер|ТИП|текст». ТИП: АВТОР (слова автора), РЕЧЬ (прямая речь вслух), МЫСЛЬ (мысль "
+    "персонажа: «подумал он»), ТЕЛЕПАТИЯ (мысленная речь, в книге между знаками +), "
+    "ГЛАВА (заголовок), КОНТЕКСТ (предыдущие строки, в скобках уже "
+    "известный говорящий), ДАЛЕЕ (следующие строки: в них часто стоит ремарка «ответил Павка» к "
+    "последней реплике). КОНТЕКСТ и ДАЛЕЕ размечать не нужно.\n"
+    "Задача: для каждой строки из списка «Нужно разметить» определи, кто её произносит или думает.\n"
     "Правила:\n"
     "1. Если это уже известный персонаж, пиши его имя точно как в списке известных персонажей "
-    "(учитывай уменьшительные формы, фамилии, прозвища, должности, обращения).\n"
+    "(учитывай уменьшительные формы, имя-отчество, фамилии, прозвища, титулы, должности: «Азек Ариман», "
+    "«Ариман» и «колдун», если речь о нём, это один персонаж).\n"
     "2. Новому персонажу дай короткое каноническое имя, как его чаще называет автор (имя, прозвище "
-    "или роль: «Мать», «Старик», «Кондуктор»), и добавь его в characters с полом и вариантами имени.\n"
+    "или роль: «Мать», «Старик», «Кондуктор»), и добавь его в characters с полом и вариантами имени. "
+    "Пол определяй по тексту: окончания глаголов (сказала, подумала), местоимения она/он, имя.\n"
     "3. Говорящего определяй по смыслу: ремарки автора («сказал он», «спросила Мать»), обращения, "
-    "чередование реплик в диалоге двух людей, кто к кому обращается.\n"
+    "чередование реплик в диалоге двух людей, кто к кому обращается. Обращение внутри реплики "
+    "(«Павел Иванович!», «душенька», «сударыня») называет собеседника, а не говорящего: никто не "
+    "обращается по имени к самому себе, и обращение не вариант имени говорящего.\n"
     "4. Хор или группа людей: «Все» или собирательное имя («Ученики», «Солдаты»). "
     "Не объединяй разных людей в одного персонажа только из-за похожего названия.\n"
-    "5. Если строка РЕЧЬ на самом деле не реплика (надпись, цитата, мысль автора), верни «АВТОР».\n"
-    "6. Если определить невозможно, верни «Неизвестный». Не делай персонажей из неодушевлённых слов.\n"
-    "Ответ строго JSON без пояснений: {\"speakers\": {\"<номер>\": \"Имя\"}, "
+    "5. Мысли персонажа (МЫСЛЬ, ТЕЛЕПАТИЯ, а также РЕЧЬ, если по ремарке это мысль: «подумала она», "
+    "«мелькнула мысль», «мысленно сказал») принадлежат этому персонажу: верни его имя и добавь номер "
+    "строки в thoughts. Мысль персонажа никогда не отдавай автору.\n"
+    "6. Если повествование от первого лица и говорит или думает сам рассказчик («подумал я», «сказал я»), "
+    "это персонаж-рассказчик: пиши его имя, если оно известно, иначе «Я».\n"
+    "7. Если строка РЕЧЬ на самом деле не реплика (надпись, цитата, название), верни «АВТОР».\n"
+    "8. Если определить невозможно, верни «Неизвестный». Не делай персонажей из неодушевлённых слов, "
+    "местоимений и обрывков слов («Света» из «света», «Твой», «Машин» не персонажи).\n"
+    "Ответ строго JSON без пояснений: {\"speakers\": {\"<номер>\": \"Имя\"}, \"thoughts\": [номера], "
     "\"characters\": [{\"name\": \"Имя\", \"gender\": \"male\" или \"female\", \"aliases\": [\"вариант\"]}]}. "
     "В characters только новые персонажи, новые варианты имени известных и известные персонажи "
     "с полом «?», если по фрагменту понятен их пол."
 )
+
+PRONOUNS = {"я", "ты", "он", "она", "оно", "мы", "вы", "они", "мне", "меня", "его", "её", "ее", "ему", "ей"}
 
 
 # ─── Клиент llama-server ────────────────────────────────────────────────
@@ -93,17 +107,62 @@ def _key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower().replace("ё", "е"))
 
 
+_morph = None
+
+
+def _is_proper(token: str) -> bool:
+    """Имя собственное (Ариман, Ктесиас), а не нарицательное слово (брат, колдун, первый)."""
+    global _morph
+    if not token[:1].isupper() or len(token) < 3:
+        return False
+    try:
+        if _morph is None:
+            import pymorphy3
+            _morph = pymorphy3.MorphAnalyzer()
+        parses = _morph.parse(token)
+    except Exception:
+        return True
+    if any({"Name", "Surn", "Patr"} & set(str(p.tag).replace(" ", ",").split(",")) for p in parses):
+        return True
+    # Слово, которого нет в словаре (Ктесиас, Хоркос), считаем именем; известные нарицательные нет
+    return not any(p.is_known and p.tag.POS in ("NOUN", "ADJF", "NUMR", "NPRO", "VERB", "PRTF") for p in parses)
+
+
 class Roster:
     """Список персонажей книги: каноническое имя, пол, варианты имени, число реплик."""
 
-    def __init__(self, book_aliases: Optional[Dict[str, str]] = None):
+    def __init__(self, book_aliases: Optional[Dict[str, str]] = None, series_chars: Optional[Dict[str, Dict]] = None):
         self.chars: Dict[str, Dict] = {}
         self.alias: Dict[str, str] = {}
+        # Персонажи серии: те же имена и пол, что в прошлых книгах (голоса раздаст casting)
+        for canon, c in (series_chars or {}).items():
+            info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0, "series_lines": 0})
+            if c.get("gender") in ("male", "female"):
+                info["gender"] = c["gender"]
+            info["series_lines"] = c.get("lines", 0)
+            for a in c.get("aliases", []):
+                if _key(a) not in PRONOUNS:
+                    info["aliases"].add(a)
+                    self.alias.setdefault(_key(a), canon)
         # Персонажи из файла алиасов книги сразу известны модели под каноническими именами
         for variant, canon in (book_aliases or {}).items():
             self.alias[_key(variant)] = canon
-            info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0})
+            info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0, "series_lines": 0})
             info["aliases"].add(variant)
+
+    def _by_tokens(self, name: str) -> Optional[str]:
+        """«Азек Ариман» = «Ариман», «Брат Ктесиас» = «Ктесиас»: общее имя собственное."""
+        toks = {_key(t) for t in name.split() if _is_proper(t)}
+        if not toks:
+            return None
+        hits = []
+        for canon, info in self.chars.items():
+            for variant in [canon, *info["aliases"]]:
+                vt = {_key(t) for t in variant.split() if _is_proper(t)}
+                if vt and (vt <= toks or toks <= vt):
+                    hits.append(canon)
+                    break
+        return hits[0] if len(set(hits)) == 1 else None
 
     def resolve(self, name: str) -> Optional[str]:
         """Каноническое имя; None = автор (не реплика)."""
@@ -118,25 +177,53 @@ class Roster:
         for canon in self.chars:
             if _key(canon) == k:
                 return canon
+        same = self._by_tokens(name)
+        if same:
+            return same
         return name[:1].upper() + name[1:] if name else UNKNOWN_SPEAKER
 
     def add(self, name: str, gender: Optional[str], aliases: List[str]):
         canon = self.resolve(name)
         if not canon or canon == UNKNOWN_SPEAKER:
             return
-        info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0})
+        info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0, "series_lines": 0})
         if gender in ("male", "female") and not info["gender"]:
             info["gender"] = gender
+        if _key(name) != _key(canon) and _key(name) not in PRONOUNS:
+            info["aliases"].add(name.strip())
+            self.alias.setdefault(_key(name), canon)
         for a in aliases or []:
             a = str(a).strip()
-            if a and _key(a) != _key(canon) and _key(a) not in NARRATOR_WORDS | UNKNOWN_WORDS:
+            # «я», «он» не варианты имени: в другой книге серии «я» может быть другим героем
+            if a and _key(a) != _key(canon) and _key(a) not in NARRATOR_WORDS | UNKNOWN_WORDS | PRONOUNS:
                 info["aliases"].add(a)
                 self.alias.setdefault(_key(a), canon)
+
+    def drop_vocatives(self, canon: str, text: str) -> List[str]:
+        """
+        Вариант имени, который стоит в собственной реплике персонажа, это обращение к собеседнику
+        («— Павел Иванович! — сказал Манилов»): модель иногда записывает его в варианты имени
+        говорящего, и дальше реплики Чичикова уходят Манилову. Такие варианты убираем.
+        """
+        info = self.chars.get(canon)
+        if not info or not text:
+            return []
+        low = _key(text)
+        own = {_key(t) for t in canon.split()}
+        dropped = []
+        for a in list(info["aliases"]):
+            ka = _key(a)
+            if ka and not ({_key(t) for t in a.split()} & own) and re.search(rf"(?<!\w){re.escape(ka)}(?!\w)", low):
+                info["aliases"].discard(a)
+                if self.alias.get(ka) == canon:
+                    del self.alias[ka]
+                dropped.append(a)
+        return dropped
 
     def describe(self, limit: int = 60) -> str:
         if not self.chars:
             return "пока нет"
-        items = sorted(self.chars.items(), key=lambda kv: -kv[1]["lines"])[:limit]
+        items = sorted(self.chars.items(), key=lambda kv: (-kv[1]["lines"], -kv[1].get("series_lines", 0)))[:limit]
         out = []
         for name, info in items:
             g = {"male": "м", "female": "ж"}.get(info["gender"], "?")
@@ -152,6 +239,23 @@ class Roster:
 # ─── Нарезка сценария на фрагменты ──────────────────────────────────────
 
 _TYPE = {"dialogue": "РЕЧЬ", "narrator": "АВТОР", "chapter_title": "ГЛАВА"}
+
+
+def _is_target(e: Dict) -> bool:
+    """
+    Строка, для которой LLM определяет говорящего: реплика или мысль.
+    Курсив без кавычек и плюсов не размечаем: в проверке Qwen отдавал персонажу целые курсивные
+    воспоминания от первого лица, и рассказ звучал голосом героя. Курсив читает рассказчик.
+    """
+    return e.get("type") == "dialogue"
+
+
+def _line_type(e: Dict) -> str:
+    if e.get("type") == "dialogue":
+        if e.get("mind"):
+            return "ТЕЛЕПАТИЯ"
+        return "МЫСЛЬ" if e.get("is_thought") else "РЕЧЬ"
+    return _TYPE.get(e.get("type"), "АВТОР")
 
 
 def _line_text(e: Dict, limit: int) -> str:
@@ -170,16 +274,85 @@ def make_chunks(script: List[Dict], max_chars: int) -> List[Tuple[int, int]]:
         size += n
     if start < len(script):
         chunks.append((start, len(script)))
-    return [c for c in chunks if any(script[j].get("type") == "dialogue" for j in range(*c))]
+    return [c for c in chunks if any(_is_target(script[j]) for j in range(*c))]
 
 
 # ─── Главная функция ────────────────────────────────────────────────────
+
+def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
+    """
+    Ремарка прямо за репликой называет говорящего: «— О, будьте уверены! — отвечал Манилов.»
+    Если там известный персонаж, а модель отдала реплику другому, верим ремарке.
+    Возвращает число исправлений.
+    """
+    from src.parser_txt import _SPEECH_VERB_RE
+    n = 0
+    for j in range(len(script) - 1):
+        e, remark = script[j], script[j + 1]
+        if e.get("type") != "dialogue" or remark.get("type") != "narrator":
+            continue
+        if e.get("pid") is None or e.get("pid") != remark.get("pid"):
+            continue
+        rt = (remark.get("text") or "").strip()
+        if not rt[:1].islower() or not _SPEECH_VERB_RE.match(rt):
+            continue
+        m = re.match(r"^\w+\s+([А-ЯЁ][\w-]+(?:\s+[А-ЯЁ][\w-]+)?)", rt)
+        if not m:
+            continue
+        canon = roster.resolve(m.group(1))
+        if canon not in roster.chars or canon == e.get("speaker"):
+            continue
+        e["speaker"] = canon
+        e["gender"] = roster.chars[canon]["gender"] or e.get("gender")
+        n += 1
+    return n
+
+
+def continue_speakers(script: List[Dict]) -> int:
+    """
+    Правило пунктуации: «— Мм... — ворчал он, — протяни шейку!» Реплика со строчной буквы после
+    ремарки, которая кончается запятой, продолжает речь того же говорящего. Модель иногда отдаёт
+    такое продолжение собеседнику; исправляем без LLM. Возвращает число исправлений.
+    То же внутри одного абзаца после ремарки в одну фразу: «— Прощайте, сударыня! — сказал он,
+    подходя к ручке Маниловой. — Прощайте, почтеннейший друг!» (если у новой реплики нет своей
+    ремарки вроде «— ответила она»).
+    """
+    from src.parser_txt import _SPEECH_VERB_RE
+    n = 0
+    for j in range(2, len(script)):
+        e, remark, prev = script[j], script[j - 1], script[j - 2]
+        if e.get("type") != "dialogue" or remark.get("type") != "narrator" or prev.get("type") != "dialogue":
+            continue
+        if bool(e.get("mind")) != bool(prev.get("mind")) or not prev.get("speaker"):
+            continue
+        body = (e.get("text") or "").lstrip("-—–«\"„ \t")
+        rt = (remark.get("text") or "").strip()
+        if not body or not rt or len(rt) > 200:
+            continue
+        comma = body[0].islower() and rt.endswith(",")
+        pid = e.get("pid")
+        nxt = script[j + 1] if j + 1 < len(script) else {}
+        same_para = (pid is not None and pid == remark.get("pid") == prev.get("pid")
+                     and rt[0].islower() and _SPEECH_VERB_RE.search(rt)
+                     and not re.search(r"[.!?…]\s+\S", rt)  # ремарка в одну фразу
+                     and not (nxt.get("type") == "narrator" and nxt.get("pid") == pid
+                              and _SPEECH_VERB_RE.search((nxt.get("text") or "")[:80])))
+        if not (comma or same_para):
+            continue
+        if e.get("speaker") != prev["speaker"]:
+            e["speaker"] = prev["speaker"]
+            e["gender"] = prev.get("gender") or e.get("gender")
+            e["is_thought"] = bool(prev.get("is_thought"))
+            n += 1
+    return n
+
 
 def refine_dialogues(
     script: List[Dict],
     mode: str = "hybrid",
     progress_callback=None,
     book_aliases: Optional[Dict[str, str]] = None,
+    series_chars: Optional[Dict[str, Dict]] = None,
 ) -> Tuple[List[Dict], Optional[Dict]]:
     """
     Уточняет говорящих всех реплик через LLM. Возвращает (сценарий, персонажи или None).
@@ -201,9 +374,10 @@ def refine_dialogues(
 
     max_chars = getattr(config, "LLM_CHUNK_CHARS", 3500)
     chunks = make_chunks(script, max_chars)
-    roster = Roster(book_aliases)
+    roster = Roster(book_aliases, series_chars)
     report(f"  [LLM] Разметка говорящих через Qwen: {len(chunks)} фрагментов, "
-           f"{sum(1 for e in script if e.get('type') == 'dialogue')} реплик")
+           f"{sum(1 for e in script if e.get('type') == 'dialogue')} реплик"
+           + (f", персонажей серии: {len(series_chars)}" if series_chars else ""))
 
     t0 = time.time()
     failed = 0
@@ -219,16 +393,16 @@ def refine_dialogues(
         lines = []
         for j in range(ctx_from, start):
             e = script[j]
-            who = f" ({e.get('speaker')})" if e.get("type") == "dialogue" else ""
+            who = f" ({e.get('speaker')}{', мысль' if e.get('is_thought') else ''})" if e.get("type") == "dialogue" else ""
             lines.append(f"{j}|КОНТЕКСТ{who}|{_line_text(e, 300)}")
         targets = []
         for j in range(start, end):
             e = script[j]
-            if e.get("type") == "dialogue":
+            if _is_target(e):
                 targets.append(j)
-                lines.append(f"{j}|РЕЧЬ|{_line_text(e, 1200)}")
+                lines.append(f"{j}|{_line_type(e)}|{_line_text(e, 1200)}")
             else:
-                lines.append(f"{j}|{_TYPE.get(e.get('type'), 'АВТОР')}|{_line_text(e, 700)}")
+                lines.append(f"{j}|{_line_type(e)}|{_line_text(e, 700)}")
         # Строки после фрагмента: ремарка к последней реплике часто стоит после неё
         for j in range(end, min(end + 2, len(script))):
             if script[j].get("type") == "chapter_title":
@@ -243,18 +417,33 @@ def refine_dialogues(
                 if isinstance(c, dict) and c.get("name"):
                     roster.add(str(c["name"]), c.get("gender"), c.get("aliases") or [])
             speakers = ans.get("speakers") or {}
+            thoughts = set()
+            for t in ans.get("thoughts") or []:
+                try:
+                    thoughts.add(int(t))
+                except (TypeError, ValueError):
+                    pass
+            # Сначала убираем из вариантов имени обращения, стоящие в собственных репликах персонажа
             for j in targets:
                 name = speakers.get(str(j))
+                canon = roster.resolve(str(name)) if name is not None else None
+                if canon and canon != UNKNOWN_SPEAKER:
+                    for a in roster.drop_vocatives(canon, script[j].get("text", "")):
+                        report(f"  [LLM] «{a}» это обращение в репликах персонажа {canon}, а не его имя: убрано")
+            for j in targets:
+                name = speakers.get(str(j))
+                e = script[j]
                 if name is None:
                     continue
                 canon = roster.resolve(str(name))
-                e = script[j]
-                if canon is None:  # модель считает, что это не реплика
-                    e.update({"type": "narrator", "speaker": "narrator", "gender": "male", "is_thought": False})
+                if canon is None:  # модель считает, что это слова автора
+                    if e.get("type") == "dialogue" and not e.get("mind"):
+                        e.update({"type": "narrator", "speaker": "narrator", "gender": "male", "is_thought": False})
                     continue
                 if canon != UNKNOWN_SPEAKER and canon not in roster.chars:
-                    roster.add(canon, e.get("gender"), [])
+                    roster.add(canon, None, [])
                 e["speaker"] = canon
+                e["is_thought"] = bool(e.get("is_thought") or e.get("mind") or j in thoughts)
                 if canon in roster.chars:
                     roster.chars[canon]["lines"] += 1
                     e["gender"] = roster.chars[canon]["gender"] or e.get("gender") or "male"
@@ -265,6 +454,23 @@ def refine_dialogues(
         elapsed = time.time() - t0
         eta = elapsed / k * (len(chunks) - k)
         report(f"  [LLM] Разметка {k}/{len(chunks)} фрагментов, осталось ~{int(eta // 60)} мин {int(eta % 60)} с")
+
+    # Реплики, которые модель пропустила: имя от эвристики оставляем, только если это известный персонаж
+    # (иначе в книге появляются «Света» из «света» и «Твой» со своими голосами)
+    if failed < len(chunks):
+        for e in script:
+            if e.get("type") == "dialogue" and e.get("speaker") not in roster.chars and e.get("speaker") != UNKNOWN_SPEAKER:
+                canon = roster.resolve(e.get("speaker") or "")
+                e["speaker"] = canon if canon in roster.chars else UNKNOWN_SPEAKER
+                if e["speaker"] in roster.chars:
+                    roster.chars[e["speaker"]]["lines"] += 1
+
+    named = explicit_speakers(script, roster)
+    if named:
+        report(f"  [LLM] Реплики отданы персонажу, названному в ремарке («отвечал Манилов»): {named}")
+    fixed = continue_speakers(script)
+    if fixed:
+        report(f"  [LLM] Продолжения реплик после ремарки отданы тому же говорящему: {fixed}")
 
     # Пол, который модель так и не назвала: берём из разметки реплик (эвристика по глаголам)
     for name, info in roster.chars.items():

@@ -48,7 +48,13 @@ _SPEECH_VERB_RE = re.compile(
     r"простонал(а|и)?|всхлипн(ул|ула)|согласил(ся|ась)|хмыкн(ул|ула)|буркнул(а)?|"
     r"пискн(ул|ула)|выдохн(ул|ула)|сообщ(ил|ила|или)|предлож(ил|ила|или)|приказал(а|и)?|"
     r"обраща(ется|ются|лся|лась|лись)|гроз(ит|ят|ил|ила|или)|пригроз(ил|ила|или)|"
-    r"начина(ет|ют|л|ла|ли)|продолжа(ет|ют)|замет(ит|ят)|кивн(ул|ула)"
+    r"начина(ет|ют|л|ла|ли)|продолжа(ет|ют)|замет(ит|ят)|кивн(ул|ула)|"
+    # 0.8: частые в переводной фантастике, в том числе телепатия («послал Игнис»)
+    r"произн[её]с(ла|ли|)|изр[её]к(ла|ли|)|прорыч(ал|ала|али)|пообещ(ал|ала|али)|"
+    r"посл(ал|ала|али)|перед(ал|ала|али)|продолж(ил|ила|или)|прохрип(ел|ела|ели)|"
+    r"процед(ил|ила|или)|пророкот(ал|ала|али)|прогрем(ел|ела|ели)|провозглас(ил|ила|или)|"
+    r"парир(овал|овала|овали)|отмет(ил|ила|или)|откликн(улся|улась|улись)|заор(ал|ала|али)|"
+    r"огрызн(улся|улась|улись)|рыкн(ул|ула|ули)|выдав(ил|ила|или)"
     r")\b",
     re.IGNORECASE,
 )
@@ -191,13 +197,15 @@ def _segment_paragraph(text: str, mind_open: bool = False):
             inside = True if kind == "open" else False if kind == "close" else not inside
         if piece and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", piece):
             if inside:
-                segments.append({"type": "dialogue", "text": "«" + piece.strip(" «»") + "»",
-                                 "attribution_hint": None, "mind": True})
+                # «+ Покоришься, — пообещал Берущий Клятвы. — Ты силен +»: ремарку читает рассказчик
+                segments.extend(_speech_with_remarks(piece.strip(" «»"), mind=True)
+                                or [{"type": "dialogue", "text": "«" + piece.strip(" «»") + "»",
+                                     "attribution_hint": None, "mind": True}])
             else:
                 segments.extend(_parse_paragraph(piece))
     # Ремарка к мысленной речи: «+ Ариман? + послал он» или «Он послал: + ... +»
     for idx, seg in enumerate(segments):
-        if seg.get("mind"):
+        if seg.get("mind") and not seg.get("attribution_hint"):
             nxt = segments[idx + 1] if idx + 1 < len(segments) else None
             prv = segments[idx - 1] if idx > 0 else None
             if prv and prv["type"] == "narrator" and prv["text"].rstrip().endswith(":"):
@@ -440,20 +448,10 @@ def _parse_inline(text: str) -> List[Dict]:
             seg_type = "dialogue" if _is_inline_dialogue(before, quoted, after) else "narrator"
             if seg_type == "dialogue":
                 inner = quoted.strip().strip("«").rstrip("».").strip()
-                # Проверяем, есть ли внутри кавычек ремарка автора с глаголами речи через тире
-                m_remark = re.match(
-                    r"^(?P<first>.*?)(?:,\s*|\.\s*|!\s*|\?\s*)[-—–]\s+(?P<remark>.*?\S)\s+[-—–]\s+(?P<second>.*)$",
-                    inner,
-                    re.DOTALL
-                )
-                if m_remark and bool(_SPEECH_VERB_RE.search(m_remark.group("remark"))):
-                    first_text = m_remark.group("first").strip()
-                    remark_text = m_remark.group("remark").strip()
-                    second_text = m_remark.group("second").strip()
-
-                    segments.append({"type": "dialogue", "text": "«" + first_text + "»", "attribution_hint": remark_text})
-                    segments.append({"type": "narrator", "text": remark_text, "attribution_hint": None})
-                    segments.append({"type": "dialogue", "text": "«" + second_text + "»", "attribution_hint": remark_text})
+                # Ремарка автора внутри кавычек: «Его зовут Гелио, — отозвался Ариман. — Помнишь его?»
+                split = _speech_with_remarks(inner)
+                if split:
+                    segments.extend(split)
                 else:
                     seg = {"type": "dialogue", "text": quoted, "attribution_hint": None}
                     if before and before.rstrip().endswith(":"):
@@ -466,6 +464,41 @@ def _parse_inline(text: str) -> List[Dict]:
 
     _link_attribution_hints(segments)
     return _cleanup_segments(segments)
+
+
+_INNER_REMARK = re.compile(r"^(?P<first>.*?[,.!?…])\s*[-—–]\s+(?P<remark>.*?\S)\s+[-—–]\s+(?P<second>.*)$", re.DOTALL)
+
+
+def split_inner_remarks(inner: str) -> List[tuple]:
+    """
+    Речь в кавычках с ремаркой автора внутри -> [("speech", ...), ("remark", ...), ("speech", ...)].
+    «Покоришься, — пообещал Берущий Клятвы. — Ты силен» -> «Покоришься», «пообещал Берущий Клятвы.», «Ты силен».
+    Без ремарки: [("speech", inner)].
+    """
+    m = _INNER_REMARK.match(inner.strip())
+    if m:
+        first, remark, second = (m.group(k).strip() for k in ("first", "remark", "second"))
+        if first and second and len(remark) < 300 and _SPEECH_VERB_RE.search(remark):
+            return [("speech", first.rstrip(",").strip()), ("remark", remark)] + split_inner_remarks(second)
+    return [("speech", inner.strip())]
+
+
+def _speech_with_remarks(inner: str, mind: bool = False) -> List[Dict]:
+    """Сегменты речи и ремарок из split_inner_remarks; пустой список, если ремарки внутри нет."""
+    parts = split_inner_remarks(inner)
+    if len(parts) < 2:
+        return []
+    out: List[Dict] = []
+    for i, (kind, text) in enumerate(parts):
+        if kind == "remark":
+            out.append({"type": "narrator", "text": text, "attribution_hint": None})
+            continue
+        near = [t for k, t in parts[i + 1:i + 2] + parts[max(0, i - 1):i] if k == "remark"]
+        seg = {"type": "dialogue", "text": "«" + text + "»", "attribution_hint": near[0] if near else None}
+        if mind:
+            seg["mind"] = True
+        out.append(seg)
+    return out
 
 
 def _find_closing_guillemet(text: str, open_pos: int) -> int:

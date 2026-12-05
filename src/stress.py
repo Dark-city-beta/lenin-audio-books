@@ -10,6 +10,10 @@ Lenin Audio Books 0.5: словари ударений.
     щавель = щав+ель *      <- со звёздочкой: все падежи
 Словарь книги важнее общего.
 
+0.8: словарь серии data/series/<серия>.stress.txt действует на все книги серии (имена, термины мира).
+Он важнее общего, словарь книги важнее его. Как и в словаре книги, ударение закрепляется во всех
+падежах, в том числе у имён, которых нет в словаре русского языка (Астреос, Астреоса, Астреосом).
+
 После разметки персонажей в файл книги дописываются имена так, как их прочитает Silero
 (модуль silero-stress), с пометкой, если LLM считает ударение другим.
 """
@@ -99,23 +103,59 @@ def mentioned_words(text: str) -> set:
 
 # ─── Применение к тексту ────────────────────────────────────────────────
 
+_ENDINGS_CONS = ("а", "у", "ом", "е", "ы", "ов", "ам", "ами", "ах", "и", "ой", "ей", "ю", "я", "ем")
+_ENDINGS = {  # окончание начальной формы -> окончания других падежей (имена и термины, которых нет в словаре)
+    "ий": ("ия", "ию", "ием", "ии", "иев", "иям", "иями", "иях"),
+    "ия": ("ии", "ию", "ией", "иею", "ий", "иям", "иями", "иях"),
+    "ей": ("ея", "ею", "еем", "ее", "еи", "еев", "еям", "еями", "еях"),
+    "й": ("я", "ю", "ем", "е", "и", "ев", "ям", "ями", "ях"),
+    "ь": ("я", "ю", "ем", "е", "и", "ей", "ью", "ям", "ями", "ях"),
+    "а": ("ы", "и", "е", "у", "ой", "ою", "ам", "ами", "ах"),
+    "я": ("и", "е", "ю", "ей", "ею", "ям", "ями", "ях"),
+}
+
+
+def _guessed_forms(word: str) -> List[str]:
+    """Падежные формы незнакомого словарю слова по окончанию: Астреос -> Астреоса, Астреосом...; Тизка -> Тизки."""
+    low = word.lower()
+    for end, endings in _ENDINGS.items():
+        if low.endswith(end):
+            stem = word[: len(word) - len(end)]
+            return [stem + e for e in endings]
+    if low[-1:] in "бвгджзклмнпрстфхцчшщ":
+        return [word + e for e in _ENDINGS_CONS]
+    return []  # на о, е, и, у: обычно не склоняется (Просперо, Гелио)
+
+
 def expand_forms(entries: Dict[str, str]) -> Dict[str, str]:
-    """Слово -> все его формы с тем же местом ударения (pymorphy3), если ударение в основе."""
+    """
+    Слово -> все его формы с тем же местом ударения, если ударение в основе.
+    Формы берутся из словаря pymorphy3; для имён и терминов, которых в словаре нет (Астреос, варп, Тизка),
+    ещё и по типичным окончаниям, кроме совпавших с настоящими словами русского языка.
+    """
     forms = dict(entries)
     try:
         import pymorphy3
         morph = pymorphy3.MorphAnalyzer()
     except Exception:
         return forms
+    taken = {k.lower() for k in forms}
     for word, stressed in entries.items():
         if " " in word:
             continue
         idx = stressed.index("+")  # позиция ударной гласной в исходном слове
         p = morph.parse(word)[0]
-        for f in p.lexeme:
-            form = f.word
-            if len(form) > idx and form[: idx + 1].lower() == word[: idx + 1].lower() and form.lower() not in (k.lower() for k in forms):
+        candidates = [f.word for f in p.lexeme]
+        if not p.is_known or {"Name", "Surn", "Geox"} & set(str(p.tag).replace(" ", ",").split(",")):
+            for g in _guessed_forms(word):
+                gp = morph.parse(g.lower())[0]
+                if gp.is_known and gp.normal_form != p.normal_form and "Name" not in gp.tag and "Surn" not in gp.tag:
+                    continue  # «Марота» не трогаем, если это настоящее слово с другим смыслом
+                candidates.append(g)
+        for form in candidates:
+            if len(form) > idx and form[: idx + 1].lower() == word[: idx + 1].lower() and form.lower() not in taken:
                 forms[form] = form[:idx] + "+" + form[idx:]
+                taken.add(form.lower())
     return forms
 
 
@@ -182,15 +222,38 @@ def common_forms() -> Dict[str, str]:
     return {**expand_forms(starred), **exact} if starred else exact
 
 
-def load_forms(input_file: Optional[str] = None) -> Dict[str, str]:
-    """Общий словарь + словарь книги (книга важнее)."""
+def series_path(series_name: str) -> str:
+    from src import series as series_db
+    return os.path.join(series_db.SERIES_DIR, series_db.slug(series_name) + ".stress.txt")
+
+
+def read_series(series_name: str) -> str:
+    p = series_path(series_name) if series_name else ""
+    if p and os.path.exists(p):
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read()
+    return ""
+
+
+def book_series_name(input_file: Optional[str]) -> str:
+    if not input_file:
+        return ""
+    from src import series as series_db
+    return series_db.book_series(input_file)
+
+
+def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = None) -> Dict[str, str]:
+    """Общий словарь < словарь серии < словарь книги (каждый следующий важнее). Серия и книга: все формы слова."""
     forms = common_forms()
-    book = parse(read_text(input_file)) if input_file else {}
-    if book:
-        book_forms = expand_forms(book)
-        taken = {k.lower() for k in book_forms}
-        forms = {k: v for k, v in forms.items() if k.lower() not in taken}
-        forms.update(book_forms)
+    if series_name is None:
+        series_name = book_series_name(input_file)
+    for layer in (parse(read_series(series_name)) if series_name else {},
+                  parse(read_text(input_file)) if input_file else {}):
+        if layer:
+            layer_forms = expand_forms(layer)
+            taken = {k.lower() for k in layer_forms}
+            forms = {k: v for k, v in forms.items() if k.lower() not in taken}
+            forms.update(layer_forms)
     return _with_yo_variants(forms) if forms else {}
 
 
@@ -202,7 +265,7 @@ def review_names(input_file: str, names: List[str], title: str, llm_suggestions:
     Возвращает число спорных имён (где LLM считает иначе).
     """
     text = read_text(input_file)
-    known = mentioned_words(text)
+    known = mentioned_words(text) | mentioned_words(read_series(book_series_name(input_file)))  # из словаря серии не повторяем
     todo = [n for n in dict.fromkeys(names) if n and n.lower() not in known and re.search(_WORD, n) and len(n) < 40]
     if not todo:
         return 0

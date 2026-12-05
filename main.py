@@ -241,14 +241,16 @@ def run_pipeline(
     # ─── Шаг 3: Синтез речи на CPU ───
     report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ + Edge, {config.CPU_THREADS} потока CPU)")
 
-    # Словари ударений (общий + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
+    # Словари ударений (общий + серии + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
     from src import stress as stress_dict
-    stress_forms = stress_dict.load_forms(input_file)
+    stress_series = series_name or stress_dict.book_series_name(input_file)
+    stress_forms = stress_dict.load_forms(input_file, stress_series)
     if stress_forms:
         script = [dict(e, text=stress_dict.apply(e.get("text", ""), stress_forms)) for e in script]
         n_common = len(stress_dict.parse(stress_dict.read_common()))
+        n_series = len(stress_dict.parse(stress_dict.read_series(stress_series)))
         n_book = len(stress_dict.parse(stress_dict.read_text(input_file)))
-        report("tts", f"  Словари ударений: общий {n_common} + книги {n_book} записей ({len(stress_forms)} форм)")
+        report("tts", f"  Словари ударений: общий {n_common} + серии {n_series} + книги {n_book} записей ({len(stress_forms)} форм)")
 
     engine = TTSEngine()
 

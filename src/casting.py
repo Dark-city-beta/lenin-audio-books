@@ -10,6 +10,11 @@ Lenin Audio Books 0.4: автокастинг голосов персонаже�
 4. Голоса Edge и отключённые пользователем голоса автоматически не раздаются.
 5. Голос рассказчика персонажам не достаётся. Если рассказчик из Edge, не достаётся и его
    запасной голос Silero (иначе при сбое Edge рассказчик и персонаж зазвучат одинаково).
+6. (декабрь 2026) Когда персонажей больше, чем голосов, голос делят только те, кто не говорит
+   друг с другом: собеседники (соседние реплики в одной сцене) всегда звучат по-разному.
+   Голос из серии тоже уступается, если в этой книге его носитель говорит с более важным
+   персонажем с тем же голосом. Раньше все «лишние» персонажи получали один и тот же голос,
+   и двое таких в одной сцене («Демон» и «Марот») звучали одинаково.
 """
 from collections import Counter
 from typing import Dict, List, Optional
@@ -72,6 +77,23 @@ def voice_pool(gender: str, narrator_voice: str, excluded_voices: Optional[List[
     return _distinct_order(cands, refs)
 
 
+def _talks_with(script: List[Dict]) -> Dict[str, Counter]:
+    """Кто с кем разговаривает: соседние реплики разных персонажей (не дальше 4 частей, в одной сцене)."""
+    co: Dict[str, Counter] = {}
+    last_i, last_spk = None, None
+    for i, e in enumerate(script):
+        if e.get("type") == "chapter_title" or e.get("scene_start"):
+            last_i, last_spk = None, None
+        if e.get("type") != "dialogue":
+            continue
+        spk = e.get("speaker") or "Персонаж"
+        if last_spk and last_spk != spk and i - last_i <= 4:
+            co.setdefault(spk, Counter())[last_spk] += 1
+            co.setdefault(last_spk, Counter())[spk] += 1
+        last_i, last_spk = i, spk
+    return co
+
+
 def cast_voices(script: List[Dict], narrator_voice: str,
                 excluded_voices: Optional[List[str]] = None, verbose: bool = True,
                 fixed: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -99,12 +121,17 @@ def cast_voices(script: List[Dict], narrator_voice: str,
     # Главные герои этой книги: их голос не делим ни с кем, даже если так записано в серии
     top = {s for s, _n in counts.most_common(3)}
     holder: Dict[str, str] = {}
+    co = _talks_with(script)
+
+    def clash(spk: str, v: str) -> int:
+        """Сколько раз spk говорит рядом с теми, у кого уже голос v."""
+        return sum(n for o, n in co.get(spk, {}).items() if mapping.get(o) == v)
     for spk, _n in counts.most_common():
         g = genders[spk].most_common(1)[0][0]
         v = fixed.get(spk)
         # Голос серии (в том числе выбранный вручную, даже Edge) оставляем, если он включён и не у рассказчика
         if v and v in config.VOICE_CATALOG and v not in excluded and v not in reserved \
-                and config.VOICE_CATALOG[v]["gender"] == g and holder.get(v) not in top:
+                and config.VOICE_CATALOG[v]["gender"] == g and holder.get(v) not in top and not clash(spk, v):
             mapping[spk] = v
             kept.append(spk)
             holder.setdefault(v, spk)
@@ -127,7 +154,8 @@ def cast_voices(script: List[Dict], narrator_voice: str,
             for other, v in mapping.items():
                 if v in weight:
                     weight[v] = max(weight[v], counts[other])
-            mapping[spk] = min(pool, key=lambda v: (weight[v], pool.index(v)))
+            # и только среди тех, с кем он не разговаривает (собеседники всегда звучат по-разному)
+            mapping[spk] = min(pool, key=lambda v: (clash(spk, v), weight[v], pool.index(v)))
 
     thought_to_narrator = getattr(config, "THOUGHT_VOICE", "character") == "narrator"
     for e in script:

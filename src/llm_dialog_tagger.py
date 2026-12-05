@@ -621,6 +621,28 @@ def fix_alternation(script: List[Dict]) -> List[Tuple[int, str, str]]:
         others = {spk(x) for x in range(max(a, k - 4), min(b, k + 4) + 1)} - {s} - skip
         return others.pop() if len(others) == 1 else None
 
+    def phase_segment(start, step, a, b, s, p):
+        """Цепочка абзацев без ремарок от start в сторону step (до 8), где говорят только s и p по очереди.
+        Возвращает её, если после смены s<->p в ней на обоих концах не будет повторов, иначе None."""
+        seg, x = [], start
+        while a <= x <= b and not ps[x]["anch"] and spk(x) in (s, p) and len(seg) < 8:
+            if seg and spk(x) == spk(seg[-1]):
+                break
+            seg.append(x)
+            x += step
+        if len(seg) < 2:
+            return None
+        flipped = {y: (p if spk(y) == s else s) for y in seg}
+        if any(flipped[seg[n]] == flipped[seg[n + 1]] for n in range(len(seg) - 1)):
+            return None
+        inner = start - step  # абзац по другую сторону от start (второй из пары S S)
+        outer = x if a <= x <= b else None  # абзац за концом цепочки
+        if spk(inner) == flipped[start]:
+            return None
+        if outer is not None and spk(outer) == flipped[seg[-1]]:
+            return None
+        return seg
+
     def set_spk(k, name):
         old = ps[k]["spk"]
         for i in ps[k]["lines"]:
@@ -660,6 +682,14 @@ def fix_alternation(script: List[Dict]) -> List[Tuple[int, str, str]]:
                 ok_j = spk(j + 1) != p
                 if ok_i != ok_j:
                     set_spk(i if ok_i else j, p)
+                elif not ok_i:
+                    # P S S P: одной заменой не починить, значит с одной стороны сбилась очерёдность
+                    # всей цепочки реплик без ремарок (обычно после авторского абзаца). Меняем
+                    # говорящих во всей цепочке, если так выходит ровно с одной стороны без новых повторов.
+                    flips = [seg for seg in (phase_segment(i, -1, a, b, s, p), phase_segment(j, 1, a, b, s, p)) if seg]
+                    if len(flips) == 1:
+                        for y in flips[0]:
+                            set_spk(y, p if spk(y) == s else s)
         elif len(anchors) == 1 and j - i + 1 == 2:
             # Реплика без ремарки рядом с репликой того же человека с ремаркой: переставляем
             # говорящих в отрезке без ремарок от неё (до 4 абзацев), чередуя от ремарки

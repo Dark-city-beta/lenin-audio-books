@@ -201,6 +201,13 @@ def _segment_paragraph(text: str, mind_open: bool = False):
                 segments.extend(_speech_with_remarks(piece.strip(" «»"), mind=True)
                                 or [{"type": "dialogue", "text": "«" + piece.strip(" «»") + "»",
                                      "attribution_hint": None, "mind": True}])
+            elif k > 0 and segments and segments[-1].get("mind") and re.match(r"^[-—–]\s*[а-яё]", piece):
+                # «+Он дал её?+ — спросил Калитиедиес. — А ты?»: после мысленной речи тире открывает
+                # ремарку, а не реплику; дальше по тире снова чередуются речь и ремарка
+                toks = re.split(r"(?<=[.!?…,:])\s+[-—–]\s+", re.sub(r"^[-—–]\s*", "", piece), maxsplit=1)
+                segments.append({"type": "narrator", "text": toks[0].strip(), "attribution_hint": None})
+                if len(toks) > 1 and toks[1].strip():
+                    segments.extend(_parse_dash_dialogue("— " + toks[1].strip()))
             else:
                 segments.extend(_parse_paragraph(piece))
     # Ремарка к мысленной речи: «+ Ариман? + послал он» или «Он послал: + ... +»
@@ -328,7 +335,10 @@ def _parse_dash_dialogue(text: str) -> List[Dict]:
     tokens = _repair_missing_dash(tokens)
     # «— Что? — спросил Ариман. Демон дрожал. «Он распадается», — прошептал он»: после ремарки
     # речь идёт в кавычках, и чередование по тире ломается. С первой такой ремарки разбираем по кавычкам
-    cut = next((i for i in range(1, len(tokens), 2) if "«" in tokens[i] and "»" in tokens[i]), len(tokens))
+    # Так же, если в ремарке кавычки открылись и закрываются дальше: «— Мы готовы? — сказал Сильван.
+    # «Зачем я говорю? — спросил себя он. — Он не хочет...»» (мысль с ремарками внутри кавычек)
+    cut = next((i for i in range(1, len(tokens), 2)
+                if "«" in tokens[i] and ("»" in tokens[i] or tokens[i].count("«") > tokens[i].count("»"))), len(tokens))
     segments = []
     for idx, tok in enumerate(tokens[:cut]):
         tok = tok.strip()
@@ -437,6 +447,14 @@ def _parse_inline(text: str) -> List[Dict]:
         close_pos = _find_closing_guillemet(text, open_pos)
         if close_pos == -1:
             quoted = text[open_pos:].strip()
+            # Кавычки не закрыты (опечатка издания): «Ты не должен слушать, — сказал он себе. Он отворил...
+            # Речь до ремарки, ремарка и всё дальше это слова автора
+            m_open = re.match(r"^«(?P<speech>.*?[,.!?…])\s+[-—–]\s+(?P<rest>.+)$", quoted, re.S)
+            if m_open and (_SPEECH_VERB_RE.search(m_open.group("rest")[:60]) or _ACTION_REMARK.match(m_open.group("rest"))):
+                segments.append({"type": "dialogue", "text": "«" + m_open.group("speech").rstrip(",").strip() + "»",
+                                 "attribution_hint": m_open.group("rest")[:200]})
+                segments.append({"type": "narrator", "text": m_open.group("rest").strip(), "attribution_hint": None})
+                break
             if quoted:
                 seg_type = "dialogue" if _is_inline_dialogue(before, quoted, "") else "narrator"
                 segments.append({"type": seg_type, "text": quoted, "attribution_hint": None})
@@ -466,7 +484,10 @@ def _parse_inline(text: str) -> List[Dict]:
     return _cleanup_segments(segments)
 
 
-_INNER_REMARK = re.compile(r"^(?P<first>.*?[,.!?…])\s*[-—–]\s+(?P<remark>.*?\S)\s+[-—–]\s+(?P<second>.*)$", re.DOTALL)
+_ACTION_REMARK = re.compile(r"^[а-яё]+(?:\s+[А-ЯЁа-яё]+){0,2}\s+[а-яё]+(?:ал|ял|ил|ел|ул|ыл|ол|ла|ли|лся|лась|лись)\b")
+# Ремарка кончается знаком препинания перед тире: «— его голос оборвался, Кармента ощутила страх — он
+# казался тёплым. — Я не хочу...»: тире без знака перед ним (страх — он) ремарку не заканчивает
+_INNER_REMARK = re.compile(r"^(?P<first>.*?[,.!?…])\s*[-—–]\s+(?P<remark>.*?[,.!?…:;])\s+[-—–]\s+(?P<second>.*)$", re.DOTALL)
 
 
 def split_inner_remarks(inner: str) -> List[tuple]:
@@ -478,7 +499,9 @@ def split_inner_remarks(inner: str) -> List[tuple]:
     m = _INNER_REMARK.match(inner.strip())
     if m:
         first, remark, second = (m.group(k).strip() for k in ("first", "remark", "second"))
-        if first and second and len(remark) < 300 and _SPEECH_VERB_RE.search(remark):
+        # Ремарка: глагол речи или «кто + действие в прошедшем» с маленькой буквы
+        # («она остановилась», «навигатор покачал головой»); «это важно» внутри речи не ремарка
+        if first and second and len(remark) < 300 and (_SPEECH_VERB_RE.search(remark) or _ACTION_REMARK.match(remark)):
             return [("speech", first.rstrip(",").strip()), ("remark", remark)] + split_inner_remarks(second)
     return [("speech", inner.strip())]
 
@@ -564,11 +587,24 @@ def _link_attribution_hints(segments: List[Dict]):
                     seg["attribution_hint"] = nxt
 
 
+# Разделитель сцен в тексте: «* * *», «***», «# # #», «~~~», «⁂»
+_SCENE_SEPARATOR = re.compile(r"^[\s*#~•⁂]*[*#~•⁂][\s*#~•⁂]*$")
+
+
 def _cleanup_segments(segments: List[Dict]) -> List[Dict]:
     cleaned: List[Dict] = []
 
     for seg in segments:
         text = re.sub(r"\s+", " ", seg.get("text", "")).strip()
+        # Разрыв сцены (пустая строка FB2 или «* * *») сохраняем одной отметкой: по нему длиннее пауза
+        # и разметка ролей не переносит говорящих в новую сцену. Подряд идущие сливаются.
+        sep = bool(text) and bool(_SCENE_SEPARATOR.match(text))  # и «заголовок» из одних звёздочек
+        if seg.get("type") == "empty_line" or sep:
+            if cleaned and cleaned[-1].get("type") not in ("empty_line", "chapter_title"):
+                cleaned.append({"type": "empty_line", "text": "", "sep": sep or bool(seg.get("sep"))})
+            elif cleaned and cleaned[-1].get("type") == "empty_line" and (sep or seg.get("sep")):
+                cleaned[-1]["sep"] = True
+            continue
         if not text:
             continue
 

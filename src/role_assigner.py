@@ -430,6 +430,7 @@ def assign_roles(
     current_scene_subject: Optional[str] = None
     current_scene_gender: Optional[str] = None
     last_dialogue_speaker: Optional[str] = None
+    scene_breaks = set()  # индексы частей, с которых начинается новая сцена
 
     for i, para in enumerate(paragraphs):
         text = para.get("text", "").strip()
@@ -451,6 +452,14 @@ def assign_roles(
             continue
 
         if p_type == "empty_line":
+            # Разрыв сцены: следующая часть начинает новую сцену (дольше пауза, модель видит «* * *»),
+            # говорящие прошлой сцены не переносятся в новую
+            if script and script[-1].get("type") != "chapter_title":
+                scene_breaks.add(len(script))
+            recent_speakers = []
+            current_scene_subject = None
+            current_scene_gender = None
+            last_dialogue_speaker = None
             continue
 
         is_dlg = (p_type == "dialogue") or (p_type == "paragraph" and text.startswith(("-", "—", "–", "«")))
@@ -618,6 +627,9 @@ def assign_roles(
     # Lenin Audio Books 0.4: финальная раздача голосов (главным героям самые непохожие голоса)
     from src.casting import cast_voices
     cast_voices(script, narrator_voice, excluded_voices)
+    for k in scene_breaks:
+        if k < len(script) and script[k].get("type") != "chapter_title":
+            script[k]["scene_start"] = True
 
     return script
 

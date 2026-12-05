@@ -299,3 +299,99 @@ def review_names(input_file: str, names: List[str], title: str, llm_suggestions:
         block += ok
     write_text(input_file, (text.rstrip("\n") + "\n" if text else "") + "\n".join(block) + "\n")
     return len(disputed)
+
+
+# ─── 0.9: единое ударение для имён и терминов книги ─────────────────────
+
+SERIES_HEADER = (
+    "# Ударения серии «{name}»: действуют на все книги серии.\n"
+    "# Формат: слово = сл+ово (знак + перед ударной гласной). Ударение закрепляется во всех падежах.\n"
+    "# Строки с # не применяются. Словарь книги важнее этого, этот важнее общего stress_common.txt.\n"
+)
+
+
+def _load_accentor():
+    import torch
+    threads = torch.get_num_threads()
+    from silero_stress import load_accentor
+    accentor = load_accentor()
+    torch.set_num_threads(threads)  # silero_stress сбрасывает число потоков в 1
+    return accentor
+
+
+def unknown_words(texts: List[str], min_count: int = 2) -> Dict[str, int]:
+    """Слова, которых нет в словаре русского языка (имена, термины мира), с частотой: {слово: раз}."""
+    import collections
+    import pymorphy3
+    morph = pymorphy3.MorphAnalyzer()
+    # Части слов через дефис («давным-давно», «чёрно-белый») не берём
+    cnt = collections.Counter(re.findall(r"(?<![А-Яа-яЁё+\-])[А-Яа-яЁё][а-яё’']+(?![А-Яа-яЁё+\-])", "\n".join(texts)))
+    out: Dict[str, int] = {}
+    for w, n in cnt.items():
+        if n < min_count or len(w) < 4 or not re.search(rf"[{VOWELS}].*[{VOWELS}]", w):
+            continue  # односложное слово ударение не путает
+        # Обычное слово, даже если оно ещё и имя («броне» от «броня» и «Броня», «рогов»): не трогаем
+        if any(p.is_known and not ({"Name", "Surn", "Patr", "Geox", "Orgn"} & set(str(p.tag).replace(" ", ",").split(",")))
+               for p in morph.parse(w.lower())):
+            continue
+        out[w] = out.get(w, 0) + n
+    return out
+
+
+def auto_terms(input_file: str, texts: List[str], names: List[str], title: str = "", series_name: str = "") -> Tuple[str, int]:
+    """
+    Имена персонажей и незнакомые словарю слова книги (варп, Астреос, Тизка) получают одно ударение
+    во всех формах: как Silero читает начальную форму. Без этого Silero ставит ударение в каждой форме
+    отдельно, и одно имя звучит по-разному («Астр+еос», но «+Астреоса»).
+    Строки дописываются действующими в словарь серии (если книга из серии) или книги, с пометкой «авто»:
+    их можно исправить, и исправление сохранится. Уже известные словам строки не трогаются.
+    Возвращает (путь к словарю, число новых слов).
+    """
+    target_series = bool(series_name)
+    text = read_series(series_name) if target_series else read_text(input_file)
+    # Известны: всё, что есть в общем словаре и словаре серии (и закомментированное: это решение человека),
+    # и действующие строки книги (закомментированные строки книги это старые подсказки, их заменяем)
+    known = mentioned_words(read_common()) | {w.lower() for w in parse(read_text(input_file))}
+    if target_series:
+        known |= mentioned_words(text)
+    known_forms = {k.lower() for k in load_forms(input_file, series_name or None)}
+
+    words = unknown_words(texts)
+    for n in names:  # имена персонажей из одного слова, даже если редкие
+        if " " not in n.strip() and len(n) >= 4:
+            words.setdefault(n.strip(), 1)
+    # Группы форм одного слова: от самой короткой формы (обычно начальная), её формы забирают остальные
+    taken, groups = set(), []
+    for w in sorted(words, key=lambda x: (len(x), -words[x])):
+        lw = w.lower()
+        if lw in taken or lw in known or lw in known_forms:
+            continue
+        forms = {f.lower() for f in expand_forms({w: "+" + w})}
+        members = [x for x in words if x.lower() in forms and x.lower() not in taken]
+        for x in members:
+            taken.add(x.lower())
+        taken.add(lw)
+        groups.append((w, sum(words[x] for x in members) or words[w]))
+    if not groups:
+        return "", 0
+    accentor = _load_accentor()
+    lines = []
+    for w, n in sorted(groups, key=lambda g: -g[1]):
+        stressed = accentor(w)
+        if valid(w, stressed):
+            lines.append(f"{w} = {stressed}    # авто, {n} раз")
+    if not lines:
+        return "", 0
+    block = [f"\n# Авто ({datetime.now():%d.%m.%Y}{', ' + title if title else ''}): имена и термины, которых нет в словаре."
+             " Ударение как Silero читает начальную форму, во всех падежах одно. Неверное исправьте прямо здесь."]
+    block += lines
+    if target_series:
+        head = text if text else SERIES_HEADER.format(name=series_name)
+        p = series_path(series_name)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(head.rstrip("\n") + "\n" + "\n".join(block) + "\n")
+        os.replace(tmp, p)
+        return p, len(lines)
+    write_text(input_file, (text.rstrip("\n") + "\n" if text else HEADER.format(title=title)) + "\n".join(block) + "\n")
+    return stress_path(input_file), len(lines)

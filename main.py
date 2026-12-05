@@ -189,6 +189,18 @@ def run_pipeline(
             report("roles", f"  Серия «{series_name}»: новых персонажей {new}, файл {series_db.path(series_name)}")
         series_db.save_book_series(input_file, series_name)
 
+        # 0.9: имена и термины книги сразу получают одно ударение во всех падежах. Без LLM (ударения
+        # ставит Silero), поэтому в любом режиме разметки и даже если модель не ответила
+        try:
+            from src import stress as stress_dict
+            auto_names = [n for n in (roster or {}) if n not in ("Собеседник", "Собеседница", "Второй собеседник")]
+            p_auto, n_auto = stress_dict.auto_terms(input_file, [e.get("text", "") for e in script],
+                                                    auto_names, book_title, series_name)
+            if n_auto:
+                report("roles", f"  Ударения имён и терминов: {n_auto} новых слов закреплены, {p_auto}")
+        except Exception as e:
+            report("roles", f"  [Ударения] Не удалось закрепить ударения терминов: {e}")
+
         if analysis_mode == "hybrid":
             if roster:
                 with open(os.path.join(config.OUTPUT_DIR, f"{base_name}_characters.json"), "w", encoding="utf-8") as f:

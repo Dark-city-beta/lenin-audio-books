@@ -9,6 +9,10 @@ Lenin Audio Books 0.4: сборщик аудиокниги (AudioAssembler).
    MP3 (моно, главы ID3 CHAP, обложка) и M4B (AAC, главы, обложка).
 4. Файл глав <книга>_chapters.json для нарезки длинных книг под Telegram.
 5. Фильтр внутренних мыслей: мягкий срез высоких частот и -1.5 дБ.
+6. (декабрь 2026) Пики срезает плавный ограничитель (окно 10 мс), а не уменьшение всей фразы:
+   раньше 6 фраз из 10 после выравнивания упирались в потолок и становились тише целиком,
+   громкость прыгала от фразы к фразе, а книга выходила тише цели (-20.4 LUFS при цели -19).
+   Края фраз сглажены (4 мс), чтобы не было щелчков; после разрыва сцены пауза длиннее.
 """
 import json
 import os
@@ -28,6 +32,11 @@ try:
     HAS_SCIPY = True
 except ImportError:
     HAS_SCIPY = False
+try:
+    from scipy.ndimage import minimum_filter1d, uniform_filter1d
+    HAS_NDIMAGE = True
+except ImportError:
+    HAS_NDIMAGE = False
 
 
 class AudioAssembler:
@@ -72,6 +81,8 @@ class AudioAssembler:
         part_type = e.get("type", "narrator")
         if part_type == "chapter_title":
             return config.PAUSE_AFTER_CHAPTER_MS
+        if nxt is not None and nxt.get("scene_start"):  # дальше новая сцена (в книге пустая строка)
+            return getattr(config, "PAUSE_SCENE_BREAK_MS", 1600)
         if nxt is not None and e.get("pid") is not None and e.get("pid") == nxt.get("pid"):
             return config.PAUSE_SAME_PARAGRAPH_MS
         if part_type == "dialogue":
@@ -83,6 +94,34 @@ class AudioAssembler:
             b, a = self._thought_filter
             data = lfilter(b, a, data).astype(np.float32)
         return data * (10 ** (-1.5 / 20))
+
+    def _limit(self, data: np.ndarray) -> np.ndarray:
+        """Плавный ограничитель пиков: только там, где сигнал выше потолка, усиление на короткое время
+        (рампа 10 мс до и после пика) опускается ровно настолько, чтобы пик лёг на потолок.
+        Остальная фраза не тише. Без scipy.ndimage как раньше: вся фраза уменьшается до потолка."""
+        if not data.size:
+            return data
+        a = np.abs(data)
+        if float(a.max()) <= self.max_peak:
+            return data
+        if not HAS_NDIMAGE:
+            return data * (self.max_peak / float(a.max()))
+        g = np.minimum(1.0, self.max_peak / np.maximum(a, 1e-9)).astype(np.float32)
+        w = max(1, int(self.sample_rate * 0.010))
+        # минимум в окне ±w, затем среднее в окне ±w: усиление в каждой точке не выше нужного там
+        g = minimum_filter1d(g, size=2 * w + 1, mode="nearest")
+        g = uniform_filter1d(g, size=2 * w + 1, mode="nearest")
+        return np.clip(data * g, -self.max_peak, self.max_peak).astype(np.float32)
+
+    def _edge_fade(self, data: np.ndarray) -> np.ndarray:
+        """Сглаживает 4 мс на краях фразы: обрыв звука на стыке слышен как щелчок."""
+        n = min(int(self.sample_rate * 0.004), len(data) // 2)
+        if n > 1:
+            ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+            data = data.copy()
+            data[:n] *= ramp
+            data[-n:] *= ramp[::-1]
+        return data
 
     def _voice_gains(self, entries: List[Dict]) -> Dict[str, float]:
         """Проход 1: линейный коэффициент усиления для каждого голоса."""
@@ -178,9 +217,7 @@ class AudioAssembler:
                 data = self._read_mono(e["filepath"]) * gains.get(e.get("voice", "?"), 1.0)
                 if e.get("is_thought") and getattr(config, "ENABLE_THOUGHT_EFFECT", True):
                     data = self._apply_thought_effect(data)
-                peak = float(np.max(np.abs(data))) if data.size else 0.0
-                if peak > self.max_peak:
-                    data = data * (self.max_peak / peak)
+                data = self._edge_fade(self._limit(data))
                 out.write(np.clip(data, -1.0, 1.0))
                 written += len(data)
 

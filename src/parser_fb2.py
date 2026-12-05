@@ -45,7 +45,14 @@ def parse_fb2(filepath: str) -> List[Dict]:
 
     paragraphs = [p for p in paragraphs if p["text"].strip() or p["type"] == "empty_line"]
     _link_attribution_hints(paragraphs)
-    return [p for p in _cleanup_segments(paragraphs)]
+    out = _cleanup_segments(paragraphs)
+    # В части книг пустая строка стоит после каждого абзаца: это вёрстка, а не разрывы сцен.
+    # Тогда оставляем только явные разделители («* * *», подзаголовки)
+    n_empty = sum(1 for p in out if p["type"] == "empty_line" and not p.get("sep"))
+    n_paras = len({p.get("pid") for p in out if p["type"] != "empty_line"})
+    if n_empty > max(5, 0.4 * n_paras):
+        out = [p for p in out if p["type"] != "empty_line" or p.get("sep")]
+    return out
 
 
 def extract_fb2_sequences(filepath: str) -> List[str]:
@@ -172,7 +179,12 @@ def _process_sections(element, paragraphs: list, st: dict):
         if tag == "section":
             _process_sections(child, paragraphs, st)
         elif tag == "title":
-            text = _get_all_text(child)
+            # Строки заголовка («Джон Френч» / «Ариман: Рука Праха») через точку, а не слитно
+            lines = [_get_all_text(p) for p in child if isinstance(p.tag, str) and p.tag.endswith("}p")]
+            text = ""
+            for line in (x for x in lines if x):
+                text += (" " if not text or text[-1] in ".!?…:" else ". ") + line if text else line
+            text = text or _get_all_text(child)
             if text:
                 paragraphs.append({"type": "chapter_title", "text": normalize_dashes(text)})
             st["mind_open"] = False
@@ -186,6 +198,14 @@ def _process_sections(element, paragraphs: list, st: dict):
                 paragraphs.extend(segs)
         elif tag == "empty-line":
             paragraphs.append({"type": "empty_line", "text": ""})
+        elif tag == "subtitle":
+            # Подзаголовок внутри главы («Два года спустя…», «* * *») начинает новую сцену; текст читает рассказчик
+            text = _get_all_text(child)
+            paragraphs.append({"type": "empty_line", "text": "", "sep": True})
+            if re.search(r"[А-ЯЁа-яёA-Za-z0-9]", text):
+                paragraphs.append({"type": "narrator", "text": normalize_dashes(text)})
+                paragraphs.append({"type": "empty_line", "text": "", "sep": True})
+            st["mind_open"] = False
         elif tag == "poem":
             poem_lines = []
             for stanza in child.findall(f".//{{{FB2_NS}}}stanza"):

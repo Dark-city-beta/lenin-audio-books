@@ -11,6 +11,7 @@ Lenin Audio Books 0.5: разметка говорящих через локал
 5. Если LLM недоступна или фрагмент не разобран, остаётся эвристическая разметка.
 """
 import json
+import os
 import re
 import time
 import urllib.request
@@ -32,12 +33,14 @@ SYSTEM_PROMPT = (
     "ГЛАВА (заголовок), КОНТЕКСТ (предыдущие строки, в скобках уже "
     "известный говорящий), ДАЛЕЕ (следующие строки: в них часто стоит ремарка «ответил Павка» к "
     "последней реплике). КОНТЕКСТ и ДАЛЕЕ размечать не нужно. Знак ~ перед типом значит, что строка "
-    "продолжает тот же абзац книги, что и предыдущая строка; без ~ строка начинает новый абзац.\n"
+    "продолжает тот же абзац книги, что и предыдущая строка; без ~ строка начинает новый абзац. "
+    "Строка «* * *» отделяет новую сцену: после неё другое место, время или другие люди, и говорящие "
+    "прошлой сцены там обычно не участвуют, пока автор их снова не назовёт.\n"
     "Задача: для каждой строки из списка «Нужно разметить» определи, кто её произносит или думает.\n"
     "Правила:\n"
     "1. Если это уже известный персонаж, пиши его имя точно как в списке известных персонажей "
-    "(учитывай уменьшительные формы, имя-отчество, фамилии, прозвища, титулы, должности: «Азек Ариман», "
-    "«Ариман» и «колдун», если речь о нём, это один персонаж).\n"
+    "(учитывай уменьшительные формы, имя-отчество, фамилии, прозвища, титулы, должности: «Иван Петрович», "
+    "«Петрович», «Ваня» и «старик», если речь о нём, это один персонаж).\n"
     "2. Новому персонажу дай короткое каноническое имя, как его чаще называет автор (имя, прозвище "
     "или роль: «Мать», «Старик», «Кондуктор»), и добавь его в characters с полом и вариантами имени. "
     "Пол определяй по тексту: окончания глаголов (сказала, подумала), местоимения она/он, имя.\n"
@@ -60,7 +63,11 @@ SYSTEM_PROMPT = (
     "6. Если повествование от первого лица и говорит или думает сам рассказчик («подумал я», «сказал я»), "
     "это персонаж-рассказчик: пиши его имя, если оно известно, иначе «Я».\n"
     "7. Если строка РЕЧЬ на самом деле не реплика (надпись, цитата, название), верни «АВТОР».\n"
-    "8. Если определить невозможно, верни «Неизвестный». Не делай персонажей из неодушевлённых слов, "
+    "8. Говорит только тот, кто есть в сцене. Если указано, кто назван в авторском тексте сцены, "
+    "выбирай говорящего прежде всего среди них. Главный герой книги не говорит в сцене, где его нет: "
+    "упоминание его имени в чужой реплике («а Иван опять опоздал») не значит, что он здесь. "
+    "Обращение «отец», «брат», «госпожа» в реплике подсказывает, кто с кем говорит.\n"
+    "9. Если определить невозможно, верни «Неизвестный». Не делай персонажей из неодушевлённых слов, "
     "местоимений и обрывков слов («Света» из «света», «Твой», «Машин» не персонажи).\n"
     "Ответ строго JSON без пояснений: {\"speakers\": {\"<номер>\": \"Имя\"}, \"thoughts\": [номера], "
     "\"characters\": [{\"name\": \"Имя\", \"gender\": \"male\" или \"female\", \"aliases\": [\"вариант\"]}]}. "
@@ -85,7 +92,7 @@ class LLMClient:
         except Exception:
             return False
 
-    def chat_json(self, system: str, user: str, max_tokens: int = 1500) -> Dict:
+    def chat_json(self, system: str, user: str, max_tokens: int = 1500, thinking: bool = False) -> Dict:
         body = {
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": 0.1,
@@ -93,6 +100,12 @@ class LLMClient:
             "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": False},
         }
+        if thinking:
+            # Рассуждение перед ответом: JSON-грамматику не ставим (она ограничила бы и рассуждение),
+            # ответ достаём из текста после </think>
+            body.update({"max_tokens": max_tokens + 6000, "temperature": 0.6, "top_p": 0.95,
+                         "chat_template_kwargs": {"enable_thinking": True}})
+            body.pop("response_format")
         last_err = None
         for attempt in range(2):
             try:
@@ -103,8 +116,12 @@ class LLMClient:
                 )
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
                     data = json.loads(r.read().decode("utf-8"))
-                content = data["choices"][0]["message"]["content"].strip()
+                content = (data["choices"][0]["message"].get("content") or "").strip()
+                content = re.sub(r"(?s)^.*</think>", "", content).strip()
                 content = re.sub(r"^```(?:json)?|```$", "", content).strip()
+                if thinking and not content.startswith("{"):
+                    m = re.search(r"(?s)\{.*\}", content)
+                    content = m.group(0) if m else content
                 return json.loads(content)
             except Exception as e:
                 last_err = e
@@ -116,6 +133,21 @@ class LLMClient:
 
 def _key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower().replace("ё", "е"))
+
+
+def _name_gender(name: str) -> Optional[str]:
+    """Пол имени по словарю (Александра -> female), если словарь его знает как имя."""
+    try:
+        import pymorphy3
+        global _morph
+        if _morph is None:
+            _morph = pymorphy3.MorphAnalyzer()
+        for p in _morph.parse(name.strip()):
+            if "Name" in p.tag and p.tag.case == "nomn":
+                return "female" if "femn" in p.tag else "male" if "masc" in p.tag else None
+    except Exception:
+        pass
+    return None
 
 
 _morph = None
@@ -188,10 +220,54 @@ class Roster:
         for canon in self.chars:
             if _key(canon) == k:
                 return canon
-        same = self._by_tokens(name)
+        same = self._by_tokens(name) or self._by_stem(name)
         if same:
             return same
         return name[:1].upper() + name[1:] if name else UNKNOWN_SPEAKER
+
+    def _by_stem(self, name: str) -> Optional[str]:
+        """
+        Одно имя в двух написаниях или падежах: «Сильван» = «Сильванус», «Ктесий» = «Ктесиас»,
+        «Аримана» = «Ариман». Общее начало от 5 букв, хвосты не длиннее 3 букв, одно слово.
+        Разный пол (Александр и Александра) не склеиваем.
+        """
+        if " " in name.strip() or not _is_proper(name.strip()):
+            return None
+        k = _key(name)
+        hits = set()
+        for canon, info in self.chars.items():
+            for variant in [canon, *info["aliases"]]:
+                for t in variant.split():
+                    kt = _key(t)
+                    n = len(os.path.commonprefix([k, kt]))
+                    if kt != k and n >= 5 and len(k) - n <= 3 and len(kt) - n <= 3 and _is_proper(t):
+                        hits.add(canon)
+        if len(hits) != 1:
+            return None
+        canon = hits.pop()
+        g_new = _name_gender(name)
+        g_old = self.chars[canon].get("gender")
+        if g_new and g_old and g_new != g_old:
+            return None
+        return canon
+
+    def present(self, text: str) -> List[str]:
+        """Персонажи, чьё имя или вариант имени встречается в тексте (кто есть в сцене)."""
+        low = _key(text)
+        out = []
+        for canon, info in self.chars.items():
+            for variant in [canon, *info["aliases"]]:
+                for t in variant.split():
+                    kt = _key(t)
+                    # основа имени без окончания: «Иобель» найдёт «Иобели», «Кнекку» найдёт «Кнекку»
+                    stem = kt[:-1] if len(kt) > 5 else kt
+                    if len(stem) >= 4 and _is_proper(t) and re.search(rf"(?<!\w){re.escape(stem)}", low):
+                        out.append(canon)
+                        break
+                else:
+                    continue
+                break
+        return out
 
     def add(self, name: str, gender: Optional[str], aliases: List[str]):
         canon = self.resolve(name)
@@ -250,6 +326,7 @@ class Roster:
 # ─── Нарезка сценария на фрагменты ──────────────────────────────────────
 
 _TYPE = {"dialogue": "РЕЧЬ", "narrator": "АВТОР", "chapter_title": "ГЛАВА"}
+SCENE_MARK = "* * *"  # разрыв сцены (пустая строка в книге) в тексте для модели
 
 
 def _is_target(e: Dict) -> bool:
@@ -495,6 +572,9 @@ def _paragraphs(script: List[Dict]) -> List[Dict]:
             cur = None
             paras.append({"idx": [i], "kind": "break"})
             continue
+        if e.get("scene_start"):  # разрыв сцены: разговор до него и после не один и тот же
+            cur = None
+            paras.append({"idx": [], "kind": "break"})
         if cur is None or cur["pid"] != pid:
             cur = {"pid": pid, "idx": [], "kind": "narr"}
             paras.append(cur)
@@ -640,7 +720,10 @@ def refine_dialogues(
     for k, (start, end) in enumerate(chunks, 1):
         ctx_from = start
         ctx_chars = 0
-        while ctx_from > 0 and ctx_chars < 900 and start - ctx_from < 5:
+        # 0.9: контекст длиннее (было 5 строк / 900 знаков): по нему модель видит, кто с кем говорит
+        ctx_lines = getattr(config, "LLM_CONTEXT_LINES", 12)
+        ctx_limit = getattr(config, "LLM_CONTEXT_CHARS", 2500)
+        while ctx_from > 0 and ctx_chars < ctx_limit and start - ctx_from < ctx_lines:
             ctx_from -= 1
             ctx_chars += len(script[ctx_from].get("text", ""))
             if script[ctx_from].get("type") == "chapter_title":
@@ -649,11 +732,15 @@ def refine_dialogues(
         lines = []
         for j in range(ctx_from, start):
             e = script[j]
+            if e.get("scene_start") and j > ctx_from:
+                lines.append(SCENE_MARK)
             who = f" ({e.get('speaker')}{', мысль' if e.get('is_thought') else ''})" if e.get("type") == "dialogue" else ""
             lines.append(f"{j}|КОНТЕКСТ{who}|{_line_text(e, 300)}")
         targets = []
         for j in range(start, end):
             e = script[j]
+            if e.get("scene_start") and j > ctx_from:
+                lines.append(SCENE_MARK)
             # «~»: строка продолжает абзац предыдущей строки (модель видит, где новый абзац)
             same = "~" if j > 0 and e.get("pid") is not None and script[j - 1].get("pid") == e.get("pid") else ""
             if _is_target(e):
@@ -663,14 +750,28 @@ def refine_dialogues(
                 lines.append(f"{j}|{same}{_line_type(e)}|{_line_text(e, 700)}")
         # Строки после фрагмента: ремарка к последней реплике часто стоит после неё
         for j in range(end, min(end + 2, len(script))):
-            if script[j].get("type") == "chapter_title":
+            if script[j].get("type") == "chapter_title" or script[j].get("scene_start"):
                 break
             lines.append(f"{j}|ДАЛЕЕ|{_line_text(script[j], 300)}")
 
-        user = (f"Известные персонажи: {roster.describe()}\n\nФрагмент:\n" + "\n".join(lines)
-                + f"\n\nНужно разметить строки: {', '.join(map(str, targets))}")
+        user = f"Известные персонажи: {roster.describe()}\n\n"
+        if getattr(config, "LLM_SCENE_HINT", True):
+            # Кто упомянут в сцене: модель меньше отдаёт реплики главному герою, которого в сцене нет
+            # Только слова автора: в репликах часто говорят о тех, кого в сцене нет («Ариман потерпел неудачу»)
+            # Сцена: от последнего разрыва сцены перед фрагментом до первого разрыва после него
+            h_from = max([j for j in range(ctx_from + 1, start + 1) if script[j].get("scene_start")] or [ctx_from])
+            h_to = end
+            while h_to < min(end + 3, len(script)) and not script[h_to].get("scene_start"):
+                h_to += 1
+            here = roster.present(" ".join(script[j].get("text", "") for j in range(h_from, h_to)
+                                           if script[j].get("type") != "dialogue"))
+            if here:
+                user += f"В авторском тексте сцены названы: {', '.join(here)}\n\n"
+        user += ("Фрагмент:\n" + "\n".join(lines)
+                 + f"\n\nНужно разметить строки: {', '.join(map(str, targets))}")
         try:
-            ans = client.chat_json(SYSTEM_PROMPT, user, max_tokens=min(2500, 300 + 30 * len(targets)))
+            ans = client.chat_json(SYSTEM_PROMPT, user, max_tokens=min(2500, 300 + 30 * len(targets)),
+                                   thinking=getattr(config, "LLM_THINKING", False))
             for c in ans.get("characters") or []:
                 if isinstance(c, dict) and c.get("name"):
                     roster.add(str(c["name"]), c.get("gender"), c.get("aliases") or [])

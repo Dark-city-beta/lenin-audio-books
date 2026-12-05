@@ -83,6 +83,14 @@ try:
     p = a._pause_for_part({"type": "narrator", "pid": 1}, {"type": "narrator", "pid": 2, "scene_start": True})
     check(p == getattr(config, "PAUSE_SCENE_BREAK_MS", 1600) and p > config.PAUSE_AFTER_NARRATOR_MS,
           f"пауза перед новой сценой {p} мс")
+    # 5. Номер главы в заголовке читается словами, а не буквами
+    from src.text_normalizer import spoken_heading
+    for src, want in (("IV. РАЗДЕЛЁННЫЙ КРУГ", "Глава четвёртая. РАЗДЕЛЁННЫЙ КРУГ"), ("II", "Глава вторая."),
+                      ("12. Возвращение", "Глава двенадцатая. Возвращение"), ("Глава IV", "Глава IV"),
+                      ("1984", "1984"), ("Пролог", "Пролог"), ("Часть первая. ИЗГНАННЫЕ", "Часть первая. ИЗГНАННЫЕ"),
+                      ("I. ВУАЛЬ ПРИЗРАКОВ", "Глава первая. ВУАЛЬ ПРИЗРАКОВ"), ("CD. Диск", "CD. Диск")):
+        got = spoken_heading(src)
+        check(got == want, f"заголовок {src!r} -> {got!r}")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -806,6 +806,23 @@ def convert_combining_accents(text: str) -> str:
     return "".join(result)
 
 
+_HEADING_NUM_RE = re.compile(r"^\s*(?:(" + _R + r")|(\d{1,3}))\s*(?:[.):]\s+|[.):]?\s*$)")
+
+
+def spoken_heading(text: str) -> str:
+    """Заголовок главы для озвучки (в оглавлении файла остаётся как в книге): номер в начале читается
+    как «Глава N»: «IV. РАЗДЕЛЁННЫЙ КРУГ» -> «Глава четвёртая. РАЗДЕЛЁННЫЙ КРУГ», «II» -> «Глава вторая»,
+    «12.» -> «Глава двенадцатая». Без этого римский номер читался по буквам («ИВ»)."""
+    m = _HEADING_NUM_RE.match(text or "")
+    if not m:
+        return text
+    n = _roman_to_int(m.group(1)) if m.group(1) else int(m.group(2))
+    if not n or not 0 < n < 200:
+        return text
+    rest = text[m.end():].strip()
+    return f"Глава {_ordinal(n, 'nomn', 'femn')}" + (f". {rest}" if rest else ".")
+
+
 def normalize_text_for_speech(text: str) -> str:
     """Полный цикл нормализации текста для синтезатора."""
     if not text or not text.strip():

@@ -28,6 +28,7 @@ from pydub import AudioSegment
 
 import config
 from src.text_utils import split_into_chunks, clean_for_tts
+from src.text_normalizer import spoken_heading
 
 try:
     import edge_tts
@@ -193,6 +194,10 @@ class TTSEngine:
         cache_hits = 0
         errors = 0
 
+        # Номера глав («I. Сны», «II. Братство») читаем как «Глава первая», только если пронумерованных
+        # заголовков в книге хотя бы два: одиночный «5. Ариман: Первый принц» это номер рассказа в цикле
+        numbered_heads = sum(1 for e in script if e.get("type") == "chapter_title"
+                             and spoken_heading(e.get("text", "")) != e.get("text", "")) >= 2
         for i, entry in enumerate(script):
             part_id = entry["part_id"]
             voice = entry["voice"]
@@ -205,7 +210,8 @@ class TTSEngine:
                 voice = config.DEFAULT_NARRATOR_VOICE
 
             filepath = os.path.join(parts_dir, f"part_{part_id:05d}.wav")
-            cleaned_text = clean_for_tts(text)
+            # Заголовок «IV. Название» читается как «Глава четвёртая. Название», в оглавлении остаётся как есть
+            cleaned_text = clean_for_tts(spoken_heading(text) if numbered_heads and entry["type"] == "chapter_title" else text)
 
             if not cleaned_text or len(cleaned_text) < 2:
                 print(f"  [{i+1}/{total}] ПРОПУСК (пустой текст): \"{text[:50]}\"", flush=True)

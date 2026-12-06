@@ -493,6 +493,13 @@ def _parse_inline(text: str) -> List[Dict]:
             merged[-1] = {"type": "narrator", "text": text[a:sp[1]].strip(), "attribution_hint": None, "_span": (a, sp[1])}
         else:
             merged.append(seg)
+    # Точка после закрывающей кавычки в конце («Корабль назывался «Дщерь Хель».») остаётся во фразе:
+    # без неё синтез не опускает интонацию в конце
+    last = merged[-1] if merged else None
+    if last and last.get("_span") and last["type"] == "narrator":
+        rest = text[last["_span"][1]:]
+        if rest.strip() and not re.search(r"[А-ЯЁа-яёA-Za-z0-9«]", rest):
+            last["text"] = (last["text"] + rest).strip()
     for seg in merged:
         seg.pop("_span", None)
     segments = merged
@@ -569,13 +576,24 @@ def _is_inline_dialogue(before: str, speech: str, after: str) -> bool:
     tail = after.lstrip()
     if (len(inner.split()) <= 4 and not re.search(r"[.!?…]", inner)
             and re.match(r"(,(?!\s*[-—–])|[а-яё])", tail)
-            and not _SPEECH_VERB_RE.search(tail[:120]) and not _ACTION_REMARK.match(tail.lstrip(", "))):
+            and not _SPEECH_VERB_RE.search(tail[:120])
+            # «Да», кивнул он: ремарка-действие; но «и/а/но» после названия продолжают фразу автора
+            # («глушилки» и устроили радиомолчание)
+            and not (_ACTION_REMARK.match(tail.lstrip(", ")) and not re.match(r"(и|а|но|или)\s", tail))):
         return False
     after_remark = bool(after and after[0] in (",", ".", "—", "–", "-") and _SPEECH_VERB_RE.search(after[:120]))
     # Слово или название в кавычках посреди авторской фразы: «сказал ему даже один раз «вы»»,
     # «почитаешь «Сын отечества»». Это не реплика
     if not after_remark and len(inner.split()) <= 2 and not re.search(r"[.!?…,]", inner) \
             and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", before):
+        return False
+    # Название в конце фразы автора без двоеточия и без глагола речи: «Он прочёл «Войну и мир».»
+    # Речь после слов автора в русской вёрстке идёт через двоеточие
+    if (not after_remark and len(inner.split()) <= 4 and not re.search(r"[.!?…,]", inner)
+            and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", before) and not _SPEECH_VERB_RE.search(before[-80:])
+            and not re.search(r"[-—–:]\s*$", before)  # «…палубы под ногами. — «Ты выжил ради мести».»
+            and not re.search(r"(я|ты|мы|вы|мне|тебе|мой|моя|наше|ваше|пора|надо)", inner, re.IGNORECASE)
+            and not re.search(r"[А-ЯЁа-яёA-Za-z0-9]", after)):
         return False
     if bool(before and _SPEECH_VERB_RE.search(before)):
         return True

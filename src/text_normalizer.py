@@ -517,9 +517,15 @@ _TIME_RE = re.compile(r"(?<![\w.,:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 
 
 def _time(m) -> str:
+    """«в 10:30» в десять тридцать; после «с», «до», «к», «около» падеж по предлогу:
+    «с 9:30 до 18:00» с девяти тридцати до восемнадцати ноль ноль."""
     h, mm = int(m.group(1)), m.group(2)
-    minutes = "ноль ноль" if mm == "00" else ("ноль " + _cardinal(int(mm)) if mm[0] == "0" else _cardinal(int(mm)))
-    return f"{_cardinal(h)} {minutes}"
+    case = _prep_case(m.string, m.start(), default="nomn")
+    if case in ("accs", "loct"):  # «в 10:30», «на 7:05»: как в именительном
+        case = "nomn"
+    minutes = ("ноль ноль" if mm == "00" else
+               ("ноль " + _cardinal(int(mm), case) if mm[0] == "0" else _cardinal(int(mm), case)))
+    return f"{_cardinal(h, case)} {minutes}"
 
 
 # Порядковые окончания: падеж, род, число (если после числа нет существительного)

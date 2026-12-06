@@ -263,6 +263,8 @@ def run_pipeline(
         n_series = len(stress_dict.parse(stress_dict.read_series(stress_series)))
         n_book = len(stress_dict.parse(stress_dict.read_text(input_file)))
         report("tts", f"  Словари ударений: общий {n_common} + серии {n_series} + книги {n_book} записей ({len(stress_forms)} форм)")
+    # «все/всё» там, где соседние слова подсказывают однозначно (Silero сам часто ошибается: «Всё засмеялись»)
+    script = [dict(e, text=stress_dict.mark_vse(e.get("text", ""))) for e in script]
 
     engine = TTSEngine()
 

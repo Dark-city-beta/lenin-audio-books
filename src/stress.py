@@ -247,14 +247,89 @@ def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = No
     forms = common_forms()
     if series_name is None:
         series_name = book_series_name(input_file)
-    for layer in (parse(read_series(series_name)) if series_name else {},
-                  parse(read_text(input_file)) if input_file else {}):
+    for raw in (read_series(series_name) if series_name else "", read_text(input_file) if input_file else ""):
+        layer = parse(raw)
         if layer:
-            layer_forms = expand_forms(layer)
+            # Авто-строки с обычными словами («Голос», «Старик»: так зовут персонажа) только в этой форме:
+            # у таких слов ударение в падежах переходит (голос+а, старик+а), остальные формы читает Silero
+            exact = _auto_ordinary(raw)
+            layer_forms = expand_forms({w: v for w, v in layer.items() if w not in exact})
+            layer_forms.update({w: v for w, v in layer.items() if w in exact})
             taken = {k.lower() for k in layer_forms}
             forms = {k: v for k, v in forms.items() if k.lower() not in taken}
             forms.update(layer_forms)
     return _with_yo_variants(forms) if forms else {}
+
+
+# ─── Омограф «все/всё» ─────────────────────────────────────────────────
+
+_VSE_TOK = re.compile(r"[А-Яа-яЁё+]+")
+_VSE_YO_NEXT = {"равно", "же", "ещё", "еще", "таки", "время", "то", "так"}
+_VSE_PL_PRON = {"мы", "вы", "они"}
+_VSE_PL_POS = {"NOUN", "ADJF", "PRTF", "NPRO"}
+_VSE_STARTERS = {"и", "а", "но", "тут", "тогда"}
+_vse_morph = []
+
+
+def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
+    """«все», «всё» или None (пусть решает Silero) по соседним словам."""
+    m = toks[i]
+    prev = toks[i - 1].group(0).replace("+", "").lower() if i else None
+    nxt = toks[i + 1].group(0).replace("+", "").lower() if i + 1 < len(toks) else None
+    gap_before = text[toks[i - 1].end():m.start()] if i else text[:m.start()]
+    gap_after = text[m.end():toks[i + 1].start()] if nxt else text[m.end():]
+    end = nxt is None or bool(re.search(r"[.,!?;:—–…-]", gap_after))
+    if nxt and not end:
+        if nxt in _VSE_YO_NEXT:
+            return "всё"  # всё равно, всё же, всё время
+        if i + 3 < len(toks) and toks[i + 2].group(0).lower() == "и" and toks[i + 3].group(0).replace("+", "").lower() == nxt:
+            return "всё"  # всё новые и новые
+        if not _vse_morph:
+            import pymorphy3
+            _vse_morph.append(pymorphy3.MorphAnalyzer())
+        morph = _vse_morph[0]
+        parses = morph.parse(nxt)
+        t = parses[0].tag
+        if "COMP" in t:
+            return "всё"  # всё больше, всё чаще
+        if t.POS in {"PRTS", "ADJS"} and "neut" in t and "sing" in t:
+            return "всё"  # всё кончено, всё готово
+        if t.POS == "VERB" and "past" in t and "neut" in t:
+            return "всё"  # всё было, всё кончилось
+        if t.POS in _VSE_PL_POS and all("plur" in q.tag for q in parses[:2]):
+            return "все"  # все люди, все эти, все они
+        starts = not prev or re.search(r"\S", gap_before) or prev in _VSE_STARTERS
+        if t.POS == "VERB" and "plur" in t and starts:
+            return "все"  # «Все засмеялись.» («у нас все/всё забрали», «они все/всё знали» решает Silero)
+    if prev and not re.search(r"\S", gap_before) and end:
+        if prev in _VSE_PL_PRON:
+            return "все"  # «Вы все, мои сыны», «они все.»
+        if prev == "это":
+            return "всё"  # «это всё.»
+    return None
+
+
+def mark_vse(text: str) -> str:
+    """
+    Silero путает «все» и «всё» («Всё засмеялись», «Всё мы видим»). Где соседние слова подсказывают
+    однозначно, пишем «всё» или «вс+е» (слово с плюсом ударятор Silero не меняет), остальное решает Silero.
+    Трогаем только «все», написанные без ё: «всё» автора остаётся.
+    """
+    if not text or not re.search(r"(?<![А-Яа-яЁё+])[Вв]се(?![А-Яа-яЁё+])", text):
+        return text
+    toks = list(_VSE_TOK.finditer(text))
+    out, last = [], 0
+    for i, m in enumerate(toks):
+        if m.group(0).lower() != "все":
+            continue
+        d = _vse_choice(text, toks, i)
+        if d:
+            new = "всё" if d == "всё" else "вс+е"
+            if m.group(0)[0].isupper():
+                new = new[0].upper() + new[1:]
+            out += [text[last:m.start()], new]
+            last = m.end()
+    return "".join(out) + text[last:] if out else text
 
 
 # ─── Подсказки по именам персонажей ─────────────────────────────────────
@@ -319,6 +394,34 @@ def _load_accentor():
     return accentor
 
 
+_NAME_TAGS = {"Name", "Surn", "Patr", "Geox", "Orgn"}
+
+
+def ordinary_word(word: str, morph=None) -> bool:
+    """Обычное слово русского языка, а не имя: словарь его знает и ни один разбор не имя («голос», «старик»)."""
+    if morph is None:
+        import pymorphy3
+        morph = pymorphy3.MorphAnalyzer()
+    ps = morph.parse(word.lower())
+    return (any(p.is_known for p in ps)
+            and not any(_NAME_TAGS & set(str(p.tag).replace(" ", ",").split(",")) for p in ps))
+
+
+def _auto_ordinary(text: str) -> set:
+    """Слова из строк «# авто», которые на деле обычные слова: им ударение только в записанной форме."""
+    words = {m.group(1).strip() for m in (_LINE.match(r) for r in text.splitlines()
+                                           if not r.lstrip().startswith("#") and re.search(r"#\s*авто", r)) if m}
+    words = {w for w in words if " " not in w}
+    if not words:
+        return set()
+    try:
+        import pymorphy3
+        morph = pymorphy3.MorphAnalyzer()
+    except Exception:
+        return set()
+    return {w for w in words if ordinary_word(w, morph)}
+
+
 def unknown_words(texts: List[str], min_count: int = 2) -> Dict[str, int]:
     """Слова, которых нет в словаре русского языка (имена, термины мира), с частотой: {слово: раз}."""
     import collections
@@ -357,8 +460,11 @@ def auto_terms(input_file: str, texts: List[str], names: List[str], title: str =
     known_forms = {k.lower() for k in load_forms(input_file, series_name or None)}
 
     words = unknown_words(texts)
+    import pymorphy3
+    morph = pymorphy3.MorphAnalyzer()
     for n in names:  # имена персонажей из одного слова, даже если редкие
-        if " " not in n.strip() and len(n) >= 4:
+        # Персонаж «Голос», «Старик», «Колдун»: обычное слово, Silero знает его ударения во всех формах
+        if " " not in n.strip() and len(n) >= 4 and not ordinary_word(n.strip(), morph):
             words.setdefault(n.strip(), 1)
     # Группы форм одного слова: от самой короткой формы (обычно начальная), её формы забирают остальные
     taken, groups = set(), []

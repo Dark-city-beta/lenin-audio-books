@@ -91,6 +91,41 @@ try:
                       ("I. ВУАЛЬ ПРИЗРАКОВ", "Глава первая. ВУАЛЬ ПРИЗРАКОВ"), ("CD. Диск", "CD. Диск")):
         got = spoken_heading(src)
         check(got == want, f"заголовок {src!r} -> {got!r}")
+    # 6. Названия в кавычках внутри авторской фразы: одна часть с запятыми, а не куски с паузами
+    from src.parser_txt import segment_paragraph
+    for text, speech in (("«Дщерь Хель», «Грозовой вирм» и «Молот старки» были крупнейшими.", False),
+                         ("Он читал «Войну и мир» и газету «Правда» каждый вечер.", False),
+                         ("Это была буква «I» из адамантия.", False),
+                         ("«Да», — кивнул он.", True), ("«Нет», — прокричал голос.", True),
+                         ("Он сказал: «Я приду». И ушёл.", True), ("«Мы победили!» Он улыбнулся.", True)):
+        segs, _ = segment_paragraph(text, False)
+        if speech:
+            check(any(x["type"] == "dialogue" for x in segs), f"реплика в кавычках: {text!r}")
+        else:
+            check([(x["type"], x["text"]) for x in segs] == [("narrator", text)], f"название в кавычках одной частью: {text!r}")
+    # 7. Отметка новой сцены доходит от сценария через синтез до сборщика (раньше терялась в синтезе)
+    import soundfile as sf
+    from src.tts_engine import TTSEngine
+    wav = os.path.join(tmp, "line.wav")
+    sf.write(wav, np.zeros(4800, dtype=np.float32), 48000)
+    eng = TTSEngine.__new__(TTSEngine)  # без загрузки моделей: только проход по сценарию
+    eng.sample_rate = 48000
+    eng.fallback_count = 0
+    eng.render_line = lambda text, voice: (wav, voice, True)
+    eng._ensure_wav_peak = lambda path: None
+    voice = config.DEFAULT_NARRATOR_VOICE
+    scr = [{"part_id": 1, "type": "narrator", "speaker": "narrator", "voice": voice, "text": "Конец сцены.", "pid": 1},
+           {"part_id": 2, "type": "narrator", "speaker": "narrator", "voice": voice, "text": "Новая сцена.", "pid": 2,
+            "scene_start": True}]
+    with contextlib.redirect_stdout(io.StringIO()):
+        out = eng.generate_audio_for_script(scr, parts_dir=os.path.join(tmp, "parts"))
+    check([bool(o.get("scene_start")) for o in out] == [False, True], "отметка сцены доходит до сборщика")
+    check(a._pause_for_part(out[0], out[1]) == getattr(config, "PAUSE_SCENE_BREAK_MS", 1600), "пауза перед сценой в сборке")
+    scr[1]["text"] = "*"  # пустая после очистки реплика пропускается, отметка уходит следующей
+    scr.append({"part_id": 3, "type": "narrator", "speaker": "narrator", "voice": voice, "text": "Дальше.", "pid": 3})
+    with contextlib.redirect_stdout(io.StringIO()):
+        out = eng.generate_audio_for_script(scr, parts_dir=os.path.join(tmp, "parts"))
+    check([o["part_id"] for o in out if o.get("scene_start")] == [3], "отметка пропущенной реплики переходит к следующей")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

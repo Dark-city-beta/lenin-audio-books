@@ -193,6 +193,7 @@ class TTSEngine:
         generated_files = []
         cache_hits = 0
         errors = 0
+        scene_pending = False  # новая сцена началась с пропущенной (пустой) реплики: пауза уходит следующей
 
         # Номера глав («I. Сны», «II. Братство») читаем как «Глава первая», только если пронумерованных
         # заголовков в книге хотя бы два: одиночный «5. Ариман: Первый принц» это номер рассказа в цикле
@@ -215,7 +216,10 @@ class TTSEngine:
 
             if not cleaned_text or len(cleaned_text) < 2:
                 print(f"  [{i+1}/{total}] ПРОПУСК (пустой текст): \"{text[:50]}\"", flush=True)
+                scene_pending = scene_pending or bool(entry.get("scene_start"))
                 continue
+            scene_start = bool(entry.get("scene_start")) or scene_pending
+            scene_pending = False
 
             text_preview = cleaned_text[:50] + "..." if len(cleaned_text) > 50 else cleaned_text
             if progress_callback:
@@ -233,6 +237,7 @@ class TTSEngine:
                 generated_files.append({
                     "part_id": part_id, "filepath": filepath, "voice": used_voice,
                     "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
+                    "scene_start": scene_start,
                 })
             except Exception as e:
                 errors += 1
@@ -242,6 +247,7 @@ class TTSEngine:
                 generated_files.append({
                     "part_id": part_id, "filepath": filepath, "voice": voice,
                     "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
+                    "scene_start": scene_start,
                 })
 
         print(f"\n[TTS 0.4] Сгенерировано {len(generated_files)} аудиофайлов (из кэша: {cache_hits}).", flush=True)

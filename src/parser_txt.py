@@ -437,12 +437,12 @@ def _parse_inline(text: str) -> List[Dict]:
         if open_pos == -1:
             remainder = text[pos:].strip()
             if remainder and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", remainder):
-                segments.append({"type": "narrator", "text": remainder, "attribution_hint": None})
+                segments.append({"type": "narrator", "text": remainder, "attribution_hint": None, "_span": (pos, len(text))})
             break
 
         before = text[pos:open_pos].strip()
         if before and re.search(r"[А-ЯЁа-яёA-Za-z0-9]", before):
-            segments.append({"type": "narrator", "text": before, "attribution_hint": None})
+            segments.append({"type": "narrator", "text": before, "attribution_hint": None, "_span": (pos, open_pos)})
 
         close_pos = _find_closing_guillemet(text, open_pos)
         if close_pos == -1:
@@ -476,9 +476,26 @@ def _parse_inline(text: str) -> List[Dict]:
                         seg["attribution_hint"] = before
                     segments.append(seg)
             else:
-                segments.append({"type": "narrator", "text": quoted, "attribution_hint": None})
+                segments.append({"type": "narrator", "text": quoted, "attribution_hint": None,
+                                 "_span": (open_pos, close_pos + 1)})
 
         pos = close_pos + 1
+
+    # Слова автора, разрезанные кавычками («Он читал «Войну и мир» и газету «Правда» каждый вечер»),
+    # снова одна часть, как в книге, с запятыми между кусками: иначе каждый кусок читался отдельно,
+    # с паузой, а «и» и запятые между названиями пропадали
+    merged: List[Dict] = []
+    for seg in segments:
+        sp, prev = seg.get("_span"), (merged[-1] if merged else None)
+        if (sp and prev and prev.get("_span") and seg["type"] == prev["type"] == "narrator"
+                and not re.search(r"[А-ЯЁа-яёA-Za-z0-9]", text[prev["_span"][1]:sp[0]])):
+            a = prev["_span"][0]
+            merged[-1] = {"type": "narrator", "text": text[a:sp[1]].strip(), "attribution_hint": None, "_span": (a, sp[1])}
+        else:
+            merged.append(seg)
+    for seg in merged:
+        seg.pop("_span", None)
+    segments = merged
 
     _link_attribution_hints(segments)
     return _cleanup_segments(segments)
@@ -547,6 +564,13 @@ def _is_inline_dialogue(before: str, speech: str, after: str) -> bool:
 
     if before.rstrip().endswith(":"):
         return True
+    # Название в кавычках, после которого авторская фраза продолжается (запятая без тире или строчная
+    # буква) без глагола речи: «Дщерь Хель», «Грозовой вирм» и «Молот старки» были крупнейшими. Не реплика
+    tail = after.lstrip()
+    if (len(inner.split()) <= 4 and not re.search(r"[.!?…]", inner)
+            and re.match(r"(,(?!\s*[-—–])|[а-яё])", tail)
+            and not _SPEECH_VERB_RE.search(tail[:120]) and not _ACTION_REMARK.match(tail.lstrip(", "))):
+        return False
     after_remark = bool(after and after[0] in (",", ".", "—", "–", "-") and _SPEECH_VERB_RE.search(after[:120]))
     # Слово или название в кавычках посреди авторской фразы: «сказал ему даже один раз «вы»»,
     # «почитаешь «Сын отечества»». Это не реплика

@@ -20,13 +20,10 @@ if (Test-Server) {
     Write-Host 'Сервер ESpeech уже работает.'
 } else {
     Write-Host 'Запускаю сервер ESpeech (модели грузятся около 20 секунд)...'
-    $srv = Start-Process -FilePath $py -ArgumentList '"D:\tts_lab\scripts\espeech_server.py"' -WindowStyle Hidden -PassThru `
-        -RedirectStandardOutput "$logs\server_out.log" -RedirectStandardError "$logs\server_err.log"
-    for ($i = 0; $i -lt 60 -and -not (Test-Server); $i++) {
-        if ($srv.HasExited) { Write-Host "Сервер не запустился, смотрите $logs\server_err.log"; Read-Host 'Enter, чтобы закрыть'; exit 1 }
-        Start-Sleep -Seconds 2
-    }
-    Write-Host 'Сервер готов.'
+    # server_loop.cmd поднимает сервер снова, если он упал или его перезапустили
+    $srv = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', '"D:\tts_lab\scripts\server_loop.cmd"' -WindowStyle Hidden -PassThru
+    for ($i = 0; $i -lt 90 -and -not (Test-Server); $i++) { Start-Sleep -Seconds 2 }
+    if (Test-Server) { Write-Host 'Сервер готов.' } else { Write-Host "Сервер пока не отвечает, смотрите $logs\server_err.log" }
 }
 
 # Туннель: первый свободный порт на Freeman из 8792, 8793, 8794 (старый туннель после обрыва может держать порт).
@@ -45,5 +42,5 @@ try {
         Start-Sleep -Seconds 10
     }
 } finally {
-    if ($srv -and -not $srv.HasExited) { Stop-Process -Id $srv.Id -Force }
+    if ($srv -and -not $srv.HasExited) { taskkill /T /F /PID $srv.Id | Out-Null }
 }

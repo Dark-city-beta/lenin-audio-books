@@ -111,7 +111,29 @@ def _load_voice(name: str) -> None:
     meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
     ref_audio, ref_text = preprocess_ref_audio_text(os.path.join(VOICES, name + ".wav"),
                                                     hybrid(meta["text"], meta["stressed"]), show_info=lambda *a: None)
-    _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text}
+    _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text,
+                     "ref_s": sf.info(ref_audio).duration}
+
+
+# Подобрано 07.12.2026 (scripts\test_floor.py): при границах 0,7-1,2 с модель говорит в обычном темпе
+# (0,16-0,24 с на слог), остаток заполняет тишиной; без границы короткие реплики выходили пустыми.
+FLOOR = {"base": 0.4, "syl": 0.25, "min": 1.0}
+
+
+def min_duration(v: dict, markup: str, floor_cfg: dict = None):
+    """
+    Длительность для коротких реплик. F5 считает её по числу байт текста, и на «Брат?», «Ариман?»
+    времени не хватает: реплика выходит пустой или скомканной. Нижняя граница по слогам
+    (base + syl на слог, не меньше min); лишнее время модель заполняет тишиной, её обрезаем.
+    Для длинных реплик (оценка F5 больше границы) None.
+    """
+    f = {**FLOOR, **(floor_cfg or {})}
+    if len(markup) >= 60:
+        return None
+    syl = sum(ch in VOWELS for ch in markup)
+    est = v["ref_s"] / len(v["ref_text"].encode("utf-8")) * len(markup.encode("utf-8"))
+    floor = max(f["min"], f["base"] + f["syl"] * syl)
+    return v["ref_s"] + floor if est < floor else None
 
 
 for fn in sorted(os.listdir(VOICES)):
@@ -205,7 +227,8 @@ class Handler(BaseHTTPRequestHandler):
         with GPU:
             markup = hybrid(req["text"], req.get("stressed") or req["text"])
             wav, sr, _ = infer_process(v["ref_audio"], v["ref_text"], markup, MODEL, VOCODER,
-                                       show_info=lambda *a: None, progress=None, nfe_step=NFE_STEP, speed=1.0)
+                                       show_info=lambda *a: None, progress=None, nfe_step=NFE_STEP, speed=1.0,
+                                       fix_duration=min_duration(v, markup, req.get("floor")))
         x = torch.from_numpy(np.asarray(wav, dtype=np.float32))
         x = torchaudio.functional.resample(x, sr, OUT_SR).numpy()
         # Тишина в начале длиннее 50 мс: паузы между репликами расставляет Lenin

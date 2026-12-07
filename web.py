@@ -24,6 +24,7 @@ state = {
     "speed": config.DEFAULT_SPEED,
     "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
     "series": "",  # серия книг, заданная вручную ("" = определить по книге)
+    "synth": "silero",  # синтез: silero (процессор Freeman) или espeech (видеокарта ноутбука)
     "is_running": False,
     "is_analyzing": False,
     "current_stage": "Ожидание",
@@ -709,8 +710,25 @@ HTML_TEMPLATE = """
         <!-- 6. Запуск -->
         <div class="card">
             <h2><span>6. Запуск озвучки <i>/ Run</i></span></h2>
+            <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px;">
+                <label class="format-radio-label">
+                    <input type="radio" name="synthRadio" value="espeech" {{ 'checked' if synth == 'espeech' }} onchange="setSynth('espeech')" {{ 'disabled' if is_running }}>
+                    <div>
+                        <b>🎙 ESpeech на видеокарте ноутбука (звучит лучше)</b>
+                        <div class="hint">Те же голоса персонажей, клонированные нейросетью. Ударения: Silero и словари книги, выделение слов RUAccent.
+                        На ноутбуке должен работать start_espeech.cmd (папка tts_lab на диске D). Ноутбук: <span id="espeechStatus">проверяю...</span></div>
+                    </div>
+                </label>
+                <label class="format-radio-label">
+                    <input type="radio" name="synthRadio" value="silero" {{ 'checked' if synth != 'espeech' }} onchange="setSynth('silero')" {{ 'disabled' if is_running }}>
+                    <div>
+                        <b>🖥 Silero на процессоре Freeman</b>
+                        <div class="hint">Как раньше: работает без ноутбука</div>
+                    </div>
+                </label>
+            </div>
             <button class="btn-start" id="btnStart" onclick="startSynthesis()" {{ 'disabled' if is_running or not file_name }}>
-                {{ 'Идёт озвучка...' if is_running else 'Начать озвучку (CPU Mode)' }}
+                {{ 'Идёт озвучка...' if is_running else 'Начать озвучку' }}
             </button>
             <button class="btn-action-small mt12" id="btnCancel" onclick="cancelJob()" style="{{ '' if is_running else 'display:none;' }}">✖ Отменить озвучку</button>
             <p class="hint mt8">Озвучка идёт в отдельном сервисе: можно закрыть страницу, перезапуск бота или веба её не прервёт.</p>
@@ -968,6 +986,21 @@ HTML_TEMPLATE = """
                 el.textContent = d.ok ? (d.series ? 'Серия: ' + d.series : 'Серия определится по книге') : d.error;
             });
         }
+
+        function setSynth(s) {
+            fetch('/set_synth', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ synth: s })
+            });
+        }
+
+        fetch('/espeech_status').then(r => r.json()).then(d => {
+            const el = document.getElementById('espeechStatus');
+            if (!el) return;
+            el.textContent = d.ok ? 'на связи' : 'не отвечает';
+            el.style.color = d.ok ? 'var(--green)' : 'var(--red)';
+        }).catch(() => {});
 
         function setAnalysisMode(mode) {
             fetch('/set_analysis_mode', {
@@ -1337,6 +1370,7 @@ def index():
         common_count=len(_parse_stress(common_stress_text)),
         excluded=state["excluded"],
         export_format=state["export_format"],
+        synth=state.get("synth", "silero"),
         jingle_style=state["jingle_style"],
         jingles=getattr(config, "JINGLE_STYLES", {}),
         speed=f"{state['speed']:g}",
@@ -1440,6 +1474,21 @@ def set_series():
     name = re.sub(r"\s+", " ", str(_json_body().get("series", ""))).strip()[:100]
     state["series"] = name
     return jsonify(ok=True, series=name)
+
+
+@app.route('/set_synth', methods=['POST'])
+def set_synth():
+    v = _json_body().get("synth", "silero")
+    if v in config.SYNTH_ENGINES:
+        state["synth"] = v
+        return jsonify(ok=True, synth=v)
+    return jsonify(ok=False, error="Неизвестный синтез")
+
+
+@app.route('/espeech_status')
+def espeech_status():
+    from src import espeech_link
+    return jsonify(ok=espeech_link.online())
 
 
 @app.route('/set_analysis_mode', methods=['POST'])
@@ -1720,6 +1769,7 @@ def start():
         "synth", "web", state["file"],
         {"narrator": state["narrator"], "format": state.get("export_format", "both"),
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
+         "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},

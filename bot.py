@@ -116,7 +116,7 @@ def _get_tts_engine():
 
 # --- Состояние пользователей: в памяти + data/bot_state/<id>.json (переживает перезапуск) ---
 user_state = {}
-PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode", "characters", "series")
+PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode", "characters", "series", "synth")
 
 
 def _default_state() -> dict:
@@ -129,6 +129,7 @@ def _default_state() -> dict:
         "speed": config.DEFAULT_SPEED,
         "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
         "series": "",  # серия книг, заданная командой /series ("" = определить по книге)
+        "synth": "silero",  # синтез, команда /synth: silero (процессор Freeman) или espeech (видеокарта ноутбука)
         "script": None,
         "characters": {},
     }
@@ -404,6 +405,27 @@ async def cmd_start(message: types.Message):
     except Exception as e:
         logger.error(f"cmd_start error: {e}")
         await message.answer(f"Ошибка: {e}")
+
+
+def _espeech_online() -> bool:
+    from src import espeech_link
+    return espeech_link.online()
+
+
+@dp.message(Command("synth"))
+async def cmd_synth(message: types.Message):
+    """/synth espeech: озвучка на видеокарте ноутбука; /synth silero: на процессоре Freeman."""
+    state = get_state(message.from_user.id)
+    arg = (message.text or "").split(maxsplit=1)
+    choice = arg[1].strip().lower() if len(arg) > 1 else ""
+    if choice in config.SYNTH_ENGINES:
+        state["synth"] = choice
+    online = await asyncio.to_thread(_espeech_online)
+    cur = state.get("synth", "silero")
+    await message.answer(
+        f"Синтез: {config.SYNTH_ENGINES.get(cur, cur)}.\n"
+        f"Ноутбук с ESpeech: {'на связи' if online else 'не отвечает (запустите на нём start_espeech.cmd)'}.\n\n"
+        "/synth espeech: ESpeech на видеокарте ноутбука (звучит лучше)\n/synth silero: Silero на процессоре Freeman")
 
 
 @dp.message(Command("series"))
@@ -860,6 +882,7 @@ async def start_synthesis(message: types.Message):
         "synth", "bot", state["file"],
         {"narrator": state["narrator"], "format": state.get("export_format", "both"),
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
+         "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
@@ -1007,6 +1030,7 @@ async def get_status(message: types.Message):
         f"Джинглы глав: {jname}\n"
         f"Скорость чтения: {config.speed_label(state.get('speed', config.DEFAULT_SPEED))}\n"
         f"Разметка персонажей: {'парсер + Qwen' if state.get('analysis_mode', 'hybrid') == 'hybrid' else 'только парсер'}\n"
+        f"Синтез: {config.SYNTH_ENGINES.get(state.get('synth', 'silero'), 'Silero')} (/synth)\n"
     )
     await message.answer(text)
 

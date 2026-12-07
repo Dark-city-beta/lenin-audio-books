@@ -46,6 +46,8 @@ def build_cmd(job: dict) -> list:
             "--speed", f"{config.normalize_speed(p.get('speed', config.DEFAULT_SPEED)):g}"]
     if p.get("script_path") and os.path.exists(p["script_path"]):
         cmd += ["--from-script", p["script_path"]]
+    if p.get("synth") == "espeech":
+        cmd += ["--synth", "espeech"]
     return ["nice", "-n", "10", "ionice", "-c", "3"] + cmd
 
 

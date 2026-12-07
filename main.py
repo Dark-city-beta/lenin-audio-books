@@ -79,6 +79,7 @@ def run_pipeline(
     progress_callback=None,
     speed: float = 1.0,
     series_name: str = "",
+    synth: str = "silero",
 ):
     """
     Основной пайплайн генерации аудиокниги Lenin Audio Books 0.3.
@@ -251,7 +252,10 @@ def run_pipeline(
         fail(f"сценарий нельзя озвучить: {problem}")
 
     # ─── Шаг 3: Синтез речи на CPU ───
-    report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ + Edge, {config.CPU_THREADS} потока CPU)")
+    if synth == "espeech":
+        report("tts", "ЭТАП 3: Синтез речи (ESpeech на видеокарте ноутбука, голоса клонируются по образцам Silero)")
+    else:
+        report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ + Edge, {config.CPU_THREADS} потока CPU)")
 
     # Словари ударений (общий + серии + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
     from src import stress as stress_dict
@@ -266,14 +270,22 @@ def run_pipeline(
     # «все/всё» там, где соседние слова подсказывают однозначно (Silero сам часто ошибается: «Всё засмеялись»)
     script = [dict(e, text=stress_dict.mark_vse(e.get("text", ""))) for e in script]
 
-    engine = TTSEngine()
+    from src.tts_engine import ESpeechUnavailable
+    try:
+        engine = TTSEngine(synth=synth)
+    except ESpeechUnavailable as e:
+        fail(str(e))
 
     def tts_progress(current, total, speaker, voice, text_preview):
         report("tts", f"  [{current}/{total}] {speaker} ({voice}) | \"{text_preview}\"")
 
     # У каждого запуска своя папка частей: два одновременных запуска (бот и веб) не портят друг другу книгу
     run_dir = os.path.join(config.AUDIO_PARTS_DIR, f"run_{base_name[:40]}_{os.getpid()}_{int(time.time())}")
-    generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir)
+    try:
+        generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir)
+    except ESpeechUnavailable as e:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        fail(str(e))
 
     # Если после очистки текста озвучивать почти нечего, это сломанная книга, а не готовая аудиокнига
     speakable = sum(1 for e in script if e.get("text", "").strip() and e.get("type") != "chapter_title")
@@ -382,6 +394,13 @@ def main():
         help=f"Скорость чтения, {config.SPEED_MIN}-{config.SPEED_MAX} (1.0 обычная, 1.2 на 20%% быстрее); высота голоса не меняется",
     )
 
+    parser.add_argument(
+        "--synth",
+        default="silero",
+        choices=["silero", "espeech"],
+        help="Синтез: silero (процессор Freeman) или espeech (видеокарта ноутбука через ssh-туннель)",
+    )
+
     args = parser.parse_args()
 
     if not os.path.exists(args.input_file):
@@ -410,6 +429,7 @@ def main():
             analysis_mode=args.mode,
             speed=args.speed,
             series_name=args.series,
+            synth=args.synth,
         )
     except PipelineError:
         sys.exit(1)

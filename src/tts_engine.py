@@ -5,6 +5,8 @@ Lenin Audio Books 0.4: мульти-TTS движок.
   silero      Silero v5_6_ru, 5 голосов, сам ставит ударения и решает омографы
   silero_cis  Silero v5_cis_base, 29 русских голосов ru_*, ударения ставит silero-stress
   edge        Microsoft Edge TTS (облако): повторы, таймаут, запасной голос Silero
+  espeech     (режим всей книги, synth="espeech") ESpeech-TTS RL-V2 на видеокарте ноутбука: каждый голос
+              каталога клонируется по образцу, который он сам прочитал; ударения: гибрид Silero + RUAccent
 
 Принципы:
 1. Строгий лимит потоков CPU (torch.set_num_threads), защита сервера Freeman.
@@ -18,6 +20,9 @@ import shutil
 import hashlib
 import tempfile
 import asyncio
+import base64
+import io
+import json
 import time
 from typing import List, Dict, Callable, Optional, Tuple
 
@@ -47,10 +52,16 @@ class EdgeUnavailable(RuntimeError):
     """Edge TTS не вернул звук после всех попыток."""
 
 
+class ESpeechUnavailable(RuntimeError):
+    """Сервер ESpeech на ноутбуке не отвечает. Озвучка останавливается (голоса в книге не должны смешиваться),
+    готовые реплики остаются в кэше: повторный запуск продолжит с того же места."""
+
+
 class TTSEngine:
     """Синтез речи: Silero v5_6 + Silero CIS + Microsoft Edge TTS."""
 
-    def __init__(self):
+    def __init__(self, synth: str = "silero"):
+        self.synth = synth if synth in ("silero", "espeech") else "silero"
         self.cpu_threads = getattr(config, "CPU_THREADS", 4)
         torch.set_num_threads(self.cpu_threads)
         print(f"[TTS 0.4] Лимит CPU потоков: {self.cpu_threads}", flush=True)
@@ -70,6 +81,10 @@ class TTSEngine:
         self.edge_failed_streak = 0
         self.edge_disabled = False
         self.fallback_count = 0
+        self._espeech_voices = set()
+        self._espeech_server_voices = {}
+        if self.synth == "espeech":
+            self._espeech_hello()
 
         print(f"[TTS 0.4] Готово. Голосов в каталоге: {len(self.available_speakers)}", flush=True)
 
@@ -111,6 +126,8 @@ class TTSEngine:
         return config.VOICE_CATALOG.get(voice, {})
 
     def _cache_key(self, voice: str, text: str) -> str:
+        if self.synth == "espeech":
+            return hashlib.sha256(f"{config.ESPEECH_TAG}|{voice}|{text}".encode("utf-8")).hexdigest()
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
         if engine == "edge":
@@ -150,6 +167,9 @@ class TTSEngine:
         cache_file = self._cache_path(voice, text)
         if self._cache_ok(cache_file):
             return cache_file, voice, True
+        if self.synth == "espeech":
+            self._store(self._synthesize_espeech(text, voice), cache_file)
+            return cache_file, voice, False
         info = self.voice_info(voice)
         if info.get("engine") == "edge":
             if not self.edge_disabled:
@@ -240,6 +260,8 @@ class TTSEngine:
                     "scene_start": scene_start,
                 })
             except Exception as e:
+                if isinstance(e, ESpeechUnavailable):
+                    raise  # без ноутбука книгу не продолжить: не вставляем тишину вместо реплик
                 errors += 1
                 print(f"  ОШИБКА при генерации part_{part_id}: {e}", flush=True)
                 silence = np.zeros(self.sample_rate, dtype=np.float32)
@@ -350,6 +372,96 @@ class TTSEngine:
                 os.remove(tmp_path)
             except Exception:
                 pass
+
+    # ─── ESpeech на ноутбуке ───────────────────────────────────────────
+
+    def _espeech_request(self, method: str, path: str, body: Optional[dict] = None, timeout: float = 30.0):
+        """(код, тело, заголовки). Если ноутбук не отвечает дольше ESPEECH_WAIT_S, ESpeechUnavailable."""
+        import urllib.error
+        import urllib.request
+        from src import espeech_link
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json; charset=utf-8"} if data else {}
+        start, warned = time.time(), False
+        while True:
+            try:
+                if not getattr(self, "_espeech_base", None):
+                    self._espeech_base = espeech_link.find()[0]
+                    if not self._espeech_base:
+                        raise ConnectionError("туннель с ноутбука не найден")
+                url = self._espeech_base + path
+                with urllib.request.urlopen(urllib.request.Request(url, data=data, method=method, headers=headers),
+                                            timeout=timeout) as r:
+                    if warned:
+                        print("[ESpeech] ноутбук снова на связи", flush=True)
+                    return r.status, r.read(), dict(r.headers)
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(), dict(e.headers or {})
+            except OSError as e:  # нет туннеля, ноутбук спит или выключен, обрыв
+                self._espeech_base = None  # в следующий раз ищем заново: туннель мог переехать на другой порт
+                waited = time.time() - start
+                if waited > config.ESPEECH_WAIT_S:
+                    raise ESpeechUnavailable(
+                        f"сервер ESpeech на ноутбуке не отвечает {waited / 60:.0f} мин ({type(e).__name__}). "
+                        "Запустите на ноутбуке D:\\tts_lab\\start_espeech.cmd и повторите задание: готовые реплики сохранены")
+                if not warned:
+                    print(f"[ESpeech] ноутбук не отвечает ({type(e).__name__}), жду до {config.ESPEECH_WAIT_S // 60} мин...", flush=True)
+                    warned = True
+                time.sleep(15)
+
+    def _espeech_hello(self) -> None:
+        code, body, _ = self._espeech_request("GET", "/health", timeout=15)
+        info = json.loads(body.decode("utf-8")) if code == 200 else {}
+        self._espeech_server_voices = dict(info.get("voices") or {})
+        print(f"[TTS] ESpeech на ноутбуке: {info.get('model', '?')}, шагов {info.get('nfe_step', '?')}, "
+              f"образцов голосов {len(self._espeech_server_voices)}", flush=True)
+
+    def _espeech_voice(self, voice: str) -> None:
+        """Образец для клонирования: эталонная фраза, прочитанная этим голосом каталога (Silero, СНГ или Edge)."""
+        if voice in self._espeech_voices:
+            return
+        ref_dir = os.path.join(self.cache_dir, "espeech_refs")
+        os.makedirs(ref_dir, exist_ok=True)
+        path = os.path.join(ref_dir, f"{voice}.wav")
+        text = clean_for_tts(config.ESPEECH_REF_TEXT)
+        if not self._cache_ok(path):
+            try:
+                audio = self._synthesize(text, voice, precleaned=True)
+            except EdgeUnavailable:
+                audio = self._synthesize(text, self._fallback_voice(voice), precleaned=True)
+            self._store(audio, path)
+        wav = open(path, "rb").read()
+        h = hashlib.sha256(wav + text.encode("utf-8")).hexdigest()[:16]
+        if self._espeech_server_voices.get(voice) != h:
+            stressed = self._get_accentor()(text, stress_single_vowel=False)
+            code, body, _ = self._espeech_request(
+                "POST", "/voice", {"name": voice, "text": text, "stressed": stressed,
+                                   "wav_b64": base64.b64encode(wav).decode("ascii")}, timeout=180)
+            if code != 200:
+                raise RuntimeError(f"ESpeech не принял образец голоса {voice}: {code} {body[:200]!r}")
+            self._espeech_server_voices[voice] = h
+            print(f"[ESpeech] образец голоса {voice} передан на ноутбук", flush=True)
+        self._espeech_voices.add(voice)
+
+    def _synthesize_espeech(self, text: str, voice: str) -> torch.Tensor:
+        """Реплика голосом ESpeech. Ударения в многосложных словах ставит Silero (с учётом словарей и «вс+е»),
+        какие односложные выделить, решает RUAccent на ноутбуке."""
+        self._espeech_voice(voice)
+        body = {"voice": voice, "text": text, "stressed": self._get_accentor()(text, stress_single_vowel=False)}
+        for _ in range(3):
+            code, data, _ = self._espeech_request("POST", "/tts", body, timeout=120 + len(text) * 0.5)
+            if code == 200:
+                x, sr = sf.read(io.BytesIO(data), dtype="float32")
+                if sr != self.sample_rate:
+                    raise RuntimeError(f"ESpeech вернул {sr} Гц вместо {self.sample_rate}")
+                return self._trim_trailing_noise(torch.from_numpy(np.ascontiguousarray(x)))
+            if code == 404:  # сервер перезапущен без образцов: передаём образец заново
+                self._espeech_voices.discard(voice)
+                self._espeech_server_voices.pop(voice, None)
+                self._espeech_voice(voice)
+                continue
+            raise RuntimeError(f"ESpeech: {code} {data[:300].decode('utf-8', 'replace')}")
+        raise RuntimeError(f"ESpeech не принимает образец голоса {voice}")
 
     # ─── Обработка звука ───────────────────────────────────────────────
 

@@ -153,6 +153,18 @@ ATTRIBUTION_VERBS = [
 # --- TTS ---
 SILERO_SAMPLE_RATE = 48000
 TTS_MAX_CHUNK_LENGTH = 900
+
+# ESpeech на видеокарте ноутбука (декабрь 2026). Сервер D:\tts_lab\scripts\espeech_server.py на ноутбуке
+# DARK_CITY_beta; Freeman видит его на своём 127.0.0.1 через обратный ssh-туннель, который открывает сам
+# ноутбук (D:\tts_lab\start_espeech.cmd) на первый свободный порт из списка (src/espeech_link.py).
+# Включается для задания параметром synth=espeech (--synth espeech).
+# Голоса каталога клонируются по образцу: эталонная фраза, прочитанная этим голосом (Silero, СНГ, Edge).
+ESPEECH_PORTS = (8792, 8793, 8794)
+ESPEECH_REF_TEXT = ("Корабль медленно выходил из в+арпа. На мостике стояла тишина, "
+                    "и только древние машины гудели где-то глубоко внизу.")
+ESPEECH_TAG = "espeech-rlv2-nfe48-mix1"  # часть ключа кэша: сменить, если поменялись модель, образцы или разметка
+ESPEECH_WAIT_S = 600  # сколько ждать ноутбук, прежде чем остановить задание (готовые реплики остаются в кэше)
+SYNTH_ENGINES = {"silero": "Silero (процессор Freeman)", "espeech": "ESpeech (видеокарта ноутбука)"}
 # Тишина на стыке кусков длинного абзаца (Silero сам держит ~0,4 с между предложениями внутри куска)
 CHUNK_PAUSE_SENTENCE_S = 0.3
 CHUNK_PAUSE_COMMA_S = 0.05

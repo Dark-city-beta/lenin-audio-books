@@ -70,8 +70,9 @@ _LATIN_SINGLE = {
 }
 
 
-def clean_for_tts(text: str, apply_normalizer: bool = True) -> str:
-    """Очистка и подготовка текста для Silero TTS v5."""
+def clean_for_tts(text: str, apply_normalizer: bool = True, keep_ellipsis: bool = False) -> str:
+    """Очистка и подготовка текста для Silero TTS v5.
+    keep_ellipsis (ESpeech): многоточие остаётся, сервер ноутбука ставит после него паузу длиннее точки."""
     if not text:
         return ""
 
@@ -102,8 +103,14 @@ def clean_for_tts(text: str, apply_normalizer: bool = True) -> str:
     text = re.sub(r"([.!?])\s*[,;]", r"\1", text)
     text = re.sub(r",\s*[,;]", ",", text)
     text = text.replace(";", ",")
-    text = re.sub(r"\.{2,}", ".", text)
-    text = text.replace("\u2026", ".")
+    if keep_ellipsis:
+        text = re.sub(r"(?:\.{2,}|\u2026)+", "\u2026", text)
+        text = re.sub(r"\u2026\s*([?!])", r"\1", text)  # «мы…?» -> «мы?»
+        text = re.sub(r"([?!])\u2026", r"\1", text)      # «Что?..» -> «Что?»
+        text = re.sub(r"^[\u2026\s]+", "", text)
+    else:
+        text = re.sub(r"\.{2,}", ".", text)
+        text = text.replace("\u2026", ".")
 
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"^[,;.\-\s]+", "", text)

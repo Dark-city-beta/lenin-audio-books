@@ -130,8 +130,24 @@ def _load_voice(name: str) -> None:
     meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
     ref_audio, ref_text = preprocess_ref_audio_text(os.path.join(VOICES, name + ".wav"),
                                                     hybrid(meta["text"], meta["stressed"]), show_info=lambda *a: None)
+    k = voice_k(ref_audio, ref_text)
+    cal = _tempo_cal().get(name)
+    if cal and cal.get("hash") == meta["hash"]:  # калибровка по реальному выводу (scripts	empo_calibrate.py)
+        k = float(cal["k"])
     _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text,
-                     "ref_s": sf.info(ref_audio).duration, "k": voice_k(ref_audio, ref_text)}
+                     "ref_s": sf.info(ref_audio).duration, "k": k}
+
+
+TEMPO_CAL = os.path.join(ROOT, "tempo_cal.json")
+
+
+def _tempo_cal() -> dict:
+    """Поправки темпа голосов, снятые с реального вывода: голос с быстрой артикуляцией (eugene) получает
+    больше времени, чтобы слог у всех голосов шёл как у рассказчика ru_alexandr."""
+    try:
+        return json.load(open(TEMPO_CAL, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 # ─── Темп ──────────────────────────────────────────────────────────────
@@ -143,10 +159,21 @@ def _load_voice(name: str) -> None:
 # рассказчика ru_alexandr в книге 14 (ошибка модели 2%), то есть привычный темп повествования
 # сохраняется, а всё остальное подтягивается к нему. tail: тишина в начале и конце, которую F5 оставляет
 # в любом куске (около 0,6 с; начало обрезается, конец обрезает Lenin).
-TEMPO = {"syl": 0.171, "comma": 0.090, "stop": 0.213, "tail": 0.6}
+#
+# 08.12.2026, версия 2 (по предложениям). Прослушка владельца проекта и замеры показали: внутри длинной
+# реплики F5 сам делает паузы около 0,5 с на точке и 0,4 с на запятой, а модель темпа давала на них 0,21
+# и 0,09 с. Время на паузы F5 отнимал у слов: в репликах из многих предложений слог шёл 0,145 с против
+# 0,17-0,18 в коротких (до 25% быстрее), паузы между предложениями пропадали («скороговорка»), а в кусках
+# по 20 с F5 ещё и глотал слова («из-за путя» вместо «из-за путешествия, которое она»). Теперь каждое
+# предложение синтезируется отдельно со своей длительностью, тишина по краям срезается, а паузы между
+# предложениями вставляются явно (SENT_PAUSE). syl: слог без пауз (замер: «ровные» места 0,155-0,17).
+TEMPO = {"syl": 0.162, "comma": 0.30, "stop": 0.50, "tail": 0.6}
 _STOP_IN = re.compile(r"[.!?…]+(?=\s)")
 _COMMA_IN = re.compile(r"[,;:]|\s[–—-]\s")
-CROSS_FADE = 0.15  # как у F5 между кусками длинного абзаца
+SENT_PAUSE = {".": 0.50, "?": 0.55, "!": 0.55, "…": 0.70}  # тишина после предложения, с
+PIECE_PAUSE = 0.30  # между кусками одного очень длинного предложения (режутся по запятым)
+MIN_SENT_SYL = 3    # предложения короче («Да.», «Тук-тук.») озвучиваются вместе со следующим
+_SENT_END = re.compile(r"(?<=[.!?…])\s+")
 
 # Нижняя граница для совсем коротких реплик («Брат?», «Нет!»): меньше 1 с F5 выдаёт пустоту или
 # скомканный звук (scripts\test_floor.py, 07.12.2026). Лишнее время модель заполняет тишиной, её обрезаем.
@@ -223,27 +250,71 @@ def _infer_chunk(v: dict, ch: str, floor_cfg: dict, tempo: dict):
     return best
 
 
+def _syl(s: str) -> int:
+    return sum(ch in VOWELS for ch in s)
+
+
+def sentences(markup: str) -> list:
+    """Предложения реплики; слишком короткие приклеиваются к следующему (последнее к предыдущему)."""
+    out = []
+    for s in (p for p in _SENT_END.split(markup.strip()) if p):
+        if out and _syl(out[-1]) < MIN_SENT_SYL:
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    if len(out) > 1 and _syl(out[-1]) < MIN_SENT_SYL:
+        last = out.pop()
+        out[-1] += " " + last
+    return out or [markup]
+
+
+def sent_pause(s: str) -> float:
+    t = s.rstrip(" »\"')")
+    return SENT_PAUSE["…"] if t.endswith("…") else SENT_PAUSE.get(t[-1:], SENT_PAUSE["."])
+
+
+def model_text(s: str) -> str:
+    """Многоточие нужно только для длины паузы; модели, как и раньше, отдаём точку («мы…?» -> «мы?»)."""
+    return re.sub(r"…+(?=[?!])", "", s).replace("…", ".")
+
+
+def trim_edges(x: np.ndarray, sr: int, pre: float = 0.02, post: float = 0.08) -> np.ndarray:
+    """Срезает тишину по краям куска (окна 10 мс тише 1,5% пика), оставляя запас, с плавными краями 10 мс."""
+    hop = int(sr * 0.01)
+    m = len(x) // hop
+    if m < 3:
+        return x
+    en = np.sqrt((x[: m * hop].reshape(m, hop) ** 2).mean(axis=1))
+    act = np.nonzero(en > max(0.003, en.max() * 0.015))[0]
+    if not len(act):
+        return x
+    y = x[max(0, act[0] * hop - int(pre * sr)): min(len(x), (act[-1] + 1) * hop + int(post * sr))].copy()
+    f = min(len(y) // 4, hop)
+    if f > 0:
+        y[:f] *= np.linspace(0, 1, f, dtype=np.float32)
+        y[-f:] *= np.linspace(1, 0, f, dtype=np.float32)
+    return y
+
+
 def synth_markup(v: dict, markup: str, floor_cfg: dict = None, tempo: dict = None):
-    """Синтез с темпом по слогам. Длинный абзац режется на куски так же, как в F5 (по предложениям,
-    не длиннее ~30 с вместе с образцом), но длительность каждому куску своя, по его слогам,
-    а не доля по байтам. Куски сшиваются с перекрытием 0,15 с, как в F5."""
+    """Синтез по предложениям: у каждого своя длительность по слогам и запятым, тишина по краям срезается,
+    между предложениями явная пауза по знаку (точка 0,5 с, ?! 0,55, многоточие 0,7). Предложение длиннее
+    ~30 с вместе с образцом режется по запятым, как в F5, куски через паузу 0,3 с."""
     max_chars = int(len(v["ref_text"].encode("utf-8")) / v["ref_s"] * (30 - v["ref_s"]))
-    chunks = chunk_text(markup, max_chars=max_chars) or [markup]
-    waves, sr, ratios = [], 24000, []
-    for ch in chunks:
+    plan = []
+    for s in sentences(markup):
+        subs = (chunk_text(s, max_chars=max_chars) or [s]) if len(s.encode("utf-8")) > max_chars else [s]
+        for k, ch in enumerate(subs):
+            plan.append((model_text(ch), PIECE_PAUSE if k < len(subs) - 1 else sent_pause(s)))
+    parts, sr, ratios = [], 24000, []
+    for k, (ch, pause) in enumerate(plan):
         wav, sr, ratio = _infer_chunk(v, ch, floor_cfg, tempo)
-        waves.append(wav)
+        parts.append(trim_edges(wav, sr))
+        if k < len(plan) - 1:
+            parts.append(np.zeros(int(pause * sr), dtype=np.float32))
         ratios.append(ratio)
-    out = waves[0]
-    n = int(CROSS_FADE * sr)
-    for w in waves[1:]:
-        k = min(n, len(out), len(w))
-        if k <= 0:
-            out = np.concatenate([out, w])
-            continue
-        mid = out[-k:] * np.linspace(1, 0, k, dtype=np.float32) + w[:k] * np.linspace(0, 1, k, dtype=np.float32)
-        out = np.concatenate([out[:-k], mid, w[k:]])
-    return out, sr, len(chunks), max(ratios, key=lambda r: abs(r - 1))
+    parts.append(np.zeros(int(0.2 * sr), dtype=np.float32))  # хвост: конец реплики обрезает Lenin
+    return np.concatenate(parts), sr, len(plan), max(ratios, key=lambda r: abs(r - 1))
 
 
 

@@ -219,6 +219,13 @@ class TTSEngine:
         # заголовков в книге хотя бы два: одиночный «5. Ариман: Первый принц» это номер рассказа в цикле
         numbered_heads = sum(1 for e in script if e.get("type") == "chapter_title"
                              and spoken_heading(e.get("text", "")) != e.get("text", "")) >= 2
+        # Пропуски слов: новые реплики ESpeech фоном распознаются, после прохода чинятся (src/asr_guard.py)
+        guard = None
+        if self.synth == "espeech":
+            from src.asr_guard import Guard
+            guard = Guard.start(config)
+            if guard:
+                print("[Проверка] реплики ESpeech проверяются распознаванием речи (пропуски слов)", flush=True)
         for i, entry in enumerate(script):
             part_id = entry["part_id"]
             voice = entry["voice"]
@@ -232,7 +239,8 @@ class TTSEngine:
 
             filepath = os.path.join(parts_dir, f"part_{part_id:05d}.wav")
             # Заголовок «IV. Название» читается как «Глава четвёртая. Название», в оглавлении остаётся как есть
-            cleaned_text = clean_for_tts(spoken_heading(text) if numbered_heads and entry["type"] == "chapter_title" else text)
+            cleaned_text = clean_for_tts(spoken_heading(text) if numbered_heads and entry["type"] == "chapter_title" else text,
+                                         keep_ellipsis=self.synth == "espeech")
 
             if not cleaned_text or len(cleaned_text) < 2:
                 print(f"  [{i+1}/{total}] ПРОПУСК (пустой текст): \"{text[:50]}\"", flush=True)
@@ -254,6 +262,9 @@ class TTSEngine:
                 cache_hits += int(from_cache)
                 shutil.copyfile(cache_file, filepath)
                 self._ensure_wav_peak(filepath)
+                if guard and not guard.done(cache_file):
+                    guard.submit(dict(part_id=part_id, cache_file=cache_file, text=cleaned_text,
+                                      voice=used_voice, filepath=filepath))
                 generated_files.append({
                     "part_id": part_id, "filepath": filepath, "voice": used_voice,
                     "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
@@ -272,12 +283,57 @@ class TTSEngine:
                     "scene_start": scene_start,
                 })
 
+        if guard:
+            self._repair_drops(guard)
         print(f"\n[TTS 0.4] Сгенерировано {len(generated_files)} аудиофайлов (из кэша: {cache_hits}).", flush=True)
         if self.fallback_count:
             print(f"[TTS 0.4] Edge недоступен: {self.fallback_count} реплик озвучено запасным голосом Silero.", flush=True)
         if errors:
             print(f"[TTS 0.4] ВНИМАНИЕ: {errors} реплик не удалось озвучить (вставлена тишина 1 с).", flush=True)
         return generated_files
+
+    def _repair_drops(self, guard) -> None:
+        """После основного прохода: реплики, где в распознанном не хватает куска текста, переозвучиваются
+        (до ASR_MAX_RETRY раз); в кэш и в книгу идёт вариант с наименьшей потерей."""
+        from src.asr_guard import lost
+        try:
+            if not guard.q.empty():
+                print("[Проверка] жду распознавание последних реплик...", flush=True)
+            guard.finish()
+            fixed, left = 0, []
+            for it in guard.suspects:
+                best_drops, best_file = it["drops"], None
+                print(f"  [Проверка] part_{it['part_id']}: пропало " + "; ".join(f"«{d[0]}» (слышно «{d[1]}»)" for d in it["drops"]), flush=True)
+                for k in range(getattr(config, "ASR_MAX_RETRY", 2)):
+                    tmp = it["cache_file"] + f".try{k}.wav"
+                    try:
+                        self._store(self._synthesize_espeech(it["text"], it["voice"]), tmp)
+                        _, drops = guard.check(tmp, it["text"])
+                    except Exception as e:
+                        print(f"  [Проверка] part_{it['part_id']}: переозвучка не удалась ({type(e).__name__}: {e})", flush=True)
+                        break
+                    if lost(drops) < lost(best_drops):
+                        if best_file:
+                            os.remove(best_file)
+                        best_drops, best_file = drops, tmp
+                    else:
+                        os.remove(tmp)
+                    if not drops:
+                        break
+                if best_file:
+                    os.replace(best_file, it["cache_file"])
+                    shutil.copyfile(it["cache_file"], it["filepath"])
+                    self._ensure_wav_peak(it["filepath"])
+                if best_drops:
+                    left.append(it["part_id"])
+                else:
+                    fixed += 1
+                guard.mark(it["cache_file"], "", best_drops)
+            tail = f", осталось {len(left)} (part {', '.join(map(str, left))})" if left else ""
+            print(f"[Проверка] распознано реплик: {guard.checked}, с пропусками слов: {len(guard.suspects)}, "
+                  f"исправлено переозвучкой: {fixed}{tail}", flush=True)
+        finally:
+            guard.close()
 
     # ─── Синтез одной реплики ──────────────────────────────────────────
 

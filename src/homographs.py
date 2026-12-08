@@ -102,6 +102,76 @@ def mark_compounds(text: str) -> str:
     return _COMPOUND_RE.sub(sub, text)
 
 
+# Слова, где ударение решает смысл или падеж и обе модели ошибаются: RUAccent в длинной фразе ставит
+# «з+амок на двери» (крепость вместо запора), «горячие губ+ы»; Silero тоже не надёжен («под з+амком»).
+# У каждого варианта подсказки: основы слов рядом (в том же предложении, иначе не дальше _NEAR_OTHER слов
+# в соседнем), целые слова рядом и слова прямо перед формой («под замком»). Берётся ближайшая подсказка;
+# нет подсказки: default, а без него решают модели, как обычно.
+_LOCK = (("двер", "ключ", "запер", "отпер", "запира", "отпира", "висяч", "навесн", "амбар", "сундук", "калитк",
+          "засов", "щеколд", "скважин", "взлом", "сейф", "чемодан", "ларц", "ларец", "шкатулк", "решетк", "крышк",
+          "дужк", "кодов", "отмычк", "щелк", "щелч", "люк", "шлем", "магнитн"),
+         {"вор", "вора", "вору", "вором", "воры", "воров", "ворам"}, {"под"})
+_CASTLE = (("крепост", "башн", "корол", "рыцар", "герцог", "барон", "феодал", "донжон", "бастион", "руин",
+            "цитадел", "дворц", "дворец", "стен", "подъемн", "владен"), set(), set())
+_ZAMOK = {"замок": "ок", "замка": "ка", "замку": "ку", "замком": "ком", "замке": "ке", "замки": "ки",
+          "замков": "ков", "замкам": "кам", "замками": "ками", "замках": "ках"}
+_GEN_PREV = {"у", "от", "до", "из", "с", "со", "без", "для", "около", "возле", "кроме", "верхней", "нижней", "заячьей",
+             "угол", "уголок", "уголком", "уголке", "угла", "край", "краем", "краю", "кончик", "кончиком"}
+_CTX = {w: ([("зам+ок" if w == "замок" else "замк+" + e[1:],) + _LOCK, ("з+а" + w[2:],) + _CASTLE], None)
+        for w, e in _ZAMOK.items()}
+_CTX["губы"] = ([("губ+ы", (), set(), _GEN_PREV)], "г+убы")
+_NEAR_OTHER = 10
+_SENT_END = re.compile(r"[.!?…]")
+
+
+def _norm(w: str) -> str:
+    return w.replace("+", "").lower().replace("ё", "е")
+
+
+def _ctx_pick(i: int, low: List[str], sid: List[int]) -> Optional[str]:
+    senses, default = _CTX[low[i]]
+    best: Dict[str, tuple] = {}
+    for stressed, stems, words, prev in senses:
+        if i > 0 and sid[i - 1] == sid[i] and low[i - 1] in prev:
+            return stressed
+        for j, w in enumerate(low):
+            if j == i or not (w.startswith(stems) if stems else False) and w not in words:
+                continue
+            key = (sid[j] != sid[i], abs(j - i))
+            if key[0] and key[1] > _NEAR_OTHER:
+                continue
+            if stressed not in best or key < best[stressed]:
+                best[stressed] = key
+    if not best:
+        return default
+    ranked = sorted(best.items(), key=lambda kv: kv[1])
+    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+        return default
+    return ranked[0][0]
+
+
+def mark_context(text: str) -> str:
+    """Ставит «+» в смысловых омографах из _CTX по подсказкам в тексте. Слова с «+» не трогает."""
+    toks = list(TOK.finditer(text))
+    low = [_norm(m.group()) for m in toks]
+    if not any(w in _CTX for w in low):
+        return text
+    ends = [m.start() for m in _SENT_END.finditer(text)]
+    import bisect
+    sid = [bisect.bisect_right(ends, m.start()) for m in toks]
+    out, last = [], 0
+    for i, m in enumerate(toks):
+        w = m.group()
+        if low[i] not in _CTX or "+" in w:
+            continue
+        pick = _ctx_pick(i, low, sid)
+        idx = stress_index(pick) if pick else None
+        if idx is None:
+            continue
+        out += [text[last:m.start()], put_stress(w, idx, pick)]
+        last = m.end()
+    return "".join(out) + text[last:]
+
 def _accent_batch(base: str, texts: List[str], timeout: float = 180, wait_s: float = 300) -> Tuple[List[str], List[List[str]]]:
     """Разметка RUAccent с ноутбука. Если сервер перезапускается или туннель переподключается,
     ждём до wait_s секунд (адрес ищется заново), потом ошибка: шаг омографов будет пропущен."""

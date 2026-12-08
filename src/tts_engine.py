@@ -480,12 +480,7 @@ class TTSEngine:
         os.makedirs(ref_dir, exist_ok=True)
         path = os.path.join(ref_dir, f"{voice}.wav")
         text = clean_for_tts(config.ESPEECH_REF_TEXT)
-        if not self._cache_ok(path):
-            try:
-                audio = self._synthesize(text, voice, precleaned=True)
-            except EdgeUnavailable:
-                audio = self._synthesize(text, self._fallback_voice(voice), precleaned=True)
-            self._store(audio, path)
+        self._espeech_ref(path, text, voice)
         wav = open(path, "rb").read()
         h = hashlib.sha256(wav + text.encode("utf-8")).hexdigest()[:16]
         if self._espeech_server_voices.get(voice) != h:
@@ -498,6 +493,63 @@ class TTSEngine:
             self._espeech_server_voices[voice] = h
             print(f"[ESpeech] образец голоса {voice} передан на ноутбук", flush=True)
         self._espeech_voices.add(voice)
+
+    @staticmethod
+    def _ref_tempo(audio, sample_rate: int, text: str) -> float:
+        """Темп образца относительно рассказчика: слогов в секунду речи / config.ESPEECH_REF_RATE."""
+        x = np.asarray(audio.squeeze().detach().cpu().numpy() if torch.is_tensor(audio) else audio, dtype=np.float32)
+        win = int(sample_rate * 0.02)
+        if len(x) < win * 3:
+            return 1.0
+        en = np.sqrt((x[: len(x) // win * win].reshape(-1, win) ** 2).mean(axis=1))
+        act = np.nonzero(en > max(0.01, en.max() * 0.03))[0]
+        sec = (act[-1] - act[0] + 1) * 0.02 if len(act) else 0.0
+        syl = sum(ch in "аеёиоуыэюяАЕЁИОУЫЭЮЯ" for ch in text)
+        return syl / sec / config.ESPEECH_REF_RATE if sec else 1.0
+
+    def _espeech_ref(self, path: str, text: str, voice: str) -> None:
+        """Образец голоса для клонирования в темпе рассказчика.
+        F5 копирует темп образца, а время на реплику задаёт сервер по слогам. Голос с быстрым образцом
+        получает больше времени, чем ему нужно на слова, и тратит его на паузы, гудение и повторы
+        (08.12.2026: образец eugene в 1,25 раза быстрее рассказчика; пауза 1,2-1,6 с и «умввв» после
+        «Через минуту,», «Рабо-ботая», «Работая руками, работая руками»). Поэтому образец, который быстрее
+        рассказчика больше чем в config.ESPEECH_REF_FAST раза, Silero читает медленнее (SSML prosody slow),
+        и берётся вариант ближе к темпу рассказчика. Итог замера лежит рядом (<образец>.tempo); образцы
+        в обычном темпе не меняются ни на байт."""
+        if self._cache_ok(path) and os.path.exists(path + ".tempo"):
+            return
+        fresh = not self._cache_ok(path)
+        if fresh:
+            try:
+                audio = self._synthesize(text, voice, precleaned=True)
+            except EdgeUnavailable:
+                audio = self._synthesize(text, self._fallback_voice(voice), precleaned=True)
+        else:
+            x, sr = sf.read(path, dtype="float32")
+            audio = torch.from_numpy(x if x.ndim == 1 else x.mean(axis=1))
+        tempo = self._ref_tempo(audio, self.sample_rate, text)
+        note = {"tempo": round(tempo, 3)}
+        info = self.voice_info(voice)
+        engine = info.get("engine", "silero")
+        if tempo > getattr(config, "ESPEECH_REF_FAST", 1.1) and engine in config.SILERO_MODEL_FILES:
+            model = self._get_model(engine)
+            speaker = info.get("speaker", voice)
+            if speaker in model.speakers:
+                try:
+                    stressed = self._get_accentor()(text) if engine == "silero_cis" else text
+                    slow = model.apply_tts(ssml_text=f'<speak><prosody rate="slow">{stressed}</prosody></speak>',
+                                           speaker=speaker, sample_rate=self.sample_rate)
+                    slow = self._trim_trailing_noise(slow)
+                    t2 = self._ref_tempo(slow, self.sample_rate, text)
+                    if abs(t2 - 1) < abs(tempo - 1):
+                        audio, note, fresh = slow, {"tempo": round(t2, 3), "was": round(tempo, 3), "prosody": "slow"}, True
+                        print(f"[ESpeech] образец {voice} был в {tempo:.2f} раза быстрее рассказчика, "
+                              f"прочитан медленнее: {t2:.2f}", flush=True)
+                except Exception as e:  # без SSML остаётся обычный образец
+                    note["slow_error"] = f"{type(e).__name__}: {e}"[:200]
+        if fresh:
+            self._store(audio, path)
+        json.dump(note, open(path + ".tempo", "w", encoding="utf-8"), ensure_ascii=False)
 
     def _synthesize_espeech(self, text: str, voice: str) -> torch.Tensor:
         """Реплика голосом ESpeech. Ударения в многосложных словах ставит Silero (с учётом словарей и «вс+е»),

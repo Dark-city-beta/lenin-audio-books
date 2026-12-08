@@ -5,7 +5,8 @@ ESpeech (F5) иногда глотает слова: «из-за путя соб
 собой воплощала», «эту горем отравленную, погладил» без «девушку, нежно по руке». Владелец проекта услышал
 это на прослушке, faster-whisper нашёл те же места. Поэтому каждая новая реплика ESpeech распознаётся
 (faster-whisper small на CPU Freeman, фоном: распознавание втрое быстрее озвучки и книгу не тормозит).
-Если в распознанном не хватает куска текста (слова подряд, вместе на DROP_CHARS букв и больше), после
+Если в распознанном не хватает куска текста (слова подряд, вместе на DROP_CHARS букв и больше) или кусок
+повторён дважды («Работая руками, работая руками»), после
 основного прохода реплика переозвучивается до ASR_MAX_RETRY раз, и в книгу идёт лучший вариант.
 
 Распознавание работает в отдельном процессе со своим окружением (config.ASR_PYTHON, там стоит
@@ -54,6 +55,22 @@ def find_drops(ref_text: str, heard: str) -> List[list]:
         deficit = sum(map(len, ref[a0:a1])) - sum(map(len, hyp[b0:b1]))
         if deficit >= DROP_CHARS and (a1 - a0 >= 2 or b1 == b0):
             out.append([" ".join(ref[a0:a1]), " ".join(hyp[b0:b1]), deficit])
+    return out + find_repeats(ref, hyp)
+
+
+def find_repeats(ref: List[str], hyp: List[str]) -> List[list]:
+    """Лишние слова, которые повторяют соседний текст: F5 иногда начинает фразу дважды («Работая руками,
+    работая руками, плечами», 08.12.2026). Кусок считается повтором, если его слова есть в тексте рядом
+    и вместе в них от DROP_CHARS букв. Формат как у пропуска: [«(повтор)», что услышано, сколько букв]."""
+    out = []
+    for op, a0, a1, b0, b1 in difflib.SequenceMatcher(a=ref, b=hyp, autojunk=False).get_opcodes():
+        if op not in ("insert", "replace"):
+            continue
+        extra = sum(map(len, hyp[b0:b1])) - sum(map(len, ref[a0:a1]))
+        near = set(ref[max(0, a0 - 6):a1 + 6])
+        rep = [w for w in hyp[b0:b1] if w in near]
+        if extra >= DROP_CHARS and sum(map(len, rep)) >= DROP_CHARS:
+            out.append(["(повтор)", " ".join(hyp[b0:b1]), extra])
     return out
 
 

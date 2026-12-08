@@ -229,24 +229,63 @@ def speech_len(x: np.ndarray, sr: int) -> float:
 # ещё раз с поправленной длительностью, и берётся вариант ближе к норме.
 TEMPO_TOL = 0.08
 
+# Паузы внутри куска (08.12.2026). Владелец услышал «умввв» после «Через минуту,» и «Рабо-ботая» у eugene:
+# F5 отдал лишнее время паузе 1,2-1,6 с посреди предложения, рядом гудение и повторы слогов, а слова сжал.
+# Общая длительность при этом была в норме, и проверка темпа такой кусок пропускала. Теперь у каждой
+# попытки меряется ещё самая длинная пауза внутри: длиннее GAP_MAX кусок генерируется заново (до MAX_TRIES
+# попыток), берётся попытка без такой паузы и с темпом ближе к норме. У рассказчика паузы внутри
+# предложения (запятые, тире) не длиннее 0,6 с. Главная причина у eugene (образец быстрее рассказчика)
+# устранена в Lenin: образец такого голоса читается медленнее.
+GAP_MAX = 0.9
+GAP_STOP = 0.5  # в куске из нескольких коротких предложений («Где мы? Я… Я…») пауза на точке законно длиннее
+MAX_TRIES = 3
+
+
+def inner_gap(x: np.ndarray, sr: int) -> float:
+    """Самая длинная тишина между первым и последним звуком куска (окна 10 мс тише 1,5% пика), с."""
+    hop = int(sr * 0.01)
+    m = len(x) // hop
+    if m < 3:
+        return 0.0
+    en = np.sqrt((x[: m * hop].reshape(m, hop) ** 2).mean(axis=1))
+    on = en > max(0.003, en.max() * 0.015)
+    idx = np.nonzero(on)[0]
+    if len(idx) < 2:
+        return 0.0
+    longest = cur = 0
+    for v in on[idx[0]:idx[-1] + 1]:
+        cur = 0 if v else cur + 1
+        longest = max(longest, cur)
+    return longest * 0.01
+
 
 def _infer_chunk(v: dict, ch: str, floor_cfg: dict, tempo: dict):
     want = speech_seconds(ch, tempo, v.get("k", 1.0))
-    best = None
+    best, best_key = None, None
     scale = 1.0
-    for attempt in range(2):
+    gap_max = GAP_MAX + (GAP_STOP if _STOP_IN.search(ch.strip()) else 0.0)
+    for attempt in range(MAX_TRIES):
         wav, sr, _ = infer_process(v["ref_audio"], v["ref_text"], ch, MODEL, VOCODER,
                                    show_info=lambda *a: None, progress=None, nfe_step=NFE_STEP, speed=1.0,
                                    fix_duration=target_duration(v, ch, floor_cfg, tempo, scale))
         wav = np.asarray(wav, dtype=np.float32)
         sp = speech_len(wav, sr)
         ratio = want / sp if sp > 0 else 1.0
-        if best is None or abs(ratio - 1) < abs(best[2] - 1):
-            best = (wav, sr, ratio)
+        gap = inner_gap(wav, sr)
         # Совсем короткие («Нет!», «Брат?»): там правит нижняя граница, темп не мерим
-        if want < 0.8 or abs(ratio - 1) <= TEMPO_TOL:
+        tempo_ok = want < 0.8 or abs(ratio - 1) <= TEMPO_TOL
+        gap_ok = gap <= gap_max
+        key = (not gap_ok, 0.0 if tempo_ok else abs(ratio - 1))
+        if best is None or key < best_key:
+            best, best_key = (wav, sr, ratio), key
+        if tempo_ok and gap_ok:
             break
-        scale = min(1.5, max(0.7, ratio))
+        if not gap_ok:
+            log(f"  пауза {gap:.2f} с внутри куска (попытка {attempt + 1}): {ch[:60]}")
+        elif attempt >= 1:  # темп правится одной повторной попыткой, как раньше
+            break
+        if not tempo_ok:
+            scale = min(1.5, max(0.7, ratio * scale))
     return best
 
 

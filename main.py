@@ -274,9 +274,10 @@ def run_pipeline(
                       f" ({len(stress_forms)} форм)")
     # «все/всё» там, где соседние слова подсказывают однозначно (Silero сам часто ошибается: «Всё засмеялись»)
     script = [dict(e, text=stress_dict.mark_vse(e.get("text", ""))) for e in script]
-    # Составные цвета: т+ёмно-синий, ч+ёрно-белый (обе модели читают первую часть как наречие «темн+о»)
+    # Составные цвета: т+ёмно-синий, ч+ёрно-белый (обе модели читают первую часть как наречие «темн+о»),
+    # смысловые омографы по подсказкам в тексте: «зам+ок на двери», «з+амок короля», «горячие г+убы»
     from src import homographs
-    script = [dict(e, text=homographs.mark_compounds(e.get("text", ""))) for e in script]
+    script = [dict(e, text=homographs.mark_context(homographs.mark_compounds(e.get("text", "")))) for e in script]
 
     from src.tts_engine import ESpeechUnavailable
     try:

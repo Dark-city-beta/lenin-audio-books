@@ -115,9 +115,23 @@ _ENDINGS = {  # окончание начальной формы -> оконча
 }
 
 
+_ADJ_ENDINGS = {  # прилагательные-термины, которых нет в словаре: керамитовый, терранский, болтерный
+    "ый": ("ого", "ому", "ым", "ом", "ая", "ой", "ою", "ую", "ое", "ые", "ых", "ыми"),
+    "кий": ("кого", "кому", "ким", "ком", "кая", "кой", "кою", "кую", "кое", "кие", "ких", "кими"),
+    "гий": ("гого", "гому", "гим", "гом", "гая", "гой", "гою", "гую", "гое", "гие", "гих", "гими"),
+    "хий": ("хого", "хому", "хим", "хом", "хая", "хой", "хою", "хую", "хое", "хие", "хих", "хими"),
+}
+
+
 def _guessed_forms(word: str) -> List[str]:
-    """Падежные формы незнакомого словарю слова по окончанию: Астреос -> Астреоса, Астреосом...; Тизка -> Тизки."""
+    """Падежные формы незнакомого словарю слова по окончанию: Астреос -> Астреоса, Астреосом...; Тизка -> Тизки;
+    керамитовый -> керамитовую, керамитовых."""
     low = word.lower()
+    if len(low) > 5:
+        for end, endings in _ADJ_ENDINGS.items():
+            if low.endswith(end):
+                stem = word[: len(word) - len(end)]
+                return [stem + e for e in endings]
     for end, endings in _ENDINGS.items():
         if low.endswith(end):
             stem = word[: len(word) - len(end)]
@@ -242,12 +256,93 @@ def book_series_name(input_file: Optional[str]) -> str:
     return series_db.book_series(input_file)
 
 
-def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = None) -> Dict[str, str]:
-    """Общий словарь < словарь серии < словарь книги (каждый следующий важнее). Серия и книга: все формы слова."""
+# ─── Словари вселенных (Warhammer 40 000 и т. п.): общие для всех книг мира, хранятся в git ───
+
+UNIVERSE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "universes")
+_MARKERS_LINE = re.compile(r"^#\s*признаки:\s*(.+)$", re.MULTILINE)
+
+
+def list_universes() -> List[str]:
+    if not os.path.isdir(UNIVERSE_DIR):
+        return []
+    return sorted(f[:-len(".stress.txt")] for f in os.listdir(UNIVERSE_DIR) if f.endswith(".stress.txt"))
+
+
+def read_universe(name: str) -> str:
+    p = os.path.join(UNIVERSE_DIR, name + ".stress.txt") if name else ""
+    if p and os.path.exists(p):
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read()
+    return ""
+
+
+def _book_raw(input_file: str, limit: int = 3_000_000) -> str:
+    try:
+        with open(input_file, "rb") as f:
+            data = f.read(limit)
+    except OSError:
+        return ""
+    for enc in ("utf-8", "cp1251"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="ignore")
+
+
+_SERIES_LINE = re.compile(r"^#\s*серии:\s*(.+)$", re.MULTILINE)
+_FB2_SEQUENCE = re.compile(r"<sequence[^>]*?name\s*=\s*[\"']([^\"']+)", re.IGNORECASE)
+
+
+def _norm_series(s: str) -> str:
+    return re.sub(r"[^0-9a-zа-яё]", "", s.lower())
+
+
+def book_universe(input_file: Optional[str] = None, series_name: str = "", text: Optional[str] = None) -> str:
+    """
+    Вселенная книги по шапке словаря вселенной:
+      - «# серии:» серия книги (тег sequence в fb2 или серия из базы Lenin) содержит одно из этих названий
+        («Warhammer 40.000», «Ересь Хоруса», «Ариман»);
+      - «# признаки:» в тексте (вместе со словарём серии) не меньше 4 разных признаков и не меньше 8 упоминаний
+        («варп», «болтер», «псайкер»). Так «Сепультурум» попадает в Warhammer 40 000, а Гоголь и Пелевин нет.
+    """
+    raw = text if text is not None else ((_book_raw(input_file) if input_file else "") + "\n" + read_series(series_name))
+    if not raw.strip() and not series_name:
+        return ""
+    seqs = [_norm_series(s) for s in _FB2_SEQUENCE.findall(raw[:200_000])] + [_norm_series(series_name or "")]
+    if input_file:  # «Фрэнч Джон. Ариман Рука Праха.txt»: у txt нет описания, серия видна только в имени файла
+        seqs.append(_norm_series(os.path.splitext(os.path.basename(input_file))[0]))
+    seqs = [s for s in seqs if s]
+    best, best_score = "", 0
+    for name in list_universes():
+        head = read_universe(name)
+        m_ser = _SERIES_LINE.search(head)
+        if m_ser:
+            names = [_norm_series(w) for w in m_ser.group(1).split(",") if _norm_series(w)]
+            if any(n in s for n in names for s in seqs):
+                return name
+        m = _MARKERS_LINE.search(head)
+        if not m:
+            continue
+        markers = [w.strip() for w in m.group(1).split(",") if w.strip()]
+        counts = [len(re.findall(rf"(?<![А-Яа-яЁё]){re.escape(w)}", raw, re.IGNORECASE)) for w in markers]
+        distinct, total = sum(c > 0 for c in counts), sum(counts)
+        if distinct >= 4 and total >= 8 and distinct > best_score:
+            best, best_score = name, distinct
+    return best
+
+
+def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = None,
+               universe: Optional[str] = None) -> Dict[str, str]:
+    """Общий словарь < словарь вселенной < словарь серии < словарь книги (каждый следующий важнее).
+    Вселенная, серия и книга: все формы слова."""
     forms = common_forms()
     if series_name is None:
         series_name = book_series_name(input_file)
-    for raw in (read_series(series_name) if series_name else "", read_text(input_file) if input_file else ""):
+    if universe is None:
+        universe = book_universe(input_file, series_name or "") if (input_file or series_name) else ""
+    for raw in (read_universe(universe) if universe else "",
+                read_series(series_name) if series_name else "", read_text(input_file) if input_file else ""):
         layer = parse(raw)
         if layer:
             # Авто-строки с обычными словами («Голос», «Старик»: так зовут персонажа) только в этой форме:

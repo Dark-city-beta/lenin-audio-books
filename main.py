@@ -25,6 +25,7 @@ Silero v5_6 + Silero СНГ + Edge | Многоголосая озвучка | C
 import sys
 import os
 import json
+import re
 import time
 import shutil
 import argparse
@@ -260,21 +261,42 @@ def run_pipeline(
     # Словари ударений (общий + серии + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
     from src import stress as stress_dict
     stress_series = series_name or stress_dict.book_series_name(input_file)
-    stress_forms = stress_dict.load_forms(input_file, stress_series)
+    stress_universe = stress_dict.book_universe(input_file, stress_series or "")
+    stress_forms = stress_dict.load_forms(input_file, stress_series, universe=stress_universe)
     if stress_forms:
         script = [dict(e, text=stress_dict.apply(e.get("text", ""), stress_forms)) for e in script]
         n_common = len(stress_dict.parse(stress_dict.read_common()))
+        n_universe = len(stress_dict.parse(stress_dict.read_universe(stress_universe)))
         n_series = len(stress_dict.parse(stress_dict.read_series(stress_series)))
         n_book = len(stress_dict.parse(stress_dict.read_text(input_file)))
-        report("tts", f"  Словари ударений: общий {n_common} + серии {n_series} + книги {n_book} записей ({len(stress_forms)} форм)")
+        universe_part = f" + вселенной «{stress_universe}» {n_universe}" if stress_universe else ""
+        report("tts", f"  Словари ударений: общий {n_common}{universe_part} + серии {n_series} + книги {n_book} записей"
+                      f" ({len(stress_forms)} форм)")
     # «все/всё» там, где соседние слова подсказывают однозначно (Silero сам часто ошибается: «Всё засмеялись»)
     script = [dict(e, text=stress_dict.mark_vse(e.get("text", ""))) for e in script]
+    # Составные цвета: т+ёмно-синий, ч+ёрно-белый (обе модели читают первую часть как наречие «темн+о»)
+    from src import homographs
+    script = [dict(e, text=homographs.mark_compounds(e.get("text", ""))) for e in script]
 
     from src.tts_engine import ESpeechUnavailable
     try:
         engine = TTSEngine(synth=synth)
     except ESpeechUnavailable as e:
         fail(str(e))
+
+    # Омографы: где Silero и RUAccent (ноутбук) расходятся, решает правило по части речи (src/homographs.py)
+    if synth == "espeech" and getattr(config, "HOMOGRAPH_VOTE", True):
+        t_h = time.time()
+        try:
+            script, hs = homographs.resolve(script, engine._get_accentor(), cache_path=os.path.join(
+                config.CACHE_DIR, "homographs", f"{re.sub(r'[^0-9A-Za-zА-Яа-яЁё_.-]', '_', base_name)[:60]}.json"))
+            if hs["skipped"]:
+                report("tts", "  Омографы: ноутбук недоступен, ударения в омографах ставит только Silero")
+            else:
+                report("tts", f"  Омографы: спорных {hs['disputes']}, по правилу взято у RUAccent {hs['rua']}, "
+                              f"у Silero {hs['disputes'] - hs['rua']} ({time.time() - t_h:.0f} с)")
+        except Exception as e:  # второе мнение не должно останавливать озвучку
+            report("tts", f"  Омографы: шаг пропущен ({type(e).__name__}: {e})")
 
     def tts_progress(current, total, speaker, voice, text_preview):
         report("tts", f"  [{current}/{total}] {speaker} ({voice}) | \"{text_preview}\"")

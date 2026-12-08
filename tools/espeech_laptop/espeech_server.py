@@ -14,6 +14,8 @@ API:
   POST /voice            {"name", "text", "stressed", "wav_b64"}: образец голоса для клонирования
   POST /tts              {"voice", "text", "stressed"} -> audio/wav 48000 Гц моно float32
                          (заголовок X-Markup: итоговая разметка в base64, для лога)
+  POST /accent           {"texts": [...]} -> {"marked": [...], "kinds": [[omo|dict|nn, ...], ...]}
+                         разметка RUAccent: второе мнение для омографов и словарных слов (Lenin, stress_vote)
 """
 import base64
 import ctypes
@@ -76,6 +78,7 @@ VOCODER = load_vocoder()
 ACC = RUAccent()
 ACC.load(omograph_model_size="turbo3.1", use_dictionary=True, tiny_mode=False)
 GPU = threading.Lock()  # видеокарта одна: синтез строго по очереди
+ACC_LOCK = threading.Lock()  # RUAccent общий для /tts и /accent
 log(f"модели загружены за {time.time() - t0:.0f} с, устройство {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
 
 # ─── Гибридная разметка ────────────────────────────────────────────────
@@ -85,9 +88,24 @@ VOWELS = set("аеёиоуыэюяАЕЁИОУЫЭЮЯ")
 _VSE_PLUS = re.compile(r"([Вв])с\+е(?![А-Яа-яЁё])")
 
 
+def accent_info(text: str):
+    """Разметка RUAccent и происхождение ударения каждого слова: omo (омограф, решала модель по контексту),
+    dict (словарь RUAccent), nn (слова нет в словаре, угадала нейросеть). Для Lenin: второе мнение об ударениях."""
+    with ACC_LOCK:
+        marked = ACC.process_all(text)
+    kinds = []
+    for t in TOK.findall(marked):
+        w = t.replace("+", "").lower()
+        e = w.replace("ё", "е")
+        kinds.append("omo" if (w in ACC.omographs or e in ACC.omographs)
+                     else "dict" if (w in ACC.accents or e in ACC.accents) else "nn")
+    return marked, kinds
+
+
 def hybrid(text: str, stressed: str) -> str:
     """Многосложные слова из stressed (Lenin), односложные как решил RUAccent."""
-    rua = _VSE_PLUS.sub(r"\1се", ACC.process_all(text))
+    with ACC_LOCK:
+        rua = _VSE_PLUS.sub(r"\1се", ACC.process_all(text))
     sil = TOK.findall(stressed)
     ms = list(TOK.finditer(rua))
     if len(ms) != len(sil):
@@ -200,6 +218,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._voice(req)
             if self.path.startswith("/tts"):
                 return self._tts(req)
+            if self.path.startswith("/accent"):
+                out = [accent_info(t) for t in req.get("texts", [])]
+                return self._json(200, {"marked": [m for m, _ in out], "kinds": [k for _, k in out]})
             self._json(404, {"error": "нет такого адреса"})
         except Exception as e:
             log("ОШИБКА " + traceback.format_exc().replace("\n", " | ")[-800:])

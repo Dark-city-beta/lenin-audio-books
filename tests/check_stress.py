@@ -56,3 +56,49 @@ for src, want in [
     vse_ok &= got == want
     print("ok  " if got == want else "BAD ", src, "->", got)
 print("все/всё:", "ВСЁ ХОРОШО" if vse_ok else "ЕСТЬ ОШИБКИ")
+
+# Словарь вселенной: книги Warhammer узнаются по серии fb2, по серии Lenin, по признакам в тексте; другие нет
+uni_ok = True
+wh_text = ("Варп бурлил. Псайкер поднял болтер, сервитор замер, Империум молчал. В варпе выли демоны, "
+           "псайкеры Империума держали болтеры, сервиторы стояли у стен.")
+for name, raw, series_name, want in [
+    ("признаки в тексте", wh_text, "", "warhammer40k"),
+    ("серия fb2", '<sequence name="Warhammer 40.000" number="3"/> текст без терминов', "", "warhammer40k"),
+    ("серия Lenin", "короткий рассказ", "Ариман", "warhammer40k"),
+    ("обычная книга", "Павка шёл к Фросеньке. Хаос и демоны в голове, император Наполеон, Терра инкогнита.", "", ""),
+]:
+    got = stress.book_universe(None, series_name, text=raw)
+    uni_ok &= got == want
+    print("ok  " if got == want else "BAD ", name, "->", repr(got))
+uf = stress.load_forms(None, "", universe="warhammer40k")
+got = stress.apply("Болтерный огонь ударил в керамитовую броню, терранские псайкеры смотрели в варп.", uf)
+want = "Б+олтерный огонь ударил в керам+итовую броню, терр+анские пс+айкеры смотрели в в+арп."
+uni_ok &= got == want
+print("ok  " if got == want else "BAD ", "формы прилагательных:", got)
+print("вселенная:", "ВСЁ ХОРОШО" if uni_ok else "ЕСТЬ ОШИБКИ")
+
+# Омографы: правило выбора между Silero и RUAccent, составные цвета, разбор реплики
+from src import homographs as hg
+homo_ok = True
+for word, s, r, want in [
+    ("поняла", "понял+а", "п+оняла", "S"),    # прошедшее время: Silero
+    ("собрались", "собрал+ись", "собр+ались", "S"),
+    ("задал", "з+адал", "зад+ал", "R"),        # мужской род без -ся: RUAccent
+    ("стены", "ст+ены", "стен+ы", "R"),        # падежи существительных: RUAccent
+    ("руки", "р+уки", "рук+и", "S"),           # исключение: в прозе чаще множественное
+    ("тащите", "т+ащите", "тащ+ите", "R"),     # настоящее время: RUAccent
+]:
+    got = hg.choose(word, s, r)
+    homo_ok &= got == want
+    print("ok  " if got == want else "BAD ", word, "->", got)
+for src, want in [("Тёмно-синий и черно-белый", "Т+ёмно-синий и ч+ёрно-белый"),
+                  ("светло-серый, но темно и светло", "св+етло-серый, но темно и светло")]:
+    got = hg.mark_compounds(src)
+    homo_ok &= got == want
+    print("ok  " if got == want else "BAD ", src, "->", got)
+new, disp = hg.resolve_line("У стены стояли руки П+авки.", "У ст+ены сто+яли р+уки П+авки.",
+                            "У стен+ы сто+яли рук+и П+авки.", ["nn", "omo", "dict", "omo", "dict"])
+want = "У стен+ы стояли руки П+авки."
+homo_ok &= new == want and len(disp) == 2
+print("ok  " if new == want else "BAD ", "реплика:", new, disp)
+print("омографы:", "ВСЁ ХОРОШО" if homo_ok else "ЕСТЬ ОШИБКИ")

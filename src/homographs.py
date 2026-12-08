@@ -128,6 +128,123 @@ def _norm(w: str) -> str:
     return w.replace("+", "").lower().replace("ё", "е")
 
 
+# ─── Правила по грамматике (эталон ударений 09.12.2026: /mnt/city17/lenin_stress_gold, 1049 мест) ───
+# Каждое правило закрывает класс ошибок, где обе модели или голосование ошибаются, а грамматика решает однозначно.
+#
+# A. Существительные женского рода на -ь: ударное окончание -и́ только в местном падеже после «в/во/на»
+#    (в печи́, на цепи́, в тени́, в сети́); в остальных падежах и во множественном числе ударение на основе
+#    (к две́ри, пролом пе́чи, звеньями старой це́пи, захлопнула две́ри). Между предлогом и словом могут стоять
+#    согласованные слова женского рода и «его/её/их» (в старой печи́, в его крови́). Особый случай: «в свя́зи с».
+#    Проверено на всех книгах (09.12.2026): без «в/на» правило почти всегда право, а Silero часто ставит
+#    «к двери́, у двери́, лужа крови́». После «в/на» у слов с частым множественным числом бывает винительный падеж
+#    (закованные в це́пи, вглядывалась в те́ни, лезет в ще́ли, игра в ко́сти): у них местный падеж ставится
+#    только при прилагательном (в прохладной тени́), при глаголах «заковать, вглядываться…» ударение на основе,
+#    в остальных случаях решают модели.
+_LOC_NOUNS = ("дверь", "печь", "цепь", "сеть", "связь", "кость", "кровь", "тень", "степь", "ночь", "пыль", "грязь",
+              "глушь", "ось", "горсть", "медь", "честь", "шерсть", "щель", "грудь")
+_LOC_PREP = {"в", "во", "на"}
+_LOC_PREP_OF = {"тени": {"в", "во"}}  # «на те́ни» почти всегда винительный: указал на тени
+_LOC_PLURAL = {"двери", "цепи", "тени", "кости", "сети", "щели"}  # множественное число частое
+_LOC_NO_STEM = {"груди"}  # «к гру́ди» и «к груди́» верны оба: без «в/на» решают модели
+_ACC_CUES = ("закова", "заковыв", "скова", "сковыв", "превра", "превращ", "вгляд", "взгляд", "всматр", "смотр",
+             "посмотр", "указ", "лез", "залез", "игра", "игры", "вцеп", "въел", "въед", "похож", "уставил", "попа",
+             "угоди", "запута")
+_POSS = {"его", "ее", "их"}
+
+
+def _stem_end(noun: str) -> Tuple[str, str]:
+    stem = noun[:-1]
+    k = max(i for i, ch in enumerate(stem) if ch in VOWELS)
+    return stem[:k] + "+" + stem[k:] + "и", stem + "+и"
+
+
+_LOC = {n[:-1] + "и": _stem_end(n) for n in _LOC_NOUNS}
+
+# B. Устойчивые сочетания с предлогом: из ви́ду, в виду́, из ле́су, за ду́шу, у воро́т (ворота, а не во́рот).
+_PREP_ANY = {"в", "во", "на", "за", "про", "через", "под", "над", "сквозь", "о", "об", "по"}
+_GEN_PREP = {"у", "до", "из", "от", "возле", "около", "близ", "вдоль", "против", "напротив", "посреди", "мимо",
+             "без", "для", "из-за", "вблизи", "вокруг", "внутри", "сквозь"}
+_PHRASE = {
+    "виду": [({"из"}, "в+иду"), ({"в", "на"}, "вид+у")],
+    "лесу": [({"из"}, "л+есу")],
+    "душу": [(_PREP_ANY | {"мою", "твою", "свою", "нашу", "вашу", "эту", "ту", "всю", "чью", "одну"}, "д+ушу")],
+    "ворот": [(_GEN_PREP - {"сквозь"}, "вор+от")],
+}
+
+# D. Слова, где второй вариант RUAccent в книгах почти не встречается (хи́тро, кле́тей, сво́ему, пи́сать).
+_ALWAYS = {"хитро": "хитр+о", "клетей": "клет+ей", "своему": "своем+у",
+           "писать": "пис+ать", "писал": "пис+ал", "писала": "пис+ала", "писали": "пис+али"}
+_ALWAYS_CASED = {"Чека": "Чек+а"}  # ЧК; со строчной это чека́ гранаты или че́ка (от «чек»): решают модели
+_COMPARE_PREV = {"еще", "все", "гораздо", "намного", "чуть", "куда", "значительно"}  # «ещё сине́е»
+
+_RULE_WORDS = set(_LOC) | set(_PHRASE) | set(_ALWAYS) | {_norm(w) for w in _ALWAYS_CASED} | {"синее"}
+
+
+def _adj_fem_sg(w: str, cases: Tuple[str, ...]) -> bool:
+    """Согласованное слово женского рода единственного числа в одном из падежей (старой, своей, этой)."""
+    if not w.endswith(("ой", "ей")) or len(w) < 3:
+        return False
+    for p in _morph_analyzer().parse(w):
+        t = p.tag
+        if t.POS in ("ADJF", "PRTF") and "femn" in t and "sing" in t and t.case in cases:
+            return True
+    return False
+
+
+def _gen_noun(w: str) -> bool:
+    """Существительное или прилагательное в родительном падеже (магазинов, деревьев, цветочной)."""
+    return len(w) > 2 and any(p.tag.POS in ("NOUN", "ADJF", "PRTF") and p.tag.case == "gent" and "Fixd" not in p.tag
+                              for p in _morph_analyzer().parse(w))
+
+
+def _prev_head(i: int, low: List[str], sid: List[int], cases: Tuple[str, ...]) -> Tuple[int, bool]:
+    """Номер слова перед формой в том же предложении (-1, если нет), пропуская до двух согласованных слов
+    женского рода и «его/её/их» (в старой своей печи, в его крови); второе: было ли среди них прилагательное."""
+    j, n, adj = i - 1, 0, False
+    while j >= 0 and sid[j] == sid[i] and n < 2:
+        if _adj_fem_sg(low[j], cases):
+            adj = True
+        elif low[j] not in _POSS:
+            break
+        j, n = j - 1, n + 1
+    return (j if j >= 0 and sid[j] == sid[i] else -1), adj
+
+
+def _rule_pick(i: int, word: str, low: List[str], sid: List[int]) -> Optional[str]:
+    w = low[i]
+    nxt = low[i + 1] if i + 1 < len(low) and sid[i + 1] == sid[i] else ""
+    prev = low[i - 1] if i > 0 and sid[i - 1] == sid[i] else ""
+    if w in _LOC:
+        stem_s, end_s = _LOC[w]
+        j, adj = _prev_head(i, low, sid, ("loct", "gent", "datv"))
+        head = low[j] if j >= 0 else ""
+        if w == "связи" and head in ("в", "во"):
+            return stem_s  # в свя́зи с этим, в этой свя́зи, убедиться в свя́зи; но «на связи́»
+        if head in _LOC_PREP_OF.get(w, _LOC_PREP):
+            if w not in _LOC_PLURAL or adj:
+                return end_s
+            if any(low[k].startswith(_ACC_CUES) for k in range(max(0, j - 3), j) if sid[k] == sid[i]):
+                return stem_s  # закованные в це́пи, вглядывалась в те́ни
+            if w != "двери" and nxt and _gen_noun(nxt):
+                return end_s   # в сети́ магазинов, в тени́ деревьев, в кости́ повреждений нет
+            return None
+        if head in _LOC_PREP:
+            return None
+        return None if w in _LOC_NO_STEM else stem_s
+    if w in _PHRASE:
+        for before, stressed in _PHRASE[w]:
+            if prev in before:
+                return stressed
+        return None
+    if word.replace("+", "") in _ALWAYS_CASED:
+        return _ALWAYS_CASED[word.replace("+", "")]
+    if w in _ALWAYS:
+        return _ALWAYS[w]
+    if w == "синее":
+        return None if nxt == "чем" or prev in _COMPARE_PREV else "с+инее"
+    return None
+
+
 def _ctx_pick(i: int, low: List[str], sid: List[int]) -> Optional[str]:
     senses, default = _CTX[low[i]]
     best: Dict[str, tuple] = {}
@@ -151,10 +268,11 @@ def _ctx_pick(i: int, low: List[str], sid: List[int]) -> Optional[str]:
 
 
 def mark_context(text: str) -> str:
-    """Ставит «+» в смысловых омографах из _CTX по подсказкам в тексте. Слова с «+» не трогает."""
+    """Ставит «+» в смысловых омографах из _CTX по подсказкам в тексте и в словах из правил по грамматике
+    (_LOC, _PHRASE, _ALWAYS). Слова с «+» не трогает."""
     toks = list(TOK.finditer(text))
     low = [_norm(m.group()) for m in toks]
-    if not any(w in _CTX for w in low):
+    if not any(w in _CTX or w in _RULE_WORDS for w in low):
         return text
     ends = [m.start() for m in _SENT_END.finditer(text)]
     import bisect
@@ -162,9 +280,14 @@ def mark_context(text: str) -> str:
     out, last = [], 0
     for i, m in enumerate(toks):
         w = m.group()
-        if low[i] not in _CTX or "+" in w:
+        if "+" in w or (low[i] not in _CTX and low[i] not in _RULE_WORDS):
             continue
-        pick = _ctx_pick(i, low, sid)
+        if low[i] == "губы" and i > 0 and sid[i - 1] == sid[i] and _adj_fem_sg(low[i - 1], ("gent",)):
+            pick = "губ+ы"  # с оттопыренной губы́, уголок нижней губы́
+        elif low[i] in _CTX:
+            pick = _ctx_pick(i, low, sid)
+        else:
+            pick = _rule_pick(i, w, low, sid)
         idx = stress_index(pick) if pick else None
         if idx is None:
             continue

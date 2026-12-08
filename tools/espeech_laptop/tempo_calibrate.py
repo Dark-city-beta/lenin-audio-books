@@ -1,11 +1,21 @@
-"""Калибровка темпа голосов ESpeech по реальному выводу (08.12.2026).
+"""Калибровка темпа голосов ESpeech по реальному выводу (08-09.12.2026).
 
-Каждый голос читает одни и те же три абзаца (через работающий сервер, как в книге), меряется темп
-артикуляции: миллисекунд на слог без пауз длиннее 80 мс. Поправка голоса k_new = k_old * a_голоса / a_цель,
-где цель: темп рассказчика ru_alexandr. Итог в D:\\tts_lab\\tempo_cal.json ({голос: {"hash", "k", "ms_per_syl"}}),
-сервер берёт k оттуда, если хэш образца совпадает. Повторный запуск уточняет поправку (итерация).
-Разметка ударений берётся у RUAccent (/accent), на темп она не влияет.
-Запуск: venv_f5\\Scripts\\python.exe scripts\\tempo_calibrate.py [голос ...]"""
+Каждый голос читает одни и те же три абзаца (через работающий сервер, как в книге), меряются:
+- общая длительность: от первого до последнего звука каждого абзаца, с паузами внутри (сумма, с);
+- темп артикуляции: миллисекунд на слог без пауз длиннее 80 мс;
+- самая длинная пауза внутри абзаца.
+Цель: рассказчик ru_alexandr, для всех голосов в обе стороны («x1» один для всех, 08.12.2026).
+
+Поправка k задаёт серверу время на реплику, поэтому выравнивает ОБЩУЮ длительность:
+k_new = k_old * длительность_голоса / длительность_рассказчика (09.12.2026). Раньше k выравнивал темп
+слогов, и голоса с медленным образцом получали лишнее время, которое F5 отдавал паузам (общая длительность
+до +9%). Темп слогов задаёт сам образец (ступень Silero, Lenin `_espeech_ref`, `ESPEECH_REF_SLOWER`), здесь
+он только проверяется: отклонение больше ART_WARN значит, что голосу нужна другая ступень образца.
+
+Итог в D:\\tts_lab\\tempo_cal.json ({голос: {"hash", "k", "total_s", "ms_per_syl", "max_gap"}}), сервер берёт
+k оттуда, если хэш образца (sha256 звука и текста) совпадает. Повторный запуск уточняет поправку.
+После записи сервер нужно перезапустить. Разметка ударений берётся у RUAccent (/accent).
+Запуск: venv_f5\\Scripts\\python.exe -X utf8 scripts\\tempo_calibrate.py [голос ...]"""
 import io
 import json
 import os
@@ -26,7 +36,9 @@ TEXTS = [
     "плечи, Павел всё же пробрался в середину вагона.",
 ]
 TARGET_VOICE = "ru_alexandr"
-K_RANGE = (0.75, 1.15)
+K_RANGE = (0.85, 1.15)
+TOL = 0.03       # отклонение общей длительности от рассказчика, которое не правится
+ART_WARN = 0.06  # отклонение темпа слогов, при котором голосу нужна другая ступень образца
 
 
 def post(path, body, timeout=600):
@@ -36,15 +48,20 @@ def post(path, body, timeout=600):
         return r.read()
 
 
-def articulation(x, sr, syl):
-    """мс на слог без пауз от 80 мс (окна 10 мс тише 2,5% пика)."""
+def envelope(x, sr):
+    """Окна 10 мс громче max(0,004, 2,5% пика), от первого до последнего звука."""
     hop = int(sr * 0.01)
     m = len(x) // hop
     en = np.sqrt((x[: m * hop].reshape(m, hop) ** 2).mean(axis=1))
     on = en > max(0.004, en.max() * 0.025)
     idx = np.nonzero(on)[0]
-    on = on[idx[0]: idx[-1] + 1]
-    gaps, i = 0, 0
+    return on[idx[0]: idx[-1] + 1]
+
+
+def measure(x, sr, syl):
+    """(длительность с, мс на слог без пауз от 80 мс, самая длинная пауза с)."""
+    on = envelope(x, sr)
+    gaps, longest, i = 0, 0, 0
     while i < len(on):
         if not on[i]:
             j = i
@@ -52,10 +69,11 @@ def articulation(x, sr, syl):
                 j += 1
             if j - i >= 8:
                 gaps += j - i
+            longest = max(longest, j - i)
             i = j
         else:
             i += 1
-    return (len(on) - gaps) * 10 / syl
+    return len(on) * 0.01, (len(on) - gaps) * 10 / syl, longest * 0.01
 
 
 health = json.loads(urllib.request.urlopen(URL + "/health", timeout=10).read())
@@ -68,24 +86,29 @@ marked = json.loads(post("/accent", {"texts": TEXTS}))["marked"]
 cal = json.load(open(CAL, encoding="utf-8")) if os.path.exists(CAL) else {}
 meas = {}
 for v in voices:
-    rates = []
+    parts = []
     for t, mk in zip(TEXTS, marked):
         x, sr = sf.read(io.BytesIO(post("/tts", {"voice": v, "text": t, "stressed": mk})), dtype="float32")
-        rates.append(articulation(x, sr, sum(c in VOWELS for c in t)))
-    meas[v] = float(np.mean(rates))
-    print(f"{v}: k {kcur.get(v, 1.0):.2f}, {meas[v]:.0f} мс/слог ({', '.join(f'{r:.0f}' for r in rates)})", flush=True)
-target = meas[TARGET_VOICE]
+        parts.append(measure(x, sr, sum(c in VOWELS for c in t)))
+    meas[v] = (sum(p[0] for p in parts), float(np.mean([p[1] for p in parts])), max(p[2] for p in parts))
+    print(f"{v}: k {kcur.get(v, 1.0):.2f}, {meas[v][0]:.1f} с, {meas[v][1]:.0f} мс/слог, пауза до {meas[v][2]:.2f} с",
+          flush=True)
+tot_t, art_t, _ = meas[TARGET_VOICE]
 for v in voices:
     if v == TARGET_VOICE:
         continue
-    # Подтягиваем только тех, кто быстрее рассказчика (жалобы были на ускорения), и уже откалиброванных
-    # (уточнение). Медленные голоса сохраняют задуманную неспешность персонажа (k до 0,85 по образцу).
-    if meas[v] >= target * 0.97 and v not in cal:
-        print(f"  {v}: {meas[v]:.0f} мс/слог, не быстрее рассказчика, без поправки")
-        continue
-    k_new = min(K_RANGE[1], max(K_RANGE[0], kcur.get(v, 1.0) * meas[v] / target))
-    cal[v] = {"hash": hashes[v], "k": round(k_new, 3), "ms_per_syl": round(meas[v], 1)}
-    print(f"  {v}: {meas[v]:.0f} мс/слог против {target:.0f} у рассказчика, k {kcur.get(v, 1.0):.2f} -> {k_new:.2f}")
-cal[TARGET_VOICE] = {"hash": hashes[TARGET_VOICE], "k": 1.0, "ms_per_syl": round(target, 1)}
+    tot, art, gap = meas[v]
+    k_old = kcur.get(v, 1.0)
+    k_new = k_old if abs(tot / tot_t - 1) <= TOL else min(K_RANGE[1], max(K_RANGE[0], k_old * tot / tot_t))
+    cal[v] = {"hash": hashes[v], "k": round(k_new, 3), "total_s": round(tot, 2), "ms_per_syl": round(art, 1),
+              "max_gap": round(gap, 2)}
+    note = (f"k {k_old:.2f} без изменений" if k_new == k_old else f"k {k_old:.2f} -> {k_new:.2f}")
+    print(f"  {v}: {tot:.1f} с против {tot_t:.1f} у рассказчика ({tot / tot_t - 1:+.0%}), {note}")
+    if abs(art / art_t - 1) > ART_WARN:
+        side = "быстрее" if art < art_t else "медленнее"
+        print(f"  ВНИМАНИЕ {v}: слоги {art:.0f} мс против {art_t:.0f}, говорит {side} рассказчика: "
+              f"нужна другая ступень образца (Lenin ESPEECH_REF_SLOWER)")
+cal[TARGET_VOICE] = {"hash": hashes[TARGET_VOICE], "k": 1.0, "total_s": round(tot_t, 2),
+                     "ms_per_syl": round(art_t, 1), "max_gap": round(meas[TARGET_VOICE][2], 2)}
 json.dump(cal, open(CAL, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print("записано:", CAL)

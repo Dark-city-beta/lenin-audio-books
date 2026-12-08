@@ -23,7 +23,9 @@ import asyncio
 import base64
 import io
 import json
+import subprocess
 import time
+from xml.sax.saxutils import escape as xml_escape
 from typing import List, Dict, Callable, Optional, Tuple
 
 import torch
@@ -34,6 +36,25 @@ from pydub import AudioSegment
 import config
 from src.text_utils import split_into_chunks, clean_for_tts
 from src.text_normalizer import spoken_heading
+
+# ─── Единый темп голосов (08.12.2026) ───────────────────────────────────
+# Голоса каталога от природы читают с разной скоростью: одни и те же три абзаца eugene прочитывает за 20 с,
+# рассказчик ru_alexandr за 25 с, ru_ramilia за 37 с. В ESpeech это расходилось дальше (образец eugene в 1,25
+# раза быстрее рассказчика -> паузы, гудение, повторы). Владелец проекта: один «x1» для всех голосов,
+# а скорость из веба (0,85, 1,25) одинаково ускоряет всю книгу при сборке. Поэтому каждый голос читает на
+# той ступени скорости Silero (SSML prosody), которая ближе всего к темпу рассказчика, остаток (до 10%)
+# в режиме Silero добирается ffmpeg atempo (высота голоса не меняется), у Edge скорость ставится точным
+# процентом. Образец для ESpeech читается на той же ступени, остаток выравнивает калибровка сервера.
+# Замер раз на голос, итог в <кэш>/voice_tempo.json.
+TEMPO_TEXTS = (
+    "Он поднял руки и потёр глаза. Осколки серебра в груди сместились ближе к стучащим сердцам.",
+    "Навигатор оглянулся. В комнате было темно. Светосферы не горели. Даже те, что парили на суспензорных "
+    "полях и работали от собственных батарей, погасли.",
+    "Павел оглянулся на коренастого чекиста. Работая руками, плечами и кое-где кулаками, взбираясь на чужие "
+    "плечи, Павел всё же пробрался в середину вагона.",
+)
+SILERO_RATES = ("x-slow", "slow", "medium", "fast", "x-fast")
+TEMPO_VERSION = "1"
 
 try:
     import edge_tts
@@ -135,6 +156,9 @@ class TTSEngine:
         else:
             model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
         content_key = f"{model_tag}|{voice}|{text}"
+        vt = self.voice_tempo(voice)
+        if vt.get("rate") not in (None, "medium", "+0%") or vt.get("stretch", 1.0) != 1.0:
+            content_key += f"|tempo:{vt.get('rate')}:{vt.get('stretch', 1.0):.3f}"
         if len(text) > config.TTS_MAX_CHUNK_LENGTH:
             content_key += "|p2"  # стыки кусков с паузой как между предложениями (декабрь 2026)
         content_key = content_key.encode("utf-8")
@@ -337,18 +361,31 @@ class TTSEngine:
 
     # ─── Синтез одной реплики ──────────────────────────────────────────
 
-    def _synthesize(self, text: str, voice: str, precleaned: bool = False) -> torch.Tensor:
-        """Синтезирует текст выбранным голосом. Для Edge при неудаче бросает EdgeUnavailable."""
+    def _synthesize(self, text: str, voice: str, precleaned: bool = False, tempo: str = "full",
+                    rate: str = None) -> torch.Tensor:
+        """Синтезирует текст выбранным голосом. Для Edge при неудаче бросает EdgeUnavailable.
+        tempo: "full" темп рассказчика (ступень Silero и остаток atempo), "preset" только ступень
+        (образец для ESpeech), "off" как голос читает сам (замер темпа)."""
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
+        vt = self.voice_tempo(voice) if tempo != "off" else {}
+        if rate and tempo != "off":  # своя ступень (образец ESpeech у ESPEECH_REF_SLOWER)
+            vt = dict(vt, rate=rate)
 
         if engine == "edge":
             if not HAS_EDGE_TTS:
                 raise EdgeUnavailable("пакет edge-tts не установлен")
             return self._synthesize_edge(
                 text, info.get("voice_id", "ru-RU-DmitryNeural"),
-                rate=info.get("rate", "+0%"), pitch=info.get("pitch_shift", "+0Hz"),
+                rate=vt.get("rate") or info.get("rate", "+0%"), pitch=info.get("pitch_shift", "+0Hz"),
             )
+        audio = self._synthesize_silero(text, voice, precleaned, vt.get("rate") or "medium")
+        stretch = vt.get("stretch", 1.0) if tempo == "full" else 1.0
+        return self._atempo(audio, stretch) if stretch != 1.0 else audio
+
+    def _synthesize_silero(self, text: str, voice: str, precleaned: bool, rate: str = "medium") -> torch.Tensor:
+        info = self.voice_info(voice)
+        engine = info.get("engine", "silero")
 
         if engine not in config.SILERO_MODEL_FILES:
             engine, voice = "silero", config.DEFAULT_NARRATOR_VOICE
@@ -366,9 +403,15 @@ class TTSEngine:
             if engine == "silero_cis":
                 # v5_cis_base не ставит ударения сама: размечаем каждое слово (ручные '+' сохраняются)
                 chunk = self._get_accentor()(chunk)
-            audio_parts.append(self._get_model(engine).apply_tts(
-                text=chunk, speaker=speaker, sample_rate=self.sample_rate,
-            ))
+            if rate == "medium":
+                audio_parts.append(self._get_model(engine).apply_tts(
+                    text=chunk, speaker=speaker, sample_rate=self.sample_rate,
+                ))
+            else:
+                ssml = f'<speak><prosody rate="{rate}">{xml_escape(chunk)}</prosody></speak>'
+                audio_parts.append(self._get_model(engine).apply_tts(
+                    ssml_text=ssml, speaker=speaker, sample_rate=self.sample_rate,
+                ))
             chunk_ends.append(chunk[-1:])
 
         if not audio_parts:
@@ -495,61 +538,134 @@ class TTSEngine:
         self._espeech_voices.add(voice)
 
     @staticmethod
-    def _ref_tempo(audio, sample_rate: int, text: str) -> float:
-        """Темп образца относительно рассказчика: слогов в секунду речи / config.ESPEECH_REF_RATE."""
+    def _speech_span(audio, sample_rate: int) -> float:
+        """От первого до последнего звука, с паузами внутри (окна 10 мс громче 2,5% пика), с."""
         x = np.asarray(audio.squeeze().detach().cpu().numpy() if torch.is_tensor(audio) else audio, dtype=np.float32)
-        win = int(sample_rate * 0.02)
-        if len(x) < win * 3:
-            return 1.0
-        en = np.sqrt((x[: len(x) // win * win].reshape(-1, win) ** 2).mean(axis=1))
-        act = np.nonzero(en > max(0.01, en.max() * 0.03))[0]
-        sec = (act[-1] - act[0] + 1) * 0.02 if len(act) else 0.0
-        syl = sum(ch in "аеёиоуыэюяАЕЁИОУЫЭЮЯ" for ch in text)
-        return syl / sec / config.ESPEECH_REF_RATE if sec else 1.0
+        hop = int(sample_rate * 0.01)
+        m = len(x) // hop
+        if m < 3:
+            return 0.0
+        en = np.sqrt((x[: m * hop].reshape(m, hop) ** 2).mean(axis=1))
+        idx = np.nonzero(en > max(0.004, en.max() * 0.025))[0]
+        return (idx[-1] - idx[0] + 1) * 0.01 if len(idx) else 0.0
 
-    def _espeech_ref(self, path: str, text: str, voice: str) -> None:
-        """Образец голоса для клонирования в темпе рассказчика.
-        F5 копирует темп образца, а время на реплику задаёт сервер по слогам. Голос с быстрым образцом
-        получает больше времени, чем ему нужно на слова, и тратит его на паузы, гудение и повторы
-        (08.12.2026: образец eugene в 1,25 раза быстрее рассказчика; пауза 1,2-1,6 с и «умввв» после
-        «Через минуту,», «Рабо-ботая», «Работая руками, работая руками»). Поэтому образец, который быстрее
-        рассказчика больше чем в config.ESPEECH_REF_FAST раза, Silero читает медленнее (SSML prosody slow),
-        и берётся вариант ближе к темпу рассказчика. Итог замера лежит рядом (<образец>.tempo); образцы
-        в обычном темпе не меняются ни на байт."""
-        if self._cache_ok(path) and os.path.exists(path + ".tempo"):
-            return
-        fresh = not self._cache_ok(path)
-        if fresh:
-            try:
-                audio = self._synthesize(text, voice, precleaned=True)
-            except EdgeUnavailable:
-                audio = self._synthesize(text, self._fallback_voice(voice), precleaned=True)
-        else:
-            x, sr = sf.read(path, dtype="float32")
-            audio = torch.from_numpy(x if x.ndim == 1 else x.mean(axis=1))
-        tempo = self._ref_tempo(audio, self.sample_rate, text)
-        note = {"tempo": round(tempo, 3)}
+    def _atempo(self, audio: torch.Tensor, factor: float) -> torch.Tensor:
+        """Темп звука в factor раз без смены высоты (ffmpeg atempo). При сбое звук как был."""
+        x = np.ascontiguousarray(audio.squeeze().detach().cpu().numpy(), dtype=np.float32)
+        try:
+            out = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "f32le", "-ar", str(self.sample_rate), "-ac", "1",
+                                  "-i", "pipe:0", "-af", f"atempo={factor:.4f}", "-f", "f32le", "pipe:1"],
+                                 input=x.tobytes(), capture_output=True, check=True, timeout=120).stdout
+            return torch.from_numpy(np.frombuffer(out, dtype=np.float32).copy())
+        except Exception as e:
+            print(f"[TTS] atempo не сработал ({e}), реплика в темпе голоса", flush=True)
+            return audio
+
+    def _tempo_duration(self, voice: str, rate: str) -> float:
+        info = self.voice_info(voice)
+        total = 0.0
+        for text in TEMPO_TEXTS:
+            if info.get("engine") == "edge":
+                audio = self._synthesize_edge(clean_for_tts(text), info.get("voice_id", "ru-RU-DmitryNeural"),
+                                              rate=rate, pitch=info.get("pitch_shift", "+0Hz"))
+            else:
+                audio = self._synthesize_silero(clean_for_tts(text), voice, True, rate)
+            total += self._speech_span(audio, self.sample_rate)
+        return total
+
+    def voice_tempo(self, voice: str) -> Dict:
+        """Темп голоса к рассказчику config.TEMPO_REFERENCE_VOICE: {"rate": ступень Silero или процент Edge,
+        "tempo": темп на этой ступени (больше 1 = быстрее), "stretch": остаток для atempo в режиме Silero}.
+        Считается раз на голос по трём абзацам TEMPO_TEXTS, хранится в <кэш>/voice_tempo.json."""
+        if not getattr(config, "VOICE_TEMPO_SYNC", True):
+            return {}
+        cached = self._voice_tempo.get(voice) if hasattr(self, "_voice_tempo") else None
+        if cached is not None:
+            return cached
+        if not hasattr(self, "_voice_tempo"):
+            self._voice_tempo = {}
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
-        if tempo > getattr(config, "ESPEECH_REF_FAST", 1.1) and engine in config.SILERO_MODEL_FILES:
-            model = self._get_model(engine)
-            speaker = info.get("speaker", voice)
-            if speaker in model.speakers:
-                try:
-                    stressed = self._get_accentor()(text) if engine == "silero_cis" else text
-                    slow = model.apply_tts(ssml_text=f'<speak><prosody rate="slow">{stressed}</prosody></speak>',
-                                           speaker=speaker, sample_rate=self.sample_rate)
-                    slow = self._trim_trailing_noise(slow)
-                    t2 = self._ref_tempo(slow, self.sample_rate, text)
-                    if abs(t2 - 1) < abs(tempo - 1):
-                        audio, note, fresh = slow, {"tempo": round(t2, 3), "was": round(tempo, 3), "prosody": "slow"}, True
-                        print(f"[ESpeech] образец {voice} был в {tempo:.2f} раза быстрее рассказчика, "
-                              f"прочитан медленнее: {t2:.2f}", flush=True)
-                except Exception as e:  # без SSML остаётся обычный образец
-                    note["slow_error"] = f"{type(e).__name__}: {e}"[:200]
-        if fresh:
-            self._store(audio, path)
-        json.dump(note, open(path + ".tempo", "w", encoding="utf-8"), ensure_ascii=False)
+        if engine != "edge" and engine not in config.SILERO_MODEL_FILES:
+            return {}
+        path = os.path.join(self.cache_dir, "voice_tempo.json")
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        ref_voice = getattr(config, "TEMPO_REFERENCE_VOICE", "ru_alexandr")
+        tag = (f"edge:{info.get('voice_id')}" if engine == "edge"
+               else f"{config.SILERO_MODEL_FILES[engine][0]}:{info.get('speaker', voice)}")
+        key = f"{TEMPO_VERSION}|{tag}|{ref_voice}"
+        if data.get(voice, {}).get("key") == key:
+            self._voice_tempo[voice] = data[voice]
+            return data[voice]
+        try:
+            ref = data.get("_ref", {})
+            if ref.get("key") != f"{TEMPO_VERSION}|{ref_voice}":
+                ref = {"key": f"{TEMPO_VERSION}|{ref_voice}", "dur": self._tempo_duration(ref_voice, "medium")}
+                data["_ref"] = ref
+            tol = getattr(config, "VOICE_TEMPO_TOL", 0.03)
+            if engine == "edge":
+                t0 = ref["dur"] / self._tempo_duration(voice, "+0%")
+                pct = int(round((t0 - 1) * -100 / t0))
+                rate = f"{pct:+d}%"
+                res = {"key": key, "rate": rate, "tempo": round(t0, 3), "natural": round(t0, 3), "stretch": 1.0}
+            else:
+                tempos = {}
+                i = SILERO_RATES.index("medium")
+                tempos[i] = ref["dur"] / self._tempo_duration(voice, "medium")
+                step = -1 if tempos[i] > 1 else 1  # быстрее рассказчика -> медленнее ступень
+                while abs(tempos[i] - 1) > tol and 0 <= i + step < len(SILERO_RATES):
+                    tempos[i + step] = ref["dur"] / self._tempo_duration(voice, SILERO_RATES[i + step])
+                    if abs(tempos[i + step] - 1) >= abs(tempos[i] - 1):
+                        break
+                    i += step
+                tm = tempos[i]
+                res = {"key": key, "rate": SILERO_RATES[i], "tempo": round(tm, 3),
+                       "natural": round(tempos[SILERO_RATES.index("medium")], 3),
+                       "stretch": round(1 / tm, 3) if abs(tm - 1) > tol else 1.0}
+        except EdgeUnavailable as e:  # Edge недоступен: голос читает как раньше, замер в другой раз
+            print(f"[TTS] темп голоса {voice} не измерен: {e}", flush=True)
+            self._voice_tempo[voice] = {}
+            return {}
+        data[voice] = res
+        tmp = path + ".tmp"
+        json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        print(f"[TTS] темп голоса {voice}: сам {res['natural']:.2f} от рассказчика, ступень {res['rate']}"
+              f" -> {res['tempo']:.2f}" + (f", остаток atempo x{res['stretch']:.3f}" if res["stretch"] != 1.0 else ""),
+              flush=True)
+        self._voice_tempo[voice] = res
+        return res
+
+    def _espeech_ref(self, path: str, text: str, voice: str) -> None:
+        """Образец голоса для клонирования ESpeech на той же ступени скорости Silero, что и голос в режиме
+        Silero (voice_tempo): F5 копирует темп образца, а время на реплику сервер задаёт по слогам в темпе
+        рассказчика. Образец быстрее или медленнее рассказчика давал паузы, гудение и повторы
+        (08.12.2026, eugene: «Через минуту, умввв», «Работая руками, работая руками»). Остаток до 10%
+        выравнивает калибровка сервера (tempo_cal.json). Ступень записана рядом (<образец>.tempo)."""
+        rate = self.voice_tempo(voice).get("rate") or "medium"
+        if voice in getattr(config, "ESPEECH_REF_SLOWER", ()) and rate in SILERO_RATES[1:]:
+            rate = SILERO_RATES[SILERO_RATES.index(rate) - 1]
+        marker = path + ".tempo"
+        try:
+            note = json.load(open(marker, encoding="utf-8"))
+        except (OSError, ValueError):
+            note = {}
+        if self._cache_ok(path) and note.get("rate") == rate and note.get("v") == TEMPO_VERSION:
+            return
+        try:
+            audio = self._synthesize(text, voice, precleaned=True, tempo="preset", rate=rate)
+        except EdgeUnavailable:
+            audio = self._synthesize(text, self._fallback_voice(voice), precleaned=True, tempo="preset")
+        self._store(audio, path)
+        span = self._speech_span(audio, self.sample_rate)
+        syl = sum(ch in "аеёиоуыэюяАЕЁИОУЫЭЮЯ" for ch in text)
+        tempo = syl / span / config.ESPEECH_REF_RATE if span else 1.0
+        json.dump({"v": TEMPO_VERSION, "rate": rate, "tempo": round(tempo, 3)},
+                  open(marker, "w", encoding="utf-8"), ensure_ascii=False)
+        print(f"[ESpeech] образец {voice}: ступень {rate}, темп {tempo:.2f} от рассказчика", flush=True)
 
     def _synthesize_espeech(self, text: str, voice: str) -> torch.Tensor:
         """Реплика голосом ESpeech. Ударения в многосложных словах ставит Silero (с учётом словарей и «вс+е»),

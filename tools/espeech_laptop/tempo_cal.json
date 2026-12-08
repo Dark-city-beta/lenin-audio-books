@@ -1,13 +1,157 @@
 {
  "ru_kermen": {
   "hash": "c586095d12153a45",
-  "k": 0.933,
-  "ms_per_syl": 156.8
+  "k": 0.93,
+  "total_s": 27.09,
+  "ms_per_syl": 153.7,
+  "max_gap": 0.71
  },
  "ru_alexandr": {
   "hash": "1f9fb56805e93d12",
   "k": 1.0,
-  "ms_per_syl": 156.3
+  "total_s": 26.58,
+  "ms_per_syl": 158.9,
+  "max_gap": 0.71
  },
- "_note": "08.12.2026: поправка eugene 0,88 снята. Она тратилась на паузы 1,2-1,6 с, гудение и повторы. Образец eugene теперь читается медленнее (Lenin, TTSEngine._espeech_ref), его темп 1,02 рассказчика, k = 1,0."
+ "_note": "08.12.2026: поправка eugene 0,88 снята. Она тратилась на паузы 1,2-1,6 с, гудение и повторы. Образец eugene теперь читается медленнее (Lenin, TTSEngine._espeech_ref), его темп 1,02 рассказчика, k = 1,0.",
+ "aidar": {
+  "hash": "7bc1a94fa13c8ecd",
+  "k": 1.05,
+  "total_s": 26.52,
+  "ms_per_syl": 163.0,
+  "max_gap": 0.68
+ },
+ "baya": {
+  "hash": "c772504d020376bc",
+  "k": 1.01,
+  "total_s": 26.72,
+  "ms_per_syl": 165.6,
+  "max_gap": 0.61
+ },
+ "eugene": {
+  "hash": "46f3cce4a9318267",
+  "k": 1.0,
+  "total_s": 26.53,
+  "ms_per_syl": 155.6,
+  "max_gap": 0.74
+ },
+ "kseniya": {
+  "hash": "379e98b269b2eb29",
+  "k": 1.006,
+  "total_s": 25.72,
+  "ms_per_syl": 157.6,
+  "max_gap": 0.78
+ },
+ "ru_aigul": {
+  "hash": "41a908c7671656f0",
+  "k": 1.01,
+  "total_s": 26.02,
+  "ms_per_syl": 154.8,
+  "max_gap": 0.62
+ },
+ "ru_alfia2": {
+  "hash": "0e4c7dfd1d6f6f93",
+  "k": 0.99,
+  "total_s": 26.79,
+  "ms_per_syl": 153.8,
+  "max_gap": 0.62
+ },
+ "ru_bogdan": {
+  "hash": "1612e7135cd4989b",
+  "k": 1.0,
+  "total_s": 26.5,
+  "ms_per_syl": 158.6,
+  "max_gap": 0.75
+ },
+ "ru_dmitriy": {
+  "hash": "c069116d5e4dc79a",
+  "k": 1.0,
+  "total_s": 26.19,
+  "ms_per_syl": 157.3,
+  "max_gap": 0.62
+ },
+ "ru_eduard": {
+  "hash": "613d2902314bef7e",
+  "k": 0.967,
+  "total_s": 28.57,
+  "ms_per_syl": 162.2,
+  "max_gap": 0.74
+ },
+ "ru_gamat": {
+  "hash": "b3b25f2631c3b15c",
+  "k": 1.0,
+  "total_s": 25.97,
+  "ms_per_syl": 156.0,
+  "max_gap": 0.62
+ },
+ "ru_igor": {
+  "hash": "1de6128acc537af6",
+  "k": 0.968,
+  "total_s": 28.28,
+  "ms_per_syl": 164.4,
+  "max_gap": 0.79
+ },
+ "ru_karina": {
+  "hash": "6fe2846d06fa8548",
+  "k": 1.04,
+  "total_s": 26.02,
+  "ms_per_syl": 164.1,
+  "max_gap": 0.62
+ },
+ "ru_kejilgan": {
+  "hash": "f2c151001784cfeb",
+  "k": 0.977,
+  "total_s": 27.62,
+  "ms_per_syl": 162.1,
+  "max_gap": 0.72
+ },
+ "ru_marat": {
+  "hash": "78d7a929a74da786",
+  "k": 1.0,
+  "total_s": 26.27,
+  "ms_per_syl": 154.8,
+  "max_gap": 0.71
+ },
+ "ru_miyau": {
+  "hash": "1dc1051d7c0ae675",
+  "k": 0.96,
+  "total_s": 27.36,
+  "ms_per_syl": 160.0,
+  "max_gap": 0.78
+ },
+ "ru_oksana": {
+  "hash": "fd07f8a93834fbbf",
+  "k": 0.99,
+  "total_s": 26.09,
+  "ms_per_syl": 156.3,
+  "max_gap": 0.66
+ },
+ "ru_ramilia": {
+  "hash": "00c6ed652276b22f",
+  "k": 1.0,
+  "total_s": 26.7,
+  "ms_per_syl": 154.2,
+  "max_gap": 0.66
+ },
+ "ru_roman": {
+  "hash": "b62fdcb89306da67",
+  "k": 1.0,
+  "total_s": 26.6,
+  "ms_per_syl": 158.8,
+  "max_gap": 0.72
+ },
+ "ru_safarhuja": {
+  "hash": "c79eb3f457d0d239",
+  "k": 1.0,
+  "total_s": 26.75,
+  "ms_per_syl": 160.0,
+  "max_gap": 0.76
+ },
+ "ru_sibday": {
+  "hash": "ad8e6393062278ba",
+  "k": 1.002,
+  "total_s": 25.61,
+  "ms_per_syl": 161.8,
+  "max_gap": 0.63
+ }
 }

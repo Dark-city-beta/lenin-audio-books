@@ -102,12 +102,24 @@ def mark_compounds(text: str) -> str:
     return _COMPOUND_RE.sub(sub, text)
 
 
-def _accent_batch(base: str, texts: List[str], timeout: float = 180) -> Tuple[List[str], List[List[str]]]:
+def _accent_batch(base: str, texts: List[str], timeout: float = 180, wait_s: float = 300) -> Tuple[List[str], List[List[str]]]:
+    """Разметка RUAccent с ноутбука. Если сервер перезапускается или туннель переподключается,
+    ждём до wait_s секунд (адрес ищется заново), потом ошибка: шаг омографов будет пропущен."""
+    import time
+    from src import espeech_link
     body = json.dumps({"texts": texts}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(base + "/accent", body, {"Content-Type": "application/json; charset=utf-8"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = json.loads(r.read().decode("utf-8"))
-    return out["marked"], out["kinds"]
+    start = time.time()
+    while True:
+        try:
+            req = urllib.request.Request(base + "/accent", body, {"Content-Type": "application/json; charset=utf-8"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                out = json.loads(r.read().decode("utf-8"))
+            return out["marked"], out["kinds"]
+        except OSError:
+            if time.time() - start > wait_s:
+                raise
+            time.sleep(15)
+            base = espeech_link.find()[0] or base
 
 
 def resolve_line(text: str, silero: str, rua: str, kinds: List[str]) -> Tuple[str, List[list]]:

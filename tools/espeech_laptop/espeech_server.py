@@ -13,6 +13,7 @@ API:
   GET  /health           {"ok": true, "voices": {имя: хэш образца}, ...}
   POST /voice            {"name", "text", "stressed", "wav_b64"}: образец голоса для клонирования
   POST /tts              {"voice", "text", "stressed"} -> audio/wav 48000 Гц моно float32
+                         длительность по слогам в темпе рассказчика (см. «Темп»), а не по байтам, как в F5
                          (заголовок X-Markup: итоговая разметка в base64, для лога)
   POST /accent           {"texts": [...]} -> {"marked": [...], "kinds": [[omo|dict|nn, ...], ...]}
                          разметка RUAccent: второе мнение для омографов и словарных слов (Lenin, stress_vote)
@@ -43,7 +44,7 @@ def _sf_load(path, *a, **k):
 
 torchaudio.load = _sf_load  # torchaudio 2.11 читает через torchcodec, которому нужен FFmpeg
 
-from f5_tts.infer.utils_infer import infer_process, load_model, load_vocoder, preprocess_ref_audio_text
+from f5_tts.infer.utils_infer import chunk_text, infer_process, load_model, load_vocoder, preprocess_ref_audio_text
 from f5_tts.model import DiT
 from huggingface_hub import hf_hub_download
 from ruaccent import RUAccent
@@ -130,28 +131,121 @@ def _load_voice(name: str) -> None:
     ref_audio, ref_text = preprocess_ref_audio_text(os.path.join(VOICES, name + ".wav"),
                                                     hybrid(meta["text"], meta["stressed"]), show_info=lambda *a: None)
     _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text,
-                     "ref_s": sf.info(ref_audio).duration}
+                     "ref_s": sf.info(ref_audio).duration, "k": voice_k(ref_audio, ref_text)}
 
 
-# Подобрано 07.12.2026 (scripts\test_floor.py): при границах 0,7-1,2 с модель говорит в обычном темпе
-# (0,16-0,24 с на слог), остаток заполняет тишиной; без границы короткие реплики выходили пустыми.
-FLOOR = {"base": 0.4, "syl": 0.25, "min": 1.0}
+# ─── Темп ──────────────────────────────────────────────────────────────
+# F5 сам темпа не знает: длительность реплики он берёт пропорционально числу БАЙТ текста, а темп копирует
+# с образца голоса. Отсюда скачки скорости (найдено 08.12.2026 по книге 14): короткие и средние реплики
+# выходили на 10-20% быстрее длинных абзацев, персонаж с быстрым образцом (eugene) в 1,5 раза быстрее
+# рассказчика. Теперь длительность каждой реплики (и каждого куска длинного абзаца) задаётся по слогам
+# и паузам на знаках препинания, одинаково для всех голосов. Коэффициенты сняты с длинных абзацев
+# рассказчика ru_alexandr в книге 14 (ошибка модели 2%), то есть привычный темп повествования
+# сохраняется, а всё остальное подтягивается к нему. tail: тишина в начале и конце, которую F5 оставляет
+# в любом куске (около 0,6 с; начало обрезается, конец обрезает Lenin).
+TEMPO = {"syl": 0.171, "comma": 0.090, "stop": 0.213, "tail": 0.6}
+_STOP_IN = re.compile(r"[.!?…]+(?=\s)")
+_COMMA_IN = re.compile(r"[,;:]|\s[–—-]\s")
+CROSS_FADE = 0.15  # как у F5 между кусками длинного абзаца
+
+# Нижняя граница для совсем коротких реплик («Брат?», «Нет!»): меньше 1 с F5 выдаёт пустоту или
+# скомканный звук (scripts\test_floor.py, 07.12.2026). Лишнее время модель заполняет тишиной, её обрезаем.
+FLOOR = {"min": 1.0}
 
 
-def min_duration(v: dict, markup: str, floor_cfg: dict = None):
-    """
-    Длительность для коротких реплик. F5 считает её по числу байт текста, и на «Брат?», «Ариман?»
-    времени не хватает: реплика выходит пустой или скомканной. Нижняя граница по слогам
-    (base + syl на слог, не меньше min); лишнее время модель заполняет тишиной, её обрезаем.
-    Для длинных реплик (оценка F5 больше границы) None.
-    """
+def speech_seconds(markup: str, tempo: dict = None, k: float = 1.0) -> float:
+    """Сколько должен длиться кусок текста в темпе рассказчика (без ведущей и хвостовой тишины).
+    k: темп голоса относительно рассказчика (меньше 1 = медленнее)."""
+    t = {**TEMPO, **(tempo or {})}
+    plain = markup.replace("+", "")
+    inner = plain.rstrip(" .!?…»\"")
+    return (t["syl"] * sum(ch in VOWELS for ch in plain) + t["comma"] * len(_COMMA_IN.findall(inner))
+            + t["stop"] * len(_STOP_IN.findall(inner))) / k
+
+
+# Темп образца рассказчика ru_alexandr (40 слогов эталонной фразы за 7,4 с речи). Образцы других голосов
+# читают ту же фразу от 0,69 (ru_ramilia) до 1,25 (eugene) этого темпа. Персонаж сохраняет часть своей
+# манеры: медленные голоса говорят чуть медленнее рассказчика (не меньше 0,85), а быстрее рассказчика
+# не говорит никто: именно ускорения резали слух.
+NARRATOR_RATE = 5.41
+VOICE_K = (0.85, 1.0)
+
+
+def voice_k(ref_audio: str, ref_text: str) -> float:
+    x, sr = sf.read(ref_audio, dtype="float32")
+    x = x if x.ndim == 1 else x.mean(axis=1)
+    sp = speech_len(x, sr)
+    rate = sum(ch in VOWELS for ch in ref_text.replace("+", "")) / sp if sp else NARRATOR_RATE
+    return min(VOICE_K[1], max(VOICE_K[0], rate / NARRATOR_RATE))
+
+
+def target_duration(v: dict, chunk: str, floor_cfg: dict = None, tempo: dict = None, scale: float = 1.0) -> float:
+    """fix_duration для F5: образец + речь в темпе голоса (scale: поправка второй попытки)
+    + тишина по краям, не меньше нижней границы."""
+    t = {**TEMPO, **(tempo or {})}
     f = {**FLOOR, **(floor_cfg or {})}
-    if len(markup) >= 60:
-        return None
-    syl = sum(ch in VOWELS for ch in markup)
-    est = v["ref_s"] / len(v["ref_text"].encode("utf-8")) * len(markup.encode("utf-8"))
-    floor = max(f["min"], f["base"] + f["syl"] * syl)
-    return v["ref_s"] + floor if est < floor else None
+    return v["ref_s"] + max(f["min"], speech_seconds(chunk, t, v.get("k", 1.0)) * scale + t["tail"])
+
+
+def speech_len(x: np.ndarray, sr: int) -> float:
+    """Длительность речи без тишины по краям (окна 20 мс громче 3% пика)."""
+    win = int(sr * 0.02)
+    if len(x) < win:
+        return 0.0
+    en = np.sqrt((x[: len(x) // win * win].reshape(-1, win) ** 2).mean(axis=1))
+    act = np.nonzero(en > max(0.01, en.max() * 0.03))[0]
+    return (act[-1] - act[0] + 1) * 0.02 if len(act) else 0.0
+
+
+# Короткие куски F5 иногда проговаривает быстрее заданного и оставляет больше тишины (проверка 08.12.2026:
+# реплики 5-15 слогов до 1,28 раза быстрее нормы). Если темп ушёл дальше этого допуска, кусок генерируется
+# ещё раз с поправленной длительностью, и берётся вариант ближе к норме.
+TEMPO_TOL = 0.08
+
+
+def _infer_chunk(v: dict, ch: str, floor_cfg: dict, tempo: dict):
+    want = speech_seconds(ch, tempo, v.get("k", 1.0))
+    best = None
+    scale = 1.0
+    for attempt in range(2):
+        wav, sr, _ = infer_process(v["ref_audio"], v["ref_text"], ch, MODEL, VOCODER,
+                                   show_info=lambda *a: None, progress=None, nfe_step=NFE_STEP, speed=1.0,
+                                   fix_duration=target_duration(v, ch, floor_cfg, tempo, scale))
+        wav = np.asarray(wav, dtype=np.float32)
+        sp = speech_len(wav, sr)
+        ratio = want / sp if sp > 0 else 1.0
+        if best is None or abs(ratio - 1) < abs(best[2] - 1):
+            best = (wav, sr, ratio)
+        # Совсем короткие («Нет!», «Брат?»): там правит нижняя граница, темп не мерим
+        if want < 0.8 or abs(ratio - 1) <= TEMPO_TOL:
+            break
+        scale = min(1.5, max(0.7, ratio))
+    return best
+
+
+def synth_markup(v: dict, markup: str, floor_cfg: dict = None, tempo: dict = None):
+    """Синтез с темпом по слогам. Длинный абзац режется на куски так же, как в F5 (по предложениям,
+    не длиннее ~30 с вместе с образцом), но длительность каждому куску своя, по его слогам,
+    а не доля по байтам. Куски сшиваются с перекрытием 0,15 с, как в F5."""
+    max_chars = int(len(v["ref_text"].encode("utf-8")) / v["ref_s"] * (30 - v["ref_s"]))
+    chunks = chunk_text(markup, max_chars=max_chars) or [markup]
+    waves, sr, ratios = [], 24000, []
+    for ch in chunks:
+        wav, sr, ratio = _infer_chunk(v, ch, floor_cfg, tempo)
+        waves.append(wav)
+        ratios.append(ratio)
+    out = waves[0]
+    n = int(CROSS_FADE * sr)
+    for w in waves[1:]:
+        k = min(n, len(out), len(w))
+        if k <= 0:
+            out = np.concatenate([out, w])
+            continue
+        mid = out[-k:] * np.linspace(1, 0, k, dtype=np.float32) + w[:k] * np.linspace(0, 1, k, dtype=np.float32)
+        out = np.concatenate([out[:-k], mid, w[k:]])
+    return out, sr, len(chunks), max(ratios, key=lambda r: abs(r - 1))
+
+
 
 
 for fn in sorted(os.listdir(VOICES)):
@@ -160,7 +254,8 @@ for fn in sorted(os.listdir(VOICES)):
             _load_voice(fn[:-5])
         except Exception as e:
             log(f"образец {fn}: {e}")
-log(f"образцов голосов: {len(_voices)}")
+log(f"образцов голосов: {len(_voices)}; темп к рассказчику: "
+    + ", ".join(f"{k} {v['k']:.2f}" for k, v in sorted(_voices.items()) if v["k"] < 0.995))
 
 # ─── Не засыпать, пока идёт озвучка ────────────────────────────────────
 
@@ -206,7 +301,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/health"):
             return self._json(200, {"ok": True, "model": REPO, "nfe_step": NFE_STEP, "sample_rate": OUT_SR,
-                                    "voices": {k: v["hash"] for k, v in _voices.items()}, "stats": _stats})
+                                    "voices": {k: v["hash"] for k, v in _voices.items()}, "stats": _stats,
+                                    "tempo": dict(TEMPO, voice_k={k: round(v["k"], 2) for k, v in _voices.items()})})
         self._json(404, {"error": "нет такого адреса"})
 
     def do_POST(self):
@@ -247,9 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         t1 = time.time()
         with GPU:
             markup = hybrid(req["text"], req.get("stressed") or req["text"])
-            wav, sr, _ = infer_process(v["ref_audio"], v["ref_text"], markup, MODEL, VOCODER,
-                                       show_info=lambda *a: None, progress=None, nfe_step=NFE_STEP, speed=1.0,
-                                       fix_duration=min_duration(v, markup, req.get("floor")))
+            wav, sr, n_chunks, tempo_x = synth_markup(v, markup, req.get("floor"), req.get("tempo"))
         x = torch.from_numpy(np.asarray(wav, dtype=np.float32))
         x = torchaudio.functional.resample(x, sr, OUT_SR).numpy()
         # Тишина в начале длиннее 50 мс: паузы между репликами расставляет Lenin
@@ -262,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
         _stats["lines"] += 1
         _stats["audio_s"] += dur
         _stats["synth_s"] += took
-        log(f"{name}: {dur:.1f} с звука за {took:.1f} с | {markup[:90]}")
+        log(f"{name}: {dur:.1f} с звука за {took:.1f} с, кусков {n_chunks}, темп x{tempo_x:.2f} | {markup[:90]}")
         body = buf.getvalue()
         self.send_response(200)
         self.send_header("Content-Type", "audio/wav")

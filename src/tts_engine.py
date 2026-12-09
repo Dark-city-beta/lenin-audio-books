@@ -4,22 +4,19 @@ Lenin Audio Books 0.4: мульти-TTS движок.
 Движки (поле "engine" в config.VOICE_CATALOG):
   silero      Silero v5_6_ru, 5 голосов, сам ставит ударения и решает омографы
   silero_cis  Silero v5_cis_base, 29 русских голосов ru_*, ударения ставит silero-stress
-  edge        Microsoft Edge TTS (облако): повторы, таймаут, запасной голос Silero
   espeech     (режим всей книги, synth="espeech") ESpeech-TTS RL-V2 на видеокарте ноутбука: каждый голос
               каталога клонируется по образцу, который он сам прочитал; ударения: гибрид Silero + RUAccent
 
 Принципы:
 1. Строгий лимит потоков CPU (torch.set_num_threads), защита сервера Freeman.
-2. Модели Silero грузятся из локальных файлов (models/silero), интернет не нужен.
+2. Всё работает офлайн: модели Silero грузятся из локальных файлов (models/silero), ESpeech на ноутбуке
+   в своей сети. Облачный Edge TTS убран 09.12.2026: интернет через VPN бывает недоступен.
 3. Кэш сегментов по SHA-256 от (модель, голос, текст). Ошибки в кэш не попадают.
-4. Если Edge не ответил, реплика озвучивается запасным голосом Silero и это видно в логе.
-5. Единый формат аудио: 48000 Гц, моно, float32.
+4. Единый формат аудио: 48000 Гц, моно, float32.
 """
 import os
 import shutil
 import hashlib
-import tempfile
-import asyncio
 import base64
 import io
 import json
@@ -43,8 +40,8 @@ from src.text_normalizer import spoken_heading
 # раза быстрее рассказчика -> паузы, гудение, повторы). Владелец проекта: один «x1» для всех голосов,
 # а скорость из веба (0,85, 1,25) одинаково ускоряет всю книгу при сборке. Поэтому каждый голос читает на
 # той ступени скорости Silero (SSML prosody), которая ближе всего к темпу рассказчика, остаток (до 10%)
-# в режиме Silero добирается ffmpeg atempo (высота голоса не меняется), у Edge скорость ставится точным
-# процентом. Образец для ESpeech читается на той же ступени, остаток выравнивает калибровка сервера.
+# в режиме Silero добирается ffmpeg atempo (высота голоса не меняется). Образец для ESpeech читается на
+# той же ступени, остаток выравнивает калибровка сервера.
 # Замер раз на голос, итог в <кэш>/voice_tempo.json.
 TEMPO_TEXTS = (
     "Он поднял руки и потёр глаза. Осколки серебра в груди сместились ближе к стучащим сердцам.",
@@ -57,20 +54,10 @@ SILERO_RATES = ("x-slow", "slow", "medium", "fast", "x-fast")
 TEMPO_VERSION = "1"
 
 try:
-    import edge_tts
-    HAS_EDGE_TTS = True
-except ImportError:
-    HAS_EDGE_TTS = False
-
-try:
     # NNPACK не поддерживается этим процессором и засоряет лог сотней предупреждений
     torch.backends.nnpack.set_flags(False)
 except Exception:
     pass
-
-
-class EdgeUnavailable(RuntimeError):
-    """Edge TTS не вернул звук после всех попыток."""
 
 
 class ESpeechUnavailable(RuntimeError):
@@ -79,7 +66,7 @@ class ESpeechUnavailable(RuntimeError):
 
 
 class TTSEngine:
-    """Синтез речи: Silero v5_6 + Silero CIS + Microsoft Edge TTS."""
+    """Синтез речи: Silero v5_6 + Silero CIS на процессоре или ESpeech на видеокарте ноутбука."""
 
     def __init__(self, synth: str = "silero"):
         self.synth = synth if synth in ("silero", "espeech") else "silero"
@@ -99,9 +86,6 @@ class TTSEngine:
         os.makedirs(self.cache_dir, exist_ok=True)
 
         self.available_speakers = list(config.VOICE_CATALOG.keys())
-        self.edge_failed_streak = 0
-        self.edge_disabled = False
-        self.fallback_count = 0
         self._espeech_voices = set()
         self._espeech_server_voices = {}
         if self.synth == "espeech":
@@ -151,25 +135,15 @@ class TTSEngine:
             return hashlib.sha256(f"{config.ESPEECH_TAG}|{voice}|{text}".encode("utf-8")).hexdigest()
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
-        if engine == "edge":
-            model_tag = f"edge:{info.get('voice_id')}"
-        else:
-            model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
+        model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
         content_key = f"{model_tag}|{voice}|{text}"
         vt = self.voice_tempo(voice)
-        if vt.get("rate") not in (None, "medium", "+0%") or vt.get("stretch", 1.0) != 1.0:
+        if vt.get("rate") not in (None, "medium") or vt.get("stretch", 1.0) != 1.0:
             content_key += f"|tempo:{vt.get('rate')}:{vt.get('stretch', 1.0):.3f}"
         if len(text) > config.TTS_MAX_CHUNK_LENGTH:
             content_key += "|p2"  # стыки кусков с паузой как между предложениями (декабрь 2026)
         content_key = content_key.encode("utf-8")
         return hashlib.sha256(content_key).hexdigest()
-
-    def _fallback_voice(self, voice: str) -> str:
-        info = self.voice_info(voice)
-        fb = info.get("fallback")
-        if fb in config.VOICE_CATALOG and self.voice_info(fb).get("engine") != "edge":
-            return fb
-        return "eugene" if info.get("gender") != "female" else "xenia"
 
     # ─── Озвучка сценария ──────────────────────────────────────────────
 
@@ -193,27 +167,8 @@ class TTSEngine:
             return cache_file, voice, True
         if self.synth == "espeech":
             self._store(self._synthesize_espeech(text, voice), cache_file)
-            return cache_file, voice, False
-        info = self.voice_info(voice)
-        if info.get("engine") == "edge":
-            if not self.edge_disabled:
-                try:
-                    audio = self._synthesize(text, voice, precleaned=True)
-                    self.edge_failed_streak = 0
-                    self._store(audio, cache_file)
-                    return cache_file, voice, False
-                except EdgeUnavailable as e:
-                    self.edge_failed_streak += 1
-                    print(f"  [Edge] {e}", flush=True)
-                    if self.edge_failed_streak >= getattr(config, "EDGE_MAX_FAILED_LINES", 3):
-                        self.edge_disabled = True
-                        print("  [Edge] Сервис не отвечает несколько реплик подряд: до конца книги используется запасной голос Silero.", flush=True)
-            voice = self._fallback_voice(voice)
-            self.fallback_count += 1
-            cache_file = self._cache_path(voice, text)
-            if self._cache_ok(cache_file):
-                return cache_file, voice, True
-        self._store(self._synthesize(text, voice, precleaned=True), cache_file)
+        else:
+            self._store(self._synthesize(text, voice, precleaned=True), cache_file)
         return cache_file, voice, False
 
     def generate_audio_for_script(
@@ -239,10 +194,11 @@ class TTSEngine:
         errors = 0
         scene_pending = False  # новая сцена началась с пропущенной (пустой) реплики: пауза уходит следующей
 
-        # Номера глав («I. Сны», «II. Братство») читаем как «Глава первая», только если пронумерованных
-        # заголовков в книге хотя бы два: одиночный «5. Ариман: Первый принц» это номер рассказа в цикле
+        # Голые номера глав («I. Сны», «II. Братство») читаем как «Глава первая», только если таких заголовков
+        # в книге хотя бы два: одиночный «5. Ариман: Первый принц» это номер рассказа в цикле.
+        # «Глава 1», «Часть 2» читаются порядковым числом всегда («Глава первая», «Часть вторая»)
         numbered_heads = sum(1 for e in script if e.get("type") == "chapter_title"
-                             and spoken_heading(e.get("text", "")) != e.get("text", "")) >= 2
+                             and spoken_heading(e.get("text", "")) != spoken_heading(e.get("text", ""), bare=False)) >= 2
         # Пропуски слов: новые реплики ESpeech фоном распознаются, после прохода чинятся (src/asr_guard.py)
         guard = None
         if self.synth == "espeech":
@@ -258,13 +214,15 @@ class TTSEngine:
             is_thought = entry.get("is_thought", False)
 
             if voice not in config.VOICE_CATALOG:
-                print(f"  ПРЕДУПРЕЖДЕНИЕ: голос '{voice}' не найден в каталоге, используем '{config.DEFAULT_NARRATOR_VOICE}'", flush=True)
-                voice = config.DEFAULT_NARRATOR_VOICE
+                # Убранные голоса (облачный Edge) в старых сценариях: их прежний запасной голос
+                new = getattr(config, "RETIRED_VOICES", {}).get(voice, config.DEFAULT_NARRATOR_VOICE)
+                print(f"  ПРЕДУПРЕЖДЕНИЕ: голоса '{voice}' нет в каталоге, используем '{new}'", flush=True)
+                voice = new
 
             filepath = os.path.join(parts_dir, f"part_{part_id:05d}.wav")
             # Заголовок «IV. Название» читается как «Глава четвёртая. Название», в оглавлении остаётся как есть
-            cleaned_text = clean_for_tts(spoken_heading(text) if numbered_heads and entry["type"] == "chapter_title" else text,
-                                         keep_ellipsis=self.synth == "espeech")
+            head = spoken_heading(text, bare=numbered_heads) if entry["type"] == "chapter_title" else text
+            cleaned_text = clean_for_tts(head, keep_ellipsis=self.synth == "espeech")
 
             if not cleaned_text or len(cleaned_text) < 2:
                 print(f"  [{i+1}/{total}] ПРОПУСК (пустой текст): \"{text[:50]}\"", flush=True)
@@ -280,8 +238,6 @@ class TTSEngine:
                 print(f"  [{i+1}/{total}] {speaker} ({voice}) | \"{text_preview}\"", flush=True)
 
             try:
-                # Запасной голос (если Edge не ответил) кэшируется под своим ключом,
-                # поэтому в следующий раз Edge будет снова опробован
                 cache_file, used_voice, from_cache = self.render_line(cleaned_text, voice)
                 cache_hits += int(from_cache)
                 shutil.copyfile(cache_file, filepath)
@@ -310,8 +266,6 @@ class TTSEngine:
         if guard:
             self._repair_drops(guard)
         print(f"\n[TTS 0.4] Сгенерировано {len(generated_files)} аудиофайлов (из кэша: {cache_hits}).", flush=True)
-        if self.fallback_count:
-            print(f"[TTS 0.4] Edge недоступен: {self.fallback_count} реплик озвучено запасным голосом Silero.", flush=True)
         if errors:
             print(f"[TTS 0.4] ВНИМАНИЕ: {errors} реплик не удалось озвучить (вставлена тишина 1 с).", flush=True)
         return generated_files
@@ -363,22 +317,12 @@ class TTSEngine:
 
     def _synthesize(self, text: str, voice: str, precleaned: bool = False, tempo: str = "full",
                     rate: str = None) -> torch.Tensor:
-        """Синтезирует текст выбранным голосом. Для Edge при неудаче бросает EdgeUnavailable.
+        """Синтезирует текст выбранным голосом Silero.
         tempo: "full" темп рассказчика (ступень Silero и остаток atempo), "preset" только ступень
         (образец для ESpeech), "off" как голос читает сам (замер темпа)."""
-        info = self.voice_info(voice)
-        engine = info.get("engine", "silero")
         vt = self.voice_tempo(voice) if tempo != "off" else {}
         if rate and tempo != "off":  # своя ступень (образец ESpeech у ESPEECH_REF_SLOWER)
             vt = dict(vt, rate=rate)
-
-        if engine == "edge":
-            if not HAS_EDGE_TTS:
-                raise EdgeUnavailable("пакет edge-tts не установлен")
-            return self._synthesize_edge(
-                text, info.get("voice_id", "ru-RU-DmitryNeural"),
-                rate=vt.get("rate") or info.get("rate", "+0%"), pitch=info.get("pitch_shift", "+0Hz"),
-            )
         audio = self._synthesize_silero(text, voice, precleaned, vt.get("rate") or "medium")
         stretch = vt.get("stretch", 1.0) if tempo == "full" else 1.0
         return self._atempo(audio, stretch) if stretch != 1.0 else audio
@@ -428,50 +372,6 @@ class TTSEngine:
                 result_parts.append(torch.zeros(int(self.sample_rate * sec)))
         return torch.cat(result_parts)
 
-    def _synthesize_edge(self, text: str, voice_id: str, rate: str = "+0%", pitch: str = "+0Hz") -> torch.Tensor:
-        """Edge TTS с повторами и таймаутом, результат приводится к 48000 Гц моно."""
-        clean_edge_text = text.replace("+", "")  # Edge ставит ударения сам
-
-        async def _run():
-            communicate = edge_tts.Communicate(clean_edge_text, voice_id, rate=rate, pitch=pitch)
-            mp3_data = bytearray()
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    mp3_data.extend(chunk["data"])
-            return bytes(mp3_data)
-
-        retries = getattr(config, "EDGE_RETRIES", 3)
-        timeout = getattr(config, "EDGE_TIMEOUT_SEC", 40)
-        last_err = "нет звука"
-        for attempt in range(1, retries + 1):
-            try:
-                mp3_bytes = asyncio.run(asyncio.wait_for(_run(), timeout=timeout))
-                if mp3_bytes and len(mp3_bytes) >= 100:
-                    return self._mp3_bytes_to_tensor(mp3_bytes)
-                last_err = "пустой ответ"
-            except asyncio.TimeoutError:
-                last_err = f"таймаут {timeout} с"
-            except Exception as e:
-                last_err = f"{type(e).__name__}: {str(e)[:80]}"
-            if attempt < retries:
-                time.sleep(2 * attempt)
-        raise EdgeUnavailable(f"{voice_id}: {retries} попытки без звука ({last_err})")
-
-    def _mp3_bytes_to_tensor(self, mp3_bytes: bytes) -> torch.Tensor:
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
-            tmp.write(mp3_bytes)
-            tmp_path = tmp.name
-        try:
-            seg = AudioSegment.from_file(tmp_path, format="mp3")
-            seg = seg.set_frame_rate(self.sample_rate).set_channels(1)
-            samples = np.array(seg.get_array_of_samples(), dtype=np.float32) / 32768.0
-            return torch.from_numpy(samples)
-        finally:
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
-
     # ─── ESpeech на ноутбуке ───────────────────────────────────────────
 
     def _espeech_request(self, method: str, path: str, body: Optional[dict] = None, timeout: float = 30.0):
@@ -516,7 +416,7 @@ class TTSEngine:
               f"образцов голосов {len(self._espeech_server_voices)}", flush=True)
 
     def _espeech_voice(self, voice: str) -> None:
-        """Образец для клонирования: эталонная фраза, прочитанная этим голосом каталога (Silero, СНГ или Edge)."""
+        """Образец для клонирования: эталонная фраза, прочитанная этим голосом каталога (Silero или СНГ)."""
         if voice in self._espeech_voices:
             return
         ref_dir = os.path.join(self.cache_dir, "espeech_refs")
@@ -562,19 +462,14 @@ class TTSEngine:
             return audio
 
     def _tempo_duration(self, voice: str, rate: str) -> float:
-        info = self.voice_info(voice)
         total = 0.0
         for text in TEMPO_TEXTS:
-            if info.get("engine") == "edge":
-                audio = self._synthesize_edge(clean_for_tts(text), info.get("voice_id", "ru-RU-DmitryNeural"),
-                                              rate=rate, pitch=info.get("pitch_shift", "+0Hz"))
-            else:
-                audio = self._synthesize_silero(clean_for_tts(text), voice, True, rate)
+            audio = self._synthesize_silero(clean_for_tts(text), voice, True, rate)
             total += self._speech_span(audio, self.sample_rate)
         return total
 
     def voice_tempo(self, voice: str) -> Dict:
-        """Темп голоса к рассказчику config.TEMPO_REFERENCE_VOICE: {"rate": ступень Silero или процент Edge,
+        """Темп голоса к рассказчику config.TEMPO_REFERENCE_VOICE: {"rate": ступень Silero,
         "tempo": темп на этой ступени (больше 1 = быстрее), "stretch": остаток для atempo в режиме Silero}.
         Считается раз на голос по трём абзацам TEMPO_TEXTS, хранится в <кэш>/voice_tempo.json."""
         if not getattr(config, "VOICE_TEMPO_SYNC", True):
@@ -586,7 +481,7 @@ class TTSEngine:
             self._voice_tempo = {}
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
-        if engine != "edge" and engine not in config.SILERO_MODEL_FILES:
+        if engine not in config.SILERO_MODEL_FILES:
             return {}
         path = os.path.join(self.cache_dir, "voice_tempo.json")
         try:
@@ -594,41 +489,29 @@ class TTSEngine:
         except (OSError, ValueError):
             data = {}
         ref_voice = getattr(config, "TEMPO_REFERENCE_VOICE", "ru_alexandr")
-        tag = (f"edge:{info.get('voice_id')}" if engine == "edge"
-               else f"{config.SILERO_MODEL_FILES[engine][0]}:{info.get('speaker', voice)}")
+        tag = f"{config.SILERO_MODEL_FILES[engine][0]}:{info.get('speaker', voice)}"
         key = f"{TEMPO_VERSION}|{tag}|{ref_voice}"
         if data.get(voice, {}).get("key") == key:
             self._voice_tempo[voice] = data[voice]
             return data[voice]
-        try:
-            ref = data.get("_ref", {})
-            if ref.get("key") != f"{TEMPO_VERSION}|{ref_voice}":
-                ref = {"key": f"{TEMPO_VERSION}|{ref_voice}", "dur": self._tempo_duration(ref_voice, "medium")}
-                data["_ref"] = ref
-            tol = getattr(config, "VOICE_TEMPO_TOL", 0.03)
-            if engine == "edge":
-                t0 = ref["dur"] / self._tempo_duration(voice, "+0%")
-                pct = int(round((t0 - 1) * -100 / t0))
-                rate = f"{pct:+d}%"
-                res = {"key": key, "rate": rate, "tempo": round(t0, 3), "natural": round(t0, 3), "stretch": 1.0}
-            else:
-                tempos = {}
-                i = SILERO_RATES.index("medium")
-                tempos[i] = ref["dur"] / self._tempo_duration(voice, "medium")
-                step = -1 if tempos[i] > 1 else 1  # быстрее рассказчика -> медленнее ступень
-                while abs(tempos[i] - 1) > tol and 0 <= i + step < len(SILERO_RATES):
-                    tempos[i + step] = ref["dur"] / self._tempo_duration(voice, SILERO_RATES[i + step])
-                    if abs(tempos[i + step] - 1) >= abs(tempos[i] - 1):
-                        break
-                    i += step
-                tm = tempos[i]
-                res = {"key": key, "rate": SILERO_RATES[i], "tempo": round(tm, 3),
-                       "natural": round(tempos[SILERO_RATES.index("medium")], 3),
-                       "stretch": round(1 / tm, 3) if abs(tm - 1) > tol else 1.0}
-        except EdgeUnavailable as e:  # Edge недоступен: голос читает как раньше, замер в другой раз
-            print(f"[TTS] темп голоса {voice} не измерен: {e}", flush=True)
-            self._voice_tempo[voice] = {}
-            return {}
+        ref = data.get("_ref", {})
+        if ref.get("key") != f"{TEMPO_VERSION}|{ref_voice}":
+            ref = {"key": f"{TEMPO_VERSION}|{ref_voice}", "dur": self._tempo_duration(ref_voice, "medium")}
+            data["_ref"] = ref
+        tol = getattr(config, "VOICE_TEMPO_TOL", 0.03)
+        tempos = {}
+        i = SILERO_RATES.index("medium")
+        tempos[i] = ref["dur"] / self._tempo_duration(voice, "medium")
+        step = -1 if tempos[i] > 1 else 1  # быстрее рассказчика -> медленнее ступень
+        while abs(tempos[i] - 1) > tol and 0 <= i + step < len(SILERO_RATES):
+            tempos[i + step] = ref["dur"] / self._tempo_duration(voice, SILERO_RATES[i + step])
+            if abs(tempos[i + step] - 1) >= abs(tempos[i] - 1):
+                break
+            i += step
+        tm = tempos[i]
+        res = {"key": key, "rate": SILERO_RATES[i], "tempo": round(tm, 3),
+               "natural": round(tempos[SILERO_RATES.index("medium")], 3),
+               "stretch": round(1 / tm, 3) if abs(tm - 1) > tol else 1.0}
         data[voice] = res
         tmp = path + ".tmp"
         json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -648,6 +531,8 @@ class TTSEngine:
         rate = self.voice_tempo(voice).get("rate") or "medium"
         if voice in getattr(config, "ESPEECH_REF_SLOWER", ()) and rate in SILERO_RATES[1:]:
             rate = SILERO_RATES[SILERO_RATES.index(rate) - 1]
+        elif voice in getattr(config, "ESPEECH_REF_FASTER", ()) and rate in SILERO_RATES[:-1]:
+            rate = SILERO_RATES[SILERO_RATES.index(rate) + 1]
         marker = path + ".tempo"
         try:
             note = json.load(open(marker, encoding="utf-8"))
@@ -655,10 +540,7 @@ class TTSEngine:
             note = {}
         if self._cache_ok(path) and note.get("rate") == rate and note.get("v") == TEMPO_VERSION:
             return
-        try:
-            audio = self._synthesize(text, voice, precleaned=True, tempo="preset", rate=rate)
-        except EdgeUnavailable:
-            audio = self._synthesize(text, self._fallback_voice(voice), precleaned=True, tempo="preset")
+        audio = self._synthesize(text, voice, precleaned=True, tempo="preset", rate=rate)
         self._store(audio, path)
         span = self._speech_span(audio, self.sample_rate)
         syl = sum(ch in "аеёиоуыэюяАЕЁИОУЫЭЮЯ" for ch in text)

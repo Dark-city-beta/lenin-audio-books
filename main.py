@@ -1,7 +1,7 @@
 """
 Lenin Audio Books 0.4 (AudioBook Director v0.4)
 Генератор аудиокниг из FB2 и TXT файлов.
-Silero v5_6 + Silero СНГ + Edge | Многоголосая озвучка | CPU-оптимизация | M4B + MP3
+Silero v5_6 + Silero СНГ + ESpeech (ноутбук), офлайн | Многоголосая озвучка | CPU-оптимизация | M4B + MP3
 
 Алиасы персонажей конкретной книги (необязательно): файл рядом с книгой
 <имя книги>.aliases.json, например {"Павлушка": "Павка", "Корчагин": "Павка"}
@@ -256,7 +256,7 @@ def run_pipeline(
     if synth == "espeech":
         report("tts", "ЭТАП 3: Синтез речи (ESpeech на видеокарте ноутбука, голоса клонируются по образцам Silero)")
     else:
-        report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ + Edge, {config.CPU_THREADS} потока CPU)")
+        report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ, {config.CPU_THREADS} потока CPU)")
 
     # Словари ударений (общий + серии + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
     from src import stress as stress_dict

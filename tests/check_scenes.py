@@ -88,9 +88,16 @@ try:
     for src, want in (("IV. РАЗДЕЛЁННЫЙ КРУГ", "Глава четвёртая. РАЗДЕЛЁННЫЙ КРУГ"), ("II", "Глава вторая."),
                       ("12. Возвращение", "Глава двенадцатая. Возвращение"), ("Глава IV", "Глава IV"),
                       ("1984", "1984"), ("Пролог", "Пролог"), ("Часть первая. ИЗГНАННЫЕ", "Часть первая. ИЗГНАННЫЕ"),
-                      ("I. ВУАЛЬ ПРИЗРАКОВ", "Глава первая. ВУАЛЬ ПРИЗРАКОВ"), ("CD. Диск", "CD. Диск")):
+                      ("I. ВУАЛЬ ПРИЗРАКОВ", "Глава первая. ВУАЛЬ ПРИЗРАКОВ"), ("CD. Диск", "CD. Диск"),
+                      # номер цифрами после слова: порядковое, а не «Глава один» (09.12.2026)
+                      ("Глава 1. Проверка", "Глава первая. Проверка"), ("Часть 2", "Часть вторая"),
+                      ("Том 3", "Том третий"), ("Глава 5, в которой", "Глава пятая, в которой"),
+                      ("ГЛАВА 21. Конец", "ГЛАВА двадцать первая. Конец"), ("Глава 1984 года", "Глава 1984 года")):
         got = spoken_heading(src)
         check(got == want, f"заголовок {src!r} -> {got!r}")
+    # голый номер только при bare=True (в книге два и больше таких заголовков), «Глава 1» всегда
+    check(spoken_heading("IV. Круг", bare=False) == "IV. Круг", "голый номер без bare не трогается")
+    check(spoken_heading("Глава 2", bare=False) == "Глава вторая", "«Глава 2» читается порядковым и без bare")
     # 6. Названия в кавычках внутри авторской фразы: одна часть с запятыми, а не куски с паузами
     from src.parser_txt import segment_paragraph
     for text, speech in (("«Дщерь Хель», «Грозовой вирм» и «Молот старки» были крупнейшими.", False),
@@ -114,7 +121,7 @@ try:
     sf.write(wav, np.zeros(4800, dtype=np.float32), 48000)
     eng = TTSEngine.__new__(TTSEngine)  # без загрузки моделей: только проход по сценарию
     eng.sample_rate = 48000
-    eng.fallback_count = 0
+    eng.synth = "silero"  # движок по умолчанию (атрибут появился вместе с ESpeech)
     eng.render_line = lambda text, voice: (wav, voice, True)
     eng._ensure_wav_peak = lambda path: None
     voice = config.DEFAULT_NARRATOR_VOICE
@@ -130,6 +137,13 @@ try:
     with contextlib.redirect_stdout(io.StringIO()):
         out = eng.generate_audio_for_script(scr, parts_dir=os.path.join(tmp, "parts"))
     check([o["part_id"] for o in out if o.get("scene_start")] == [3], "отметка пропущенной реплики переходит к следующей")
+    # Убранные облачные голоса Edge в старом сценарии заменяются прежним запасным голосом (09.12.2026)
+    old = [{"part_id": 1, "type": "dialogue", "speaker": "Пётр", "voice": "dmitry", "text": "Здравствуй.", "pid": 1},
+           {"part_id": 2, "type": "dialogue", "speaker": "Анна", "voice": "svetlana", "text": "Привет.", "pid": 2}]
+    with contextlib.redirect_stdout(io.StringIO()):
+        out = eng.generate_audio_for_script(old, parts_dir=os.path.join(tmp, "parts"))
+    check([o["voice"] for o in out] == ["eugene", "xenia"], f"голоса Edge заменены: {[o['voice'] for o in out]}")
+    check(not any(v.get("engine") == "edge" for v in config.VOICE_CATALOG.values()), "в каталоге нет облачных голосов")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -7,9 +7,8 @@ Lenin Audio Books 0.4: автокастинг голосов персонаже�
    голоса с нетипичной для пола высотой идут в самом конце.
 3. Внутри этого порядка каждый следующий голос выбирается максимально непохожим по высоте
    тона (f0) на рассказчика и на уже розданные голоса того же пола.
-4. Голоса Edge и отключённые пользователем голоса автоматически не раздаются.
-5. Голос рассказчика персонажам не достаётся. Если рассказчик из Edge, не достаётся и его
-   запасной голос Silero (иначе при сбое Edge рассказчик и персонаж зазвучат одинаково).
+4. Отключённые пользователем голоса автоматически не раздаются.
+5. Голос рассказчика персонажам не достаётся.
 6. (декабрь 2026) Когда персонажей больше, чем голосов, голос делят только те, кто не говорит
    друг с другом: собеседники (соседние реплики в одной сцене) всегда звучат по-разному.
    Голос из серии тоже уступается, если в этой книге его носитель говорит с более важным
@@ -22,7 +21,7 @@ from typing import Dict, List, Optional
 import config
 
 # Чем меньше число, тем раньше голос раздаётся (главным героям)
-ENGINE_PRIORITY = {"silero": 0, "silero_cis": 1, "edge": 2}
+ENGINE_PRIORITY = {"silero": 0, "silero_cis": 1}
 
 # Голоса с нетипичной для пола высотой (высокий мужской, низкий женский) раздаются последними,
 # чтобы, например, волк не заговорил почти женским голосом
@@ -61,11 +60,7 @@ def voice_pool(gender: str, narrator_voice: str, excluded_voices: Optional[List[
     catalog = config.VOICE_CATALOG
     excluded = set(excluded_voices or [])
     narrator = catalog.get(narrator_voice, {})
-    # Голоса рассказчика: сам голос и (для Edge) его запасной голос Silero, которым он заговорит при сбое Edge
     reserved = {narrator_voice}
-    if narrator.get("engine") == "edge" and narrator.get("fallback"):
-        reserved.add(narrator["fallback"])
-
     cands = [v for v, i in catalog.items()
              if i["gender"] == gender and i.get("auto_cast", True) and v not in excluded and v not in reserved]
     if not cands:  # всё отключено: берём любые включённые голоса этого пола, кроме голосов рассказчика
@@ -115,8 +110,7 @@ def cast_voices(script: List[Dict], narrator_voice: str,
     series_taken = {v for v in fixed.values() if v}
     mapping: Dict[str, str] = {}
     kept = []
-    narr = config.VOICE_CATALOG.get(narrator_voice, {})
-    reserved = {narrator_voice, narr.get("fallback")} if narr.get("engine") == "edge" else {narrator_voice}
+    reserved = {narrator_voice}
     excluded = set(excluded_voices or [])
     # Главные герои этой книги: их голос не делим ни с кем, даже если так записано в серии
     top = {s for s, _n in counts.most_common(3)}
@@ -129,7 +123,7 @@ def cast_voices(script: List[Dict], narrator_voice: str,
     for spk, _n in counts.most_common():
         g = genders[spk].most_common(1)[0][0]
         v = fixed.get(spk)
-        # Голос серии (в том числе выбранный вручную, даже Edge) оставляем, если он включён и не у рассказчика
+        # Голос серии (в том числе выбранный вручную) оставляем, если он включён и не у рассказчика
         if v and v in config.VOICE_CATALOG and v not in excluded and v not in reserved \
                 and config.VOICE_CATALOG[v]["gender"] == g and holder.get(v) not in top and not clash(spk, v):
             mapping[spk] = v

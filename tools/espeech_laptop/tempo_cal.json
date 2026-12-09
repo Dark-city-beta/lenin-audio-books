@@ -9,9 +9,9 @@
  "ru_alexandr": {
   "hash": "1f9fb56805e93d12",
   "k": 1.0,
-  "total_s": 26.58,
-  "ms_per_syl": 158.9,
-  "max_gap": 0.71
+  "total_s": 26.64,
+  "ms_per_syl": 162.4,
+  "max_gap": 0.61
  },
  "_note": "08.12.2026: поправка eugene 0,88 снята. Она тратилась на паузы 1,2-1,6 с, гудение и повторы. Образец eugene теперь читается медленнее (Lenin, TTSEngine._espeech_ref), его темп 1,02 рассказчика, k = 1,0.",
  "aidar": {
@@ -152,6 +152,90 @@
   "k": 1.002,
   "total_s": 25.61,
   "ms_per_syl": 161.8,
+  "max_gap": 0.63
+ },
+ "xenia": {
+  "hash": "ddfde1a5245d816d",
+  "k": 1.0,
+  "total_s": 26.32,
+  "ms_per_syl": 153.3,
+  "max_gap": 0.69
+ },
+ "ru_albina": {
+  "hash": "b9a404eb7363db2e",
+  "k": 1.0,
+  "total_s": 25.72,
+  "ms_per_syl": 152.3,
+  "max_gap": 0.62
+ },
+ "ru_alfia": {
+  "hash": "f4fe31ea9231a4e4",
+  "k": 0.993,
+  "total_s": 27.7,
+  "ms_per_syl": 162.4,
+  "max_gap": 0.7
+ },
+ "ru_ekaterina": {
+  "hash": "f38dda9743a6338e",
+  "k": 1.0,
+  "total_s": 26.89,
+  "ms_per_syl": 161.8,
+  "max_gap": 0.61
+ },
+ "ru_vika": {
+  "hash": "26bbf8878fca9bb8",
+  "k": 1.0,
+  "total_s": 26.62,
+  "ms_per_syl": 165.1,
+  "max_gap": 0.62
+ },
+ "ru_nurgul": {
+  "hash": "fba6b2720b935ab5",
+  "k": 0.909,
+  "total_s": 28.5,
+  "ms_per_syl": 166.3,
+  "max_gap": 0.77
+ },
+ "ru_onaoy": {
+  "hash": "2a45ee9955e7e161",
+  "k": 0.971,
+  "total_s": 27.4,
+  "ms_per_syl": 164.0,
+  "max_gap": 0.72
+ },
+ "ru_saida": {
+  "hash": "5f3432ef18c57214",
+  "k": 1.0,
+  "total_s": 26.4,
+  "ms_per_syl": 156.0,
+  "max_gap": 0.73
+ },
+ "ru_zara": {
+  "hash": "005096cb6f75f6f2",
+  "k": 1.0,
+  "total_s": 25.99,
+  "ms_per_syl": 153.8,
+  "max_gap": 0.71
+ },
+ "ru_zhadyra": {
+  "hash": "f27d748a3f33561f",
+  "k": 1.0,
+  "total_s": 25.73,
+  "ms_per_syl": 151.3,
+  "max_gap": 0.63
+ },
+ "ru_zhazira": {
+  "hash": "206859a71fdf2382",
+  "k": 1.0,
+  "total_s": 26.57,
+  "ms_per_syl": 157.0,
+  "max_gap": 0.74
+ },
+ "ru_zinaida": {
+  "hash": "96d5b8d0a3ac7fba",
+  "k": 1.0,
+  "total_s": 26.23,
+  "ms_per_syl": 159.9,
   "max_gap": 0.63
  }
 }

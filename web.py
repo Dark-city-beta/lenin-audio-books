@@ -271,7 +271,6 @@ HTML_TEMPLATE = """
         .badge-gender.male { color: var(--cyan); border-color: rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08); }
         .badge-gender.female { color: #ff8fc4; border-color: rgba(255, 143, 196, 0.45); background: rgba(255, 143, 196, 0.08); }
         .badge-engine.silero { color: var(--green); border-color: rgba(88, 245, 138, 0.45); background: rgba(88, 245, 138, 0.08); }
-        .badge-engine.edge { color: var(--cyan); border-color: rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08); }
         .badge-engine.silero_cis { color: var(--violet); border-color: rgba(201, 139, 255, 0.45); background: rgba(201, 139, 255, 0.08); }
         .voice-id-tag { font-family: var(--mono); font-size: 10.5px; color: var(--muted); background: rgba(0, 0, 0, 0.4); padding: 1px 5px; }
 
@@ -283,7 +282,6 @@ HTML_TEMPLATE = """
             display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; cursor: pointer; list-style: none;
             padding: 8px 12px; margin-bottom: 10px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); border-left: 4px solid var(--green);
         }
-        .engine-group-header.edge { border-left-color: var(--cyan); }
         .engine-group-header.silero_cis { border-left-color: var(--violet); }
         summary.engine-group-header::-webkit-details-marker { display: none; }
         .engine-group-title { font-family: var(--mono); font-weight: 600; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 8px; text-transform: uppercase; }
@@ -505,7 +503,6 @@ HTML_TEMPLATE = """
                 <p class="hint">
                     Формат: <code>слово = сл+ово</code> (знак + перед ударной гласной). Строки с # не применяются:
                     уберите #, чтобы закрепить ударение, или исправьте его. Ударение применяется ко всем падежам слова.
-                    Edge ставит ударения сам и этот словарь не использует.
                 </p>
                 <textarea id="stressText" class="code" spellcheck="false" style="min-height: 220px;">{{ stress_text }}</textarea>
                 <div class="row mt8">
@@ -599,7 +596,7 @@ HTML_TEMPLATE = """
             </div>
             <p class="hint" style="margin-bottom: 14px;">
                 Галочка: голос участвует в автоматической раздаче персонажам. Главным героям достаются самые непохожие голоса.
-                Edge в автоматическую раздачу не входит: это облако, и если оно не ответит, реплику прочитает запасной голос Silero.
+                Все голоса работают без интернета.
             </p>
 
             {% for gid, ginfo in voice_groups.items() %}
@@ -646,7 +643,7 @@ HTML_TEMPLATE = """
                 <p class="hint">
                     Формат: <code>слово = сл+ово</code> применяется только к этой форме слова;
                     <code>слово = сл+ово *</code> со звёздочкой ко всем падежам. Строки с # не применяются.
-                    Словарь книги важнее общего. Edge ставит ударения сам и словари не использует.
+                    Словарь книги важнее общего.
                 </p>
                 <textarea id="commonStressText" class="code" spellcheck="false" style="min-height: 260px;">{{ common_stress_text }}</textarea>
                 <div class="row mt8">
@@ -1236,7 +1233,7 @@ def load_state() -> None:
         print(f"[Web] Не удалось прочитать состояние: {e}", flush=True)
         return
     state.update({k: saved[k] for k in PERSISTED if k in saved})
-    state["excluded"] = set(state.get("excluded") or [])
+    state["excluded"] = {v for v in (state.get("excluded") or []) if v in config.VOICE_CATALOG}
     state["speed"] = config.normalize_speed(state.get("speed", config.DEFAULT_SPEED))
     if state.get("narrator") not in config.VOICE_CATALOG:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
@@ -1771,7 +1768,7 @@ def start():
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
          "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
-         "excluded": sorted(state["excluded"]),
+         "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
     )
     state["is_running"] = True

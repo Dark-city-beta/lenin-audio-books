@@ -1,7 +1,7 @@
 """
 Lenin Audio Books 0.3 (AudioBook Director v0.3)
 Telegram-бот для управления многоголосым комплексом озвучки аудиокниг.
-Silero TTS v5 + Edge TTS Neural | CPU-оптимизация | Интерактивный кастинг | MP3 + M4B
+Silero TTS v5 + Silero СНГ, ESpeech на ноутбуке, всё офлайн | CPU-оптимизация | Интерактивный кастинг | MP3 + M4B
 """
 import asyncio
 import logging
@@ -146,7 +146,7 @@ def get_state(user_id: int) -> dict:
             with open(os.path.join(STATE_DIR, f"{user_id}.json"), "r", encoding="utf-8") as f:
                 saved = json.load(f)
             st.update({k: saved[k] for k in PERSISTED if k in saved})
-            st["excluded"] = set(st.get("excluded") or [])
+            st["excluded"] = {v for v in (st.get("excluded") or []) if v in config.VOICE_CATALOG}
             st["speed"] = config.normalize_speed(st.get("speed", config.DEFAULT_SPEED))
             if st["narrator"] not in config.VOICE_CATALOG:
                 st["narrator"] = config.DEFAULT_NARRATOR_VOICE
@@ -391,7 +391,7 @@ async def cmd_start(message: types.Message):
         get_state(message.from_user.id)
         text = (
             f"📖 {config.PROJECT_NAME}: студия аудиокниг\n"
-            f"Silero {config.SILERO_MODEL_ID} + Silero СНГ ({len(config.voices_in_group('silero_cis'))} голосов) + Edge | CPU\n"
+            f"Silero {config.SILERO_MODEL_ID} + Silero СНГ ({len(config.voices_in_group('silero_cis'))} голосов), без интернета | CPU\n"
             "────────────────────────\n\n"
             "Как пользоваться:\n"
             "1. Отправь мне файл книги: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML или ZIP-архив с ней\n"
@@ -576,8 +576,7 @@ CATALOG_TEXT = (
     "⭐ Рассказчик: голос авторского текста\n"
     "✅/⬜: голос участвует в автоматической раздаче персонажам\n"
     "▶: послушать голос\n\n"
-    "Silero и Silero СНГ работают на сервере без интернета.\n"
-    "Edge: облако Microsoft, нужен VPN; если Edge не ответит, реплика будет озвучена запасным голосом Silero."
+    "Все голоса работают без интернета: Silero и Silero СНГ на сервере, ESpeech на ноутбуке."
 )
 
 
@@ -733,9 +732,8 @@ async def set_narrator(callback: types.CallbackQuery):
     voice_id = VOICE_IDS[vi]
     state["narrator"] = voice_id
     info = config.VOICE_CATALOG[voice_id]
-    note = "\n\nEdge работает через интернет: если он не ответит, текст прочитает запасной голос Silero." if info["engine"] == "edge" else ""
     await callback.answer(f"Рассказчик: {info['name']}")
-    await callback.message.edit_text(f"Рассказчик: {voice_title(voice_id, True)}{note}", reply_markup=voices_keyboard(state))
+    await callback.message.edit_text(f"Рассказчик: {voice_title(voice_id, True)}", reply_markup=voices_keyboard(state))
 
 
 @dp.callback_query(F.data == "back_to_voices")
@@ -884,7 +882,7 @@ async def start_synthesis(message: types.Message):
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
          "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
-         "excluded": sorted(state["excluded"]),
+         "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
         user_id=uid, chat_id=message.chat.id, message_id=status_msg.message_id,
     )

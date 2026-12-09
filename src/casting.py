@@ -55,6 +55,11 @@ def _distinct_order(candidates: List[str], reference_f0: List[int]) -> List[str]
     return ordered
 
 
+def _auto(info: Dict) -> bool:
+    """Голос раздаётся автоматически? Голоса существ (фэнтези, auto_cast=False) назначаются только вручную."""
+    return info.get("auto_cast", True)
+
+
 def voice_pool(gender: str, narrator_voice: str, excluded_voices: Optional[List[str]] = None) -> List[str]:
     """Голоса для автокастинга заданного пола в порядке раздачи."""
     catalog = config.VOICE_CATALOG
@@ -64,9 +69,10 @@ def voice_pool(gender: str, narrator_voice: str, excluded_voices: Optional[List[
     cands = [v for v, i in catalog.items()
              if i["gender"] == gender and i.get("auto_cast", True) and v not in excluded and v not in reserved]
     if not cands:  # всё отключено: берём любые включённые голоса этого пола, кроме голосов рассказчика
-        cands = [v for v, i in catalog.items() if i["gender"] == gender and v not in excluded and v not in reserved]
+        cands = [v for v, i in catalog.items()
+                 if i["gender"] == gender and v not in excluded and v not in reserved and _auto(i)]
     if not cands:  # совсем ничего: любые включённые голоса
-        cands = [v for v in catalog if v not in excluded and v not in reserved] or [narrator_voice]
+        cands = [v for v, i in catalog.items() if v not in excluded and v not in reserved and _auto(i)] or [narrator_voice]
 
     refs = [narrator["f0"]] if narrator.get("gender") == gender and "f0" in narrator else []
     return _distinct_order(cands, refs)

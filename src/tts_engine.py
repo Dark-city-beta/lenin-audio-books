@@ -88,6 +88,8 @@ class TTSEngine:
         self.available_speakers = list(config.VOICE_CATALOG.keys())
         self._espeech_voices = set()
         self._espeech_server_voices = {}
+        self._fallback_noted = set()
+        self._ref_tags = {}
         if self.synth == "espeech":
             self._espeech_hello()
 
@@ -130,9 +132,32 @@ class TTSEngine:
     def voice_info(voice: str) -> Dict:
         return config.VOICE_CATALOG.get(voice, {})
 
+    def silero_voice(self, voice: str) -> str:
+        """Голос для режима Silero. Голоса ESpeech по записи (фэнтези) звучат своим запасным голосом Silero."""
+        info = self.voice_info(voice)
+        if not info or info.get("engine") in config.SILERO_MODEL_FILES:
+            return voice
+        fallback = info.get("fallback")
+        if fallback not in config.VOICE_CATALOG:
+            fallback = config.DEFAULT_NARRATOR_VOICE
+        if voice not in self._fallback_noted:
+            self._fallback_noted.add(voice)
+            print(f"[TTS] голос {voice} есть только в ESpeech, в режиме Silero звучит {fallback}", flush=True)
+        return fallback
+
+    def _ref_tag(self, voice: str) -> str:
+        """Для голоса по записи: отпечаток образца в ключе кэша (новый образец = новые реплики)."""
+        ref = self.voice_info(voice).get("ref_wav")
+        if not ref:
+            return ""
+        if voice not in self._ref_tags:
+            h = hashlib.sha256(open(ref, "rb").read() + self.voice_info(voice)["ref_text"].encode("utf-8"))
+            self._ref_tags[voice] = "@" + h.hexdigest()[:12]
+        return self._ref_tags[voice]
+
     def _cache_key(self, voice: str, text: str) -> str:
         if self.synth == "espeech":
-            return hashlib.sha256(f"{config.ESPEECH_TAG}|{voice}|{text}".encode("utf-8")).hexdigest()
+            return hashlib.sha256(f"{config.ESPEECH_TAG}|{voice}{self._ref_tag(voice)}|{text}".encode("utf-8")).hexdigest()
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
         model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
@@ -162,6 +187,8 @@ class TTSEngine:
 
     def render_line(self, text: str, voice: str) -> Tuple[str, str, bool]:
         """Возвращает (путь к wav в кэше, фактический голос, взято ли из кэша)."""
+        if self.synth != "espeech":
+            voice = self.silero_voice(voice)
         cache_file = self._cache_path(voice, text)
         if self._cache_ok(cache_file):
             return cache_file, voice, True
@@ -332,7 +359,9 @@ class TTSEngine:
         engine = info.get("engine", "silero")
 
         if engine not in config.SILERO_MODEL_FILES:
-            engine, voice = "silero", config.DEFAULT_NARRATOR_VOICE
+            voice = self.silero_voice(voice) if info else config.DEFAULT_NARRATOR_VOICE
+            info = self.voice_info(voice)
+            engine = info.get("engine", "silero")
         model = self._get_model(engine)
         speaker = info.get("speaker", voice)
         if speaker not in model.speakers:
@@ -416,14 +445,19 @@ class TTSEngine:
               f"образцов голосов {len(self._espeech_server_voices)}", flush=True)
 
     def _espeech_voice(self, voice: str) -> None:
-        """Образец для клонирования: эталонная фраза, прочитанная этим голосом каталога (Silero или СНГ)."""
+        """Образец для клонирования: эталонная фраза, прочитанная этим голосом каталога (Silero или СНГ),
+        а у голосов по записи (фэнтези) сама запись ref_wav с её текстом ref_text."""
         if voice in self._espeech_voices:
             return
-        ref_dir = os.path.join(self.cache_dir, "espeech_refs")
-        os.makedirs(ref_dir, exist_ok=True)
-        path = os.path.join(ref_dir, f"{voice}.wav")
-        text = clean_for_tts(config.ESPEECH_REF_TEXT)
-        self._espeech_ref(path, text, voice)
+        info = self.voice_info(voice)
+        if info.get("ref_wav"):
+            path, text = info["ref_wav"], info["ref_text"]
+        else:
+            ref_dir = os.path.join(self.cache_dir, "espeech_refs")
+            os.makedirs(ref_dir, exist_ok=True)
+            path = os.path.join(ref_dir, f"{voice}.wav")
+            text = clean_for_tts(config.ESPEECH_REF_TEXT)
+            self._espeech_ref(path, text, voice)
         wav = open(path, "rb").read()
         h = hashlib.sha256(wav + text.encode("utf-8")).hexdigest()[:16]
         if self._espeech_server_voices.get(voice) != h:
@@ -608,13 +642,17 @@ class TTSEngine:
 
 
 def save_voice_sample(engine: "TTSEngine", voice: str, path: str) -> str:
-    """Делает mp3-сэмпл голоса (без подмены на запасной голос). Возвращает путь."""
+    """Делает mp3-сэмпл голоса (без подмены на запасной голос). Возвращает путь.
+    Голос по записи (фэнтези) озвучивается ESpeech: нужен ноутбук, в любом режиме движка."""
     info = config.VOICE_CATALOG[voice]
-    text = (
+    text = info.get("sample_text") or (
         f"Здравствуйте! Меня зовут {info['name']}. Ты правда думаешь, что мы успеем до темноты? "
         "Конечно успеем! Только не отставай."
     )
-    audio = engine._synthesize(clean_for_tts(text), voice, precleaned=True)
+    if info.get("ref_wav"):
+        audio = engine._synthesize_espeech(clean_for_tts(text, keep_ellipsis=True), voice)
+    else:
+        audio = engine._synthesize(clean_for_tts(text), voice, precleaned=True)
     data = engine._cap_audio_peak(audio.squeeze().detach().cpu().numpy())
     os.makedirs(os.path.dirname(path), exist_ok=True)
     wav = path + ".tmp.wav"

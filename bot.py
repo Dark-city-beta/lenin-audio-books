@@ -295,8 +295,10 @@ def voices_keyboard(state: dict):
     excluded = state["excluded"]
     for gi, gid in enumerate(GROUP_IDS):
         vids = config.voices_in_group(gid)
-        on = sum(1 for v in vids if v not in excluded)
-        buttons.append([_btn(f"{config.VOICE_GROUPS[gid]['name']}: {on} из {len(vids)} включено", f"vg:{gi}:0")])
+        auto = [v for v in vids if config.VOICE_CATALOG[v].get("auto_cast", True)]
+        on = sum(1 for v in auto if v not in excluded)
+        tail = f"{on} из {len(auto)} включено" if auto else f"только вручную, голосов {len(vids)}"
+        buttons.append([_btn(f"{config.VOICE_GROUPS[gid]['name']}: {tail}", f"vg:{gi}:0")])
     buttons.append([_btn("Готово", "voices_done")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -307,7 +309,10 @@ def group_keyboard(state: dict, gi: int, page: int):
     buttons = []
     for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
         vi = VOICE_IDS.index(vid)
-        mark = "✅" if vid not in state["excluded"] else "⬜"
+        if not config.VOICE_CATALOG[vid].get("auto_cast", True):
+            mark = "✋"  # только вручную: в автоматическую раздачу не входит
+        else:
+            mark = "✅" if vid not in state["excluded"] else "⬜"
         buttons.append([_btn(f"{mark} {voice_title(vid)}", f"tg:{vi}:{gi}:{page}"), _btn("▶", f"sm:{vi}")])
     buttons += _nav_row(f"vg:{gi}", page, len(vids))
     buttons.append([_btn("<< К группам", "back_to_voices")])
@@ -688,6 +693,9 @@ async def toggle_voice(callback: types.CallbackQuery):
     vi, gi, page = _cb_ints(callback.data)
     voice_id = VOICE_IDS[vi]
     name = config.VOICE_CATALOG[voice_id]["name"]
+    if not config.VOICE_CATALOG[voice_id].get("auto_cast", True):
+        await callback.answer(f"{name}: только вручную, назначьте его персонажу в разделе ролей", show_alert=True)
+        return
     if voice_id in state["excluded"]:
         state["excluded"].discard(voice_id)
         ans = f"{name} включён"

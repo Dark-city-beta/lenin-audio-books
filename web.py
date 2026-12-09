@@ -272,6 +272,7 @@ HTML_TEMPLATE = """
         .badge-gender.female { color: #ff8fc4; border-color: rgba(255, 143, 196, 0.45); background: rgba(255, 143, 196, 0.08); }
         .badge-engine.silero { color: var(--green); border-color: rgba(88, 245, 138, 0.45); background: rgba(88, 245, 138, 0.08); }
         .badge-engine.silero_cis { color: var(--violet); border-color: rgba(201, 139, 255, 0.45); background: rgba(201, 139, 255, 0.08); }
+        .badge-engine.espeech_ref { color: #c6f24e; border-color: rgba(198, 242, 78, 0.45); background: rgba(198, 242, 78, 0.08); }
         .voice-id-tag { font-family: var(--mono); font-size: 10.5px; color: var(--muted); background: rgba(0, 0, 0, 0.4); padding: 1px 5px; }
 
         /* Каталог голосов */
@@ -283,6 +284,9 @@ HTML_TEMPLATE = """
             padding: 8px 12px; margin-bottom: 10px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); border-left: 4px solid var(--green);
         }
         .engine-group-header.silero_cis { border-left-color: var(--violet); }
+        .engine-group-header.fantasy { border-left-color: #c6f24e; }
+        .voice-toggle.manual { cursor: default; border-color: var(--line-dim); }
+        .voice-toggle.manual::after { content: "\\270B"; font-size: 12px; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
         summary.engine-group-header::-webkit-details-marker { display: none; }
         .engine-group-title { font-family: var(--mono); font-weight: 600; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 8px; text-transform: uppercase; }
         .engine-group-desc { font-size: 11.5px; color: var(--muted); }
@@ -612,10 +616,14 @@ HTML_TEMPLATE = """
 
                 {% for vid, info in voices.items() if info.group == gid %}
                 <div class="voice-item {{ 'disabled' if vid in excluded }}" id="voice-{{ vid }}">
+                    {% if info.auto_cast %}
                     <button class="voice-toggle {{ 'on' if vid not in excluded }}"
                             onclick="toggleVoice('{{ vid }}')"
                             title="Включить / отключить голос для автоматической раздачи персонажам"
                             id="toggle-{{ vid }}"></button>
+                    {% else %}
+                    <span class="voice-toggle manual" title="Только вручную: в автоматическую раздачу не входит"></span>
+                    {% endif %}
                     <div class="voice-info">
                         <div class="voice-header-row">
                             <span class="voice-name">{{ info.name }}</span>

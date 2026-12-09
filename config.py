@@ -36,6 +36,10 @@ SILERO_MODEL_FILES = {
 VOICE_GROUPS = {
     "silero": {"name": "Silero", "desc": "Локально на сервере, лучшие интонации вопросов и восклицаний"},
     "silero_cis": {"name": "Silero СНГ", "desc": "Локально на сервере, 29 русских голосов"},
+    "fantasy": {"name": "Фэнтези/Фантастика",
+                "desc": "Нестандартные голоса существ по настоящим записям: гретчины, гоблины. Звучат только в режиме "
+                        "ESpeech, в режиме Silero вместо них запасной голос. В автоматическую раздачу не входят: "
+                        "назначаются вручную"},
 }
 
 _GENDER_RU = {"male": "мужской", "female": "женский"}
@@ -48,14 +52,15 @@ def _pitch_word(gender: str, f0: int) -> str:
     return "низкий" if f0 < 185 else ("средний" if f0 < 215 else "высокий")
 
 
-def _voice(name, gender, engine, f0, desc="", auto_cast=True, **extra):
-    group = VOICE_GROUPS[engine]["name"]
+def _voice(name, gender, engine, f0, desc="", auto_cast=True, group=None, **extra):
+    group_id = group or engine
+    group = VOICE_GROUPS[group_id]["name"]
     pitch = _pitch_word(gender, f0)
     entry = {
         "name": name,
         "gender": gender,
         "engine": engine,
-        "group": engine,
+        "group": group_id,
         "f0": f0,
         "pitch": pitch,
         "auto_cast": auto_cast,  # можно ли автоматически отдавать персонажам
@@ -99,6 +104,34 @@ _CIS_VOICES = [
 ]
 for _vid, _name, _gender, _f0 in _CIS_VOICES:
     VOICE_CATALOG[_vid] = _voice(_name, _gender, "silero_cis", _f0, speaker=_vid)
+
+# Фэнтези: голоса существ для ESpeech по настоящим записям (engine "espeech_ref", 09.12.2026). Образец ref_wav
+# (5-11,5 с, F5 обрезает длиннее 12 с) с точным текстом ref_text клонируется как есть, без Silero. В режиме Silero
+# звучит запасной голос fallback. auto_cast=False: в автоматическую раздачу не входят, только вручную.
+# Гретчины взяты из любительской озвучки сборника «Орки» (Кинг, Пэйтон), сделанной войс-морфом. Записи это
+# голос живого человека, в открытый репозиторий они не входят (.gitignore): лежат только на сервере.
+_FANTASY_VOICES = [
+    # id, имя, пол, f0, группа, описание, образец, текст образца, запасной голос Silero, текст сэмпла
+    ("grt_makari", "Макари", "male", 279, "fantasy",
+     "Гретчин: тонкий, писклявый, угодливый торговец (запись: «В варпе что-то зашевелилось»)",
+     "grt_makari.wav",
+     "О, простите, милорд. Не желаете сквигового мяса? Всего один зуб. Нет? Тогда глоток грибкового вина? "
+     "Для вас два зуба.",
+     "ru_igor",
+     "Хозяин, хозяин! Я всё принёс, как вы велели. Не надо пинать, я сам уйду!"),
+    ("grt_sluga", "Гретчин-слуга", "male", 242, "fantasy",
+     "Гретчин: испуганный слуга, тонкий и торопливый (запись: «А поутру он проснулся»)",
+     "grt_sluga.wav",
+     "Не знаю, хозяин, наверно, там, где вы его оставили вчера. Вы на нём поехали к Понторезу, "
+     "но обратно вернулись без него.",
+     "ru_sibday",
+     "Слушаюсь, хозяин! Уже бегу. Только не бейте, я всё сделаю, как вы сказали."),
+]
+VOICES_REF_DIR = os.path.join(PROJECT_ROOT, "assets", "voices_ref")
+for _vid, _name, _gender, _f0, _group, _desc, _wav, _ref_text, _fallback, _sample in _FANTASY_VOICES:
+    VOICE_CATALOG[_vid] = _voice(_name, _gender, "espeech_ref", _f0, _desc, auto_cast=False, group=_group,
+                                 ref_wav=os.path.join(VOICES_REF_DIR, _wav), ref_text=_ref_text,
+                                 fallback=_fallback, sample_text=_sample)
 
 # Облачные голоса Microsoft Edge (dmitry, svetlana) убраны 09.12.2026: комплекс работает офлайн, а
 # интернет через VPN бывает недоступен. В старых сценариях и сериях они заменяются прежним запасным голосом.

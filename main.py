@@ -28,6 +28,7 @@ import json
 import re
 import time
 import shutil
+import signal
 import argparse
 import config
 from src.parser_fb2 import parse_fb2, extract_fb2_metadata, extract_fb2_cover
@@ -42,11 +43,16 @@ class PipelineError(Exception):
     """Задание нельзя выполнить: main() печатает причину и завершается с кодом 1."""
 
 
-def print_banner():
+_RUN_DIRS = []  # папки частей этого процесса: main() удаляет их при любом выходе, в том числе по отмене
+
+
+def print_banner(synth: str = "silero"):
+    engine = ("ESpeech на видеокарте ноутбука (Silero: ударения и образцы голосов)" if synth == "espeech"
+              else f"Silero TTS {config.SILERO_MODEL_ID}")
     banner = f"""
 ======================================================================
   {config.PROJECT_NAME} (AudioBook Director v{config.VERSION})
-  Движок: Silero TTS {config.SILERO_MODEL_ID} | CPU: {config.CPU_THREADS} потока(ов)
+  Движок: {engine} | CPU: {config.CPU_THREADS} потока(ов)
   Форматы: MP3 (совместимость) / M4B (главы + обложка)
 ======================================================================
 """
@@ -98,7 +104,7 @@ def run_pipeline(
         if progress_callback:
             progress_callback(stage, msg)
 
-    print_banner()
+    print_banner(synth)
 
     def fail(msg):
         report("error", f"ОШИБКА: {msg}")
@@ -263,6 +269,11 @@ def run_pipeline(
     stress_series = series_name or stress_dict.book_series_name(input_file)
     stress_universe = stress_dict.book_universe(input_file, stress_series or "")
     stress_forms = stress_dict.load_forms(input_file, stress_series, universe=stress_universe)
+    # «Как читать» (слово => как читать): раньше ударений, «Ваааа!» орков звучит «Вааах!»
+    sayings = stress_dict.load_sayings(input_file, stress_series, universe=stress_universe)
+    if sayings:
+        script = [dict(e, text=stress_dict.apply_sayings(e.get("text", ""), sayings)) for e in script]
+        report("tts", "  Как читать: " + ", ".join(f"{w} → {s}" for w, s in sayings))
     if stress_forms:
         script = [dict(e, text=stress_dict.apply(e.get("text", ""), stress_forms)) for e in script]
         n_common = len(stress_dict.parse(stress_dict.read_common()))
@@ -285,12 +296,33 @@ def run_pipeline(
     except ESpeechUnavailable as e:
         fail(str(e))
 
+    # Просторечное написание («диталями», «сиводня»): ударение как в настоящем слове («дит+алями», «сив+одня»),
+    # только у тех, кто так говорит (орки, деревенские). Ударятор грузится, только если такие слова нашлись
+    script, dialect = stress_dict.mark_dialect(script, lambda t: engine._get_accentor()(t))
+    if dialect:
+        top = sorted(dialect.items(), key=lambda kv: -kv[1])[:8]
+        report("tts", f"  Просторечие: {sum(dialect.values())} слов ({len(dialect)} разных), например "
+                      + ", ".join(w for w, _ in top))
+
     # Омографы: где Silero и RUAccent (ноутбук) расходятся, решает правило по части речи (src/homographs.py)
     if synth == "espeech" and getattr(config, "HOMOGRAPH_VOTE", True):
         t_h = time.time()
+        last_h = [t_h]
+
+        # Шаг идёт до первой реплики, на книгу 15-20 минут: без этих строк журнал и веб стоят на 10%,
+        # а worker видит отмену только по новой строке вывода
+        def homograph_progress(done, total):
+            now = time.time()
+            if now - last_h[0] >= 30 or done == total:
+                last_h[0] = now
+                report("tts", f"  Омографы: {done} из {total} реплик сверено с RUAccent на ноутбуке "
+                              f"({(now - t_h) / 60:.0f} мин), потом начнётся синтез")
+
+        report("tts", "  Омографы: сверяю ударения с RUAccent на ноутбуке (около 4 мин на 1000 новых реплик)")
         try:
             script, hs = homographs.resolve(script, engine._get_accentor(), cache_path=os.path.join(
-                config.CACHE_DIR, "homographs", f"{re.sub(r'[^0-9A-Za-zА-Яа-яЁё_.-]', '_', base_name)[:60]}.json"))
+                config.CACHE_DIR, "homographs", f"{re.sub(r'[^0-9A-Za-zА-Яа-яЁё_.-]', '_', base_name)[:60]}.json"),
+                progress=homograph_progress)
             if hs["skipped"]:
                 report("tts", "  Омографы: ноутбук недоступен, ударения в омографах ставит только Silero")
             else:
@@ -304,8 +336,10 @@ def run_pipeline(
 
     # У каждого запуска своя папка частей: два одновременных запуска (бот и веб) не портят друг другу книгу
     run_dir = os.path.join(config.AUDIO_PARTS_DIR, f"run_{base_name[:40]}_{os.getpid()}_{int(time.time())}")
+    _RUN_DIRS.append(run_dir)  # при отмене задачи (SIGTERM от worker) main() уберёт папку сам
     try:
-        generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir)
+        generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir,
+                                                           exclude=set(excluded_voices))
     except ESpeechUnavailable as e:
         shutil.rmtree(run_dir, ignore_errors=True)
         fail(str(e))
@@ -336,6 +370,7 @@ def run_pipeline(
 
     if not (results.get("mp3") or results.get("m4b")):
         report("error", f"ОШИБКА: аудиофайлы не собраны, части сохранены в {run_dir}")
+        _RUN_DIRS.remove(run_dir)
         return None
     shutil.rmtree(run_dir, ignore_errors=True)
 
@@ -440,6 +475,9 @@ def main():
 
     excluded = [v.strip() for v in args.exclude.split(",") if v.strip()]
 
+    # Отмена задачи в боте/вебе: worker шлёт SIGTERM. По умолчанию процесс умирает сразу и папка частей
+    # (сотни МБ) остаётся навсегда; через SystemExit срабатывает finally ниже
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
     try:
         result = run_pipeline(
             input_file=args.input_file,
@@ -456,6 +494,9 @@ def main():
         )
     except PipelineError:
         sys.exit(1)
+    finally:
+        for d in _RUN_DIRS:
+            shutil.rmtree(d, ignore_errors=True)
 
     if result is None and not args.review:
         sys.exit(1)

@@ -193,7 +193,8 @@ def status_text(j: Dict) -> str:
             txt += f"\nОсталось {j['eta']}"
         return txt
     if j["status"] == "done":
-        return "Готово"
+        silent = (j.get("result") or {}).get("silent_lines")
+        return f"Готово, но {silent} реплик не озвучено (вместо них тишина 1 с), см. журнал" if silent else "Готово"
     if j["status"] == "cancelled":
         return "Отменено"
     return "Ошибка: " + (j["error"] or "подробности в логе")

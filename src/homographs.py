@@ -787,8 +787,11 @@ def resolve_line(text: str, silero: str, rua: str, kinds: List[str]) -> Tuple[st
 
 
 def resolve(script: List[Dict], accentor: Callable, cache_path: Optional[str] = None,
-            batch: int = 48) -> Tuple[List[Dict], Dict]:
-    """Проходит сценарий: в спорных омографах ставит «+» по правилу. Возвращает (сценарий, статистика)."""
+            batch: int = 48, progress: Optional[Callable[[int, int], None]] = None,
+            save_every: int = 10) -> Tuple[List[Dict], Dict]:
+    """Проходит сценарий: в спорных омографах ставит «+» по правилу. Возвращает (сценарий, статистика).
+    progress(сделано, всего) зовётся после каждой пачки: на книгу это 15-20 минут, без него журнал молчит.
+    Кэш пишется каждые save_every пачек: отмена или обрыв посреди книги не теряет сделанное."""
     from src import espeech_link
     stats = {"lines": 0, "disputes": 0, "rua": 0, "skipped": False}
     cache: Dict[str, list] = {}
@@ -801,24 +804,32 @@ def resolve(script: List[Dict], accentor: Callable, cache_path: Optional[str] = 
     def key(t: str) -> str:
         return hashlib.sha256(f"{VERSION}|{t}".encode("utf-8")).hexdigest()[:24]
 
+    def save():
+        if cache_path:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            tmp = cache_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cache, f, ensure_ascii=False)
+            os.replace(tmp, cache_path)
+
     todo = [i for i, e in enumerate(script) if (e.get("text") or "").strip() and key(e["text"]) not in cache]
     if todo:
         base = espeech_link.find()[0]
         if not base:
             stats["skipped"] = True
             return script, stats
-        for k in range(0, len(todo), batch):
+        for n, k in enumerate(range(0, len(todo), batch), 1):
             idx = todo[k:k + batch]
             texts = [script[i]["text"] for i in idx]
             marked, kinds = _accent_batch(base, [t.replace("+", "") for t in texts])
             for t, rua, kd in zip(texts, marked, kinds):
                 new, disputes = resolve_line(t, accentor(t, stress_single_vowel=False), rua, kd)
                 cache[key(t)] = [new, disputes]
-        if cache_path:
-            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-            tmp = cache_path + ".tmp"
-            json.dump(cache, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
-            os.replace(tmp, cache_path)
+            if progress:
+                progress(min(k + batch, len(todo)), len(todo))
+            if n % save_every == 0:
+                save()
+        save()
     out = []
     for e in script:
         t = e.get("text") or ""

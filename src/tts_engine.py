@@ -89,6 +89,7 @@ class TTSEngine:
         self._espeech_voices = set()
         self._espeech_server_voices = {}
         self._fallback_noted = set()
+        self._silero_plan = {}  # голос ESpeech -> голос Silero для текущей книги (plan_silero_voices)
         self._ref_tags = {}
         if self.synth == "espeech":
             self._espeech_hello()
@@ -135,15 +136,52 @@ class TTSEngine:
     def silero_voice(self, voice: str) -> str:
         """Голос для режима Silero. Голоса ESpeech по записи (фэнтези) звучат своим запасным голосом Silero."""
         info = self.voice_info(voice)
-        if not info or info.get("engine") in config.SILERO_MODEL_FILES:
+        if not info:
             return voice
-        fallback = info.get("fallback")
-        if fallback not in config.VOICE_CATALOG:
-            fallback = config.DEFAULT_NARRATOR_VOICE
-        if voice not in self._fallback_noted:
+        native = info.get("engine") in config.SILERO_MODEL_FILES
+        declared = voice if native else self._declared_fallback(voice)
+        pick = self._silero_plan.get(voice, declared)
+        if pick != voice and voice not in self._fallback_noted:
             self._fallback_noted.add(voice)
-            print(f"[TTS] голос {voice} есть только в ESpeech, в режиме Silero звучит {fallback}", flush=True)
-        return fallback
+            why = f" ({declared} в этой книге уже у более частого голоса)" if pick != declared else ""
+            head = f"голос {voice}" if native else f"голос {voice} есть только в ESpeech,"
+            print(f"[TTS] {head} в режиме Silero звучит {pick}{why}", flush=True)
+        return pick
+
+    def _declared_fallback(self, voice: str) -> str:
+        fallback = self.voice_info(voice).get("fallback")
+        return fallback if fallback in config.VOICE_CATALOG else config.DEFAULT_NARRATOR_VOICE
+
+    def plan_silero_voices(self, script: List[Dict], exclude=()) -> Dict[str, str]:
+        """Режим Silero: голоса ESpeech звучат запасными голосами Silero, а запасной у многих один
+        (у девяти готовых голосов это eugene). Без плана Архаон, Шрек и рассказчик Стэнли прозвучали бы одним
+        голосом. План: голоса книги по числу реплик (рассказчик первый) берут свой голос Silero (у голоса ESpeech
+        это заявленный запасной); если его уже взял более частый голос, берётся свободный голос Silero того же
+        пола с ближайшей высотой, не исключённый и не занятый другим голосом книги. Свободных нет: свой."""
+        counts, first = {}, {}
+        for i, e in enumerate(script):
+            v = e.get("voice")
+            if v in config.VOICE_CATALOG:
+                counts[v] = counts.get(v, 0) + 1
+                first.setdefault(v, i)
+        native = {v for v in counts if self.voice_info(v).get("engine") in config.SILERO_MODEL_FILES}
+        wanted = {v if v in native else self._declared_fallback(v) for v in counts}  # свои голоса книги
+        taken, plan = set(), {}
+        for v in sorted(counts, key=lambda v: (-counts[v], first[v])):
+            info = self.voice_info(v)
+            pick = v if v in native else self._declared_fallback(v)
+            if pick in taken:
+                free = [c for c, ci in config.VOICE_CATALOG.items()
+                        if ci.get("engine") in config.SILERO_MODEL_FILES and ci.get("auto_cast", True)
+                        and ci.get("gender") == info.get("gender") and c not in taken and c not in exclude]
+                # сначала голоса, которые в книге никому не нужны, чтобы не сдвигать запасные других голосов
+                free = [c for c in free if c not in wanted] or [c for c in free if c not in native]
+                if free:
+                    f0 = info.get("f0") or 0
+                    pick = min(free, key=lambda c: (abs((config.VOICE_CATALOG[c].get("f0") or 0) - f0), c))
+            plan[v] = pick
+            taken.add(pick)
+        return plan
 
     def _ref_tag(self, voice: str) -> str:
         """Для голоса по записи: отпечаток образца в ключе кэша (новый образец = новые реплики)."""
@@ -151,7 +189,17 @@ class TTSEngine:
         if not ref:
             return ""
         if voice not in self._ref_tags:
-            h = hashlib.sha256(open(ref, "rb").read() + self.voice_info(voice)["ref_text"].encode("utf-8"))
+            info = self.voice_info(voice)
+            h = hashlib.sha256(open(ref, "rb").read() + info["ref_text"].encode("utf-8"))
+            extra = {k: info[k] for k in ("pause", "rvc") if info.get(k)}
+            if extra:  # другая модель RVC или паузы = другие реплики; у голосов без них ключ прежний
+                h.update(json.dumps(extra, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            tag = getattr(config, "ESPEECH_REF_TEMPO_TAG", "")
+            if tag:  # новая калибровка темпа голосов по записи = новые реплики (у остальных голосов кэш прежний)
+                h.update(("|tempo:" + tag).encode("utf-8"))
+            lufs = getattr(config, "REF_VOICE_LUFS", None)
+            if lufs is not None:  # другой уровень громкости = новые реплики
+                h.update(f"|lufs:{lufs}|both".encode("utf-8"))  # both: тихие реплики тоже поднимаются (10.12.2026)
             self._ref_tags[voice] = "@" + h.hexdigest()[:12]
         return self._ref_tags[voice]
 
@@ -203,6 +251,7 @@ class TTSEngine:
         script: List[Dict],
         progress_callback: Optional[Callable] = None,
         parts_dir: Optional[str] = None,
+        exclude=(),
     ) -> List[Dict]:
         """
         Генерирует .wav файлы для каждой записи сценария с SHA-256 кэшированием.
@@ -214,6 +263,9 @@ class TTSEngine:
             список словарей {"part_id", "filepath", "type", "is_thought", "voice"}
         """
         parts_dir = parts_dir or config.AUDIO_PARTS_DIR
+        # exclude: голоса, исключённые пользователем, в замену не идут
+        self._silero_plan = self.plan_silero_voices(script, exclude) if self.synth != "espeech" else {}
+        self._fallback_noted = set()
         os.makedirs(parts_dir, exist_ok=True)
         total = len(script)
         generated_files = []
@@ -459,12 +511,16 @@ class TTSEngine:
             text = clean_for_tts(config.ESPEECH_REF_TEXT)
             self._espeech_ref(path, text, voice)
         wav = open(path, "rb").read()
-        h = hashlib.sha256(wav + text.encode("utf-8")).hexdigest()[:16]
+        # Настройки голоса по записи (config._FANTASY_EXTRA): pause и модель RVC. Входят в хэш, только если
+        # заданы, так что у остальных голосов хэш прежний; та же формула на ноутбуке (espeech_server.voice_hash)
+        extra = {k: info[k] for k in ("pause", "rvc") if info.get(k)}
+        tail = json.dumps(extra, ensure_ascii=False, sort_keys=True) if extra else ""
+        h = hashlib.sha256(wav + text.encode("utf-8") + tail.encode("utf-8")).hexdigest()[:16]
         if self._espeech_server_voices.get(voice) != h:
             stressed = self._get_accentor()(text, stress_single_vowel=False)
             code, body, _ = self._espeech_request(
-                "POST", "/voice", {"name": voice, "text": text, "stressed": stressed,
-                                   "wav_b64": base64.b64encode(wav).decode("ascii")}, timeout=180)
+                "POST", "/voice", dict({"name": voice, "text": text, "stressed": stressed,
+                                        "wav_b64": base64.b64encode(wav).decode("ascii")}, **extra), timeout=180)
             if code != 200:
                 raise RuntimeError(f"ESpeech не принял образец голоса {voice}: {code} {body[:200]!r}")
             self._espeech_server_voices[voice] = h
@@ -594,7 +650,7 @@ class TTSEngine:
                 x, sr = sf.read(io.BytesIO(data), dtype="float32")
                 if sr != self.sample_rate:
                     raise RuntimeError(f"ESpeech вернул {sr} Гц вместо {self.sample_rate}")
-                return self._trim_trailing_noise(torch.from_numpy(np.ascontiguousarray(x)))
+                return self._match_loudness(self._trim_trailing_noise(torch.from_numpy(np.ascontiguousarray(x))), voice)
             if code == 404:  # сервер перезапущен без образцов: передаём образец заново
                 self._espeech_voices.discard(voice)
                 self._espeech_server_voices.pop(voice, None)
@@ -604,6 +660,76 @@ class TTSEngine:
         raise RuntimeError(f"ESpeech не принимает образец голоса {voice}")
 
     # ─── Обработка звука ───────────────────────────────────────────────
+
+    # K-взвешивание ITU-R BS.1770-4 для 48 кГц: полка +4 дБ выше ~1,5 кГц и срез ниже ~38 Гц
+    _K_SHELF = ([1.53512485958697, -2.69169618940638, 1.19839281085285], [1.0, -1.69065929318241, 0.73248077421585])
+    _K_HIGHPASS = ([1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621])
+
+    @classmethod
+    def _lufs(cls, x, sample_rate: int) -> float:
+        """Громкость моно-звука по ITU-R BS.1770-4, LUFS: блоки 400 мс через 100 мс, пороги -70 LUFS и -10 LU.
+        Только 48 кГц (частота комплекса), иначе и для звука короче блока nan. Свой расчёт на scipy:
+        torchaudio.functional.loudness на процессоре Freeman (без AVX2) иногда падал с «Illegal instruction»."""
+        from scipy.signal import lfilter
+        y = np.asarray(x, dtype=np.float64).reshape(-1)
+        blk, hop = int(0.4 * sample_rate), int(0.1 * sample_rate)
+        if sample_rate != 48000 or len(y) < blk:
+            return float("nan")
+        y = lfilter(*cls._K_HIGHPASS, lfilter(*cls._K_SHELF, y))
+        c = np.concatenate([[0.0], np.cumsum(y * y)])
+        starts = np.arange(1 + (len(y) - blk) // hop) * hop
+        z = (c[starts + blk] - c[starts]) / blk
+        z = z[-0.691 + 10 * np.log10(np.maximum(z, 1e-20)) > -70]
+        if not len(z):
+            return float("nan")
+        z = z[-0.691 + 10 * np.log10(z) > -0.691 + 10 * np.log10(z.mean()) - 10]
+        return float(-0.691 + 10 * np.log10(z.mean()))
+
+    def _match_loudness(self, audio: torch.Tensor, voice: str) -> torch.Tensor:
+        """Голос по записи (гретчины, орки, готовые голоса RVC) повторяет громкость образца или модели: записи друга
+        громче рассказчика на 5-8 LU, часть моделей RVC тише на 3-6 LU. Реплику приводим к config.REF_VOICE_LUFS
+        (ITU-R BS.1770): громкую опускаем, тихую поднимаем не больше чем на REF_VOICE_MAX_BOOST дБ (почти
+        беззвучную не раздуваем), а пики выше TTS_RAW_MAX_PEAK срезает ограничитель ffmpeg alimiter.
+        Реплики короче 0,5 с не меряются: окно измерения 0,4 с."""
+        target = getattr(config, "REF_VOICE_LUFS", None)
+        if target is None or not self.voice_info(voice).get("ref_wav") or audio.numel() < self.sample_rate // 2:
+            return audio
+        try:
+            lufs = self._lufs(audio.detach().cpu().numpy(), self.sample_rate)
+        except Exception:  # noqa: BLE001 - без замера реплика остаётся как есть
+            return audio
+        if not np.isfinite(lufs):
+            return audio
+        if lufs > target:
+            return audio * float(10 ** ((target - lufs) / 20))
+        boost = min(target - lufs, float(getattr(config, "REF_VOICE_MAX_BOOST", 10.0)))
+        if boost < 0.5:
+            return audio
+        gain = float(10 ** (boost / 20))
+        max_peak = float(getattr(config, "TTS_RAW_MAX_PEAK", 0.92))
+        if float(audio.abs().max()) * gain <= max_peak:
+            return audio * gain
+        x = np.ascontiguousarray(audio.squeeze().detach().cpu().numpy(), dtype=np.float32)
+
+        def limited(db: float) -> np.ndarray:  # усиление + ограничитель пиков (latency=1: без сдвига, длина та же)
+            out = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "f32le", "-ar", str(self.sample_rate), "-ac", "1",
+                                  "-i", "pipe:0", "-af", f"volume={db:.2f}dB,alimiter=limit={max_peak}:attack=5:"
+                                  "release=50:level=0:latency=1", "-f", "f32le", "pipe:1"],
+                                 input=x.tobytes(), capture_output=True, check=True, timeout=120).stdout
+            y = np.frombuffer(out, dtype=np.float32).copy()
+            if abs(y.size - x.size) > self.sample_rate // 100:
+                raise RuntimeError(f"длина {y.size} вместо {x.size}")
+            return y[: x.size] if y.size >= x.size else np.pad(y, (0, x.size - y.size))
+        try:
+            y = limited(boost)
+            # ограничитель отнимает 1-2 дБ и там, где срезает редкие пики: второй проход добирает недостающее
+            short = target - self._lufs(y, self.sample_rate)
+            if np.isfinite(short) and short > 0.5:
+                y = limited(min(boost + short, float(getattr(config, "REF_VOICE_MAX_BOOST", 10.0)) + 3.0))
+            return torch.from_numpy(y)
+        except Exception as e:  # noqa: BLE001 - без ffmpeg поднимаем только до пика
+            print(f"[TTS] ограничитель не сработал ({e}), реплика поднята только до пика", flush=True)
+            return audio * (max_peak / float(audio.abs().max()))
 
     def _cap_audio_peak(self, audio_data):
         """Ограничивает пик сырого TTS-сегмента до безопасного уровня."""

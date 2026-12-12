@@ -244,6 +244,13 @@ HTML_TEMPLATE = """
             font-size: 13px; width: 100%; max-width: 270px;
         }
         .casting-select.small { font-size: 11px; padding: 3px; }
+        .laptop-ctl { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: 6px; vertical-align: middle; }
+        .laptop-ctl .btn-action-small { padding: 3px 8px; font-size: 12px; }
+        #laptopMsg { font-family: var(--mono); font-size: 12px; }
+        .cast-voice { display: flex; align-items: center; gap: 8px; }
+        .cast-play { padding: 5px 11px; flex: none; }
+        .cast-play.on { background: var(--orange); color: var(--ink); }
+        .cast-player audio { width: 100%; max-width: 320px; margin-top: 6px; display: block; }
         .script-table-container { max-height: 420px; overflow: auto; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.45); margin-top: 10px; }
         .script-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; }
         .script-table th {
@@ -348,6 +355,16 @@ HTML_TEMPLATE = """
         .status-badge { display: inline-block; padding: 2px 8px; font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.4px; }
         .status-running { background: var(--amber); color: var(--ink); box-shadow: 0 0 10px rgba(255, 210, 63, 0.5); }
         .status-idle { background: rgba(0, 0, 0, 0.5); color: var(--muted); border: 1px solid var(--line-dim); }
+        .run-banner {
+            position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+            margin: 0 0 16px; padding: 10px 14px; background: rgba(20, 16, 0, 0.92); border: 1px solid var(--amber);
+            color: var(--amber); font-family: var(--mono); font-size: 13px; text-decoration: none;
+            box-shadow: 0 0 12px rgba(255, 210, 63, 0.35);
+        }
+        .run-banner b { color: var(--text, #e8ffe8); font-weight: 600; }
+        .run-banner .run-go { margin-left: auto; text-decoration: underline; }
+        .run-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); animation: runPulse 1.4s ease-in-out infinite; }
+        @keyframes runPulse { 50% { opacity: 0.25; } }
         .done-title { color: var(--green); margin: 4px 0 6px; }
         .foot { position: relative; z-index: 1; max-width: 980px; margin: 6px auto 0; font-family: var(--mono); font-size: 11px; color: var(--line); text-align: center; letter-spacing: 0.5px; }
 
@@ -393,6 +410,11 @@ HTML_TEMPLATE = """
                 <div class="granted">«ACCESS GRANTED» <span>SYS OP: ACTIVE</span></div>
             </div>
         </header>
+
+        <!-- Идёт озвучка: видно сразу при открытии страницы, прогресс в самом низу -->
+        <a class="run-banner" id="runBanner" href="#progressCard" style="{{ '' if is_running else 'display:none' }}">
+            <span class="run-dot"></span>Идёт озвучка: <b id="runBannerText">{{ current_stage }}</b><span class="run-go">к прогрессу ↓</span>
+        </a>
 
         <!-- 1. Загрузка книги -->
         <div class="card">
@@ -483,6 +505,7 @@ HTML_TEMPLATE = """
                         <td><span class="badge-gender {{ c.gender }}">{{ '👨 Мужской' if c.gender == 'male' else '👩 Женский' }}</span></td>
                         <td class="num">{{ c.count }}</td>
                         <td>
+                            <div class="cast-voice">
                             <select class="casting-select" onchange="updateCharacterVoice('{{ c.name }}', this.value)">
                                 {% for gid, ginfo in voice_groups.items() %}
                                 <optgroup label="{{ ginfo.name }}">
@@ -494,6 +517,10 @@ HTML_TEMPLATE = """
                                 </optgroup>
                                 {% endfor %}
                             </select>
+                            <button type="button" class="btn-play cast-play" onclick="playCastSample(this)"
+                                    title="Послушать образец назначенного голоса" aria-label="Послушать образец голоса">▶</button>
+                            </div>
+                            <div class="cast-player"></div>
                         </td>
                     </tr>
                     {% endfor %}
@@ -701,6 +728,8 @@ HTML_TEMPLATE = """
                     <span style="right: 0;">{{ speed_max }}×</span>
                 </div>
                 <p class="hint mt8">
+                    Скорость одна на все голоса книги: рассказчика, персонажей, орков и гретчинов. Сами голоса заранее выровнены по темпу рассказчика,
+                    поэтому при любой скорости никто не говорит заметно быстрее или медленнее остальных. Образцы голосов в каталоге тоже звучат на этой скорости.
                     Голос не становится выше или ниже, меняется только темп, паузы между репликами тоже. Отбивки между главами звучат как есть.
                     Уже озвученные фразы берутся из кэша, поэтому пересобрать книгу на другой скорости можно быстро.
                 </p>
@@ -721,7 +750,15 @@ HTML_TEMPLATE = """
                     <div>
                         <b>🎙 ESpeech на видеокарте ноутбука (звучит лучше)</b>
                         <div class="hint">Те же голоса персонажей, клонированные нейросетью. Ударения: Silero и словари книги, выделение слов RUAccent.
-                        На ноутбуке должен работать start_espeech.cmd (папка tts_lab на диске D). Ноутбук: <span id="espeechStatus">проверяю...</span></div>
+                        Озвучка на ноутбуке запускается сама при входе в Windows; если ноутбук не отвечает, нажми «Подключить».
+                        Ноутбук: <span id="espeechStatus">проверяю...</span>
+                        <span class="laptop-ctl">
+                            <button type="button" class="btn-action-small laptop-btn" id="laptopConnect" style="display:none"
+                                    onclick="laptopAction(event, 'connect')" title="Запустить на ноутбуке сервер ESpeech, сервер RVC и туннель на Freeman">Подключить</button>
+                            <button type="button" class="btn-action-small laptop-btn" id="laptopDisconnect" style="display:none"
+                                    onclick="laptopAction(event, 'disconnect')" title="Остановить озвучку на ноутбуке и освободить видеокарту">Отключить</button>
+                            <span id="laptopMsg"></span>
+                        </span></div>
                     </div>
                 </label>
                 <label class="format-radio-label">
@@ -815,6 +852,7 @@ HTML_TEMPLATE = """
 
     <script>
         let pollTimer = null;
+        const HAS_BOOK = {{ 'true' if file_name else 'false' }};
 
         const BOOK_EXTS = ['fb2', 'epub', 'txt', 'rtf', 'doc', 'docx', 'html', 'htm', 'zip'];
 
@@ -836,11 +874,11 @@ HTML_TEMPLATE = """
                 .then(r => r.json())
                 .then(data => {
                     if (data.ok) waitAnalysis();
-                    else { alert('Ошибка: ' + data.error); if (btn) { btn.disabled = false; btn.textContent = 'Начать озвучку (CPU Mode)'; } }
+                    else { alert('Ошибка: ' + data.error); if (btn) { btn.disabled = !HAS_BOOK; btn.textContent = 'Начать озвучку'; } }
                 })
                 .catch(err => {
                     alert('Не удалось загрузить файл: ' + err);
-                    if (btn) { btn.disabled = false; btn.textContent = 'Начать озвучку (CPU Mode)'; }
+                    if (btn) { btn.disabled = !HAS_BOOK; btn.textContent = 'Начать озвучку'; }
                 });
             if (input.value !== undefined) input.value = '';  // тот же файл можно выбрать ещё раз
         }
@@ -945,10 +983,23 @@ HTML_TEMPLATE = """
             return v + '× (' + (v > 1 ? 'быстрее' : 'медленнее') + ' на ' + pct + '%)';
         }
 
+        function readerSpeed() {
+            const r = document.getElementById('speedRange');
+            return r ? parseFloat(r.value) || 1 : 1;
+        }
+
+        function withReaderSpeed(a) {
+            // Браузер меняет темп так же, как сборка: без смены высоты голоса (preservesPitch)
+            if (!a) return;
+            a.preservesPitch = true;
+            a.playbackRate = readerSpeed();
+            a.addEventListener('play', () => { a.playbackRate = readerSpeed(); });
+        }
+
         function showSpeed(v) {
             document.getElementById('speedValue').textContent = speedText(v);
-            const a = document.querySelector('#speed-player audio');
-            if (a) a.playbackRate = parseFloat(v);
+            // одна скорость на все голоса: и пробный рассказчик, и открытые образцы голосов каталога
+            document.querySelectorAll('#speed-player audio, [id^="player-"] audio').forEach(a => { a.playbackRate = parseFloat(v); });
         }
 
         function setSpeed(v) {
@@ -970,13 +1021,10 @@ HTML_TEMPLATE = """
         }
 
         function playSpeedSample() {
-            // Браузер меняет темп так же, как сборка: без смены высоты голоса (preservesPitch)
             const box = document.getElementById('speed-player');
             box.innerHTML = '<audio controls autoplay style="width:100%; margin-top:8px;" src="/sample/{{ narrator }}"></audio>';
             const a = box.querySelector('audio');
-            a.preservesPitch = true;
-            a.playbackRate = parseFloat(document.getElementById('speedRange').value);
-            a.addEventListener('play', () => { a.playbackRate = parseFloat(document.getElementById('speedRange').value); });
+            withReaderSpeed(a);
             a.play().catch(() => {});
         }
 
@@ -1000,12 +1048,52 @@ HTML_TEMPLATE = """
             });
         }
 
-        fetch('/espeech_status').then(r => r.json()).then(d => {
+        function showEspeechStatus(ok) {
             const el = document.getElementById('espeechStatus');
             if (!el) return;
-            el.textContent = d.ok ? 'на связи' : 'не отвечает';
-            el.style.color = d.ok ? 'var(--green)' : 'var(--red)';
-        }).catch(() => {});
+            el.textContent = ok ? 'на связи' : 'не отвечает';
+            el.style.color = ok ? 'var(--green)' : 'var(--red)';
+            document.getElementById('laptopConnect').style.display = ok ? 'none' : '';
+            document.getElementById('laptopDisconnect').style.display = ok ? '' : 'none';
+        }
+
+        function checkEspeech() {
+            return fetch('/espeech_status').then(r => r.json()).then(d => { showEspeechStatus(d.ok); return d.ok; })
+                .catch(() => false);
+        }
+        checkEspeech();
+
+        // «Подключить»: Freeman запускает на ноутбуке задачу планировщика, страница ждёт ответа сервера до 3 минут.
+        // «Отключить»: гасит озвучку на ноутбуке (не во время озвучки на нём)
+        function laptopAction(ev, action) {
+            ev.preventDefault();  // кнопки внутри подписи переключателя: не переключать его
+            ev.stopPropagation();
+            if (action === 'disconnect' && !confirm('Остановить озвучку на ноутбуке? Видеокарта освободится, ESpeech не будет работать до «Подключить».')) return;
+            const msg = document.getElementById('laptopMsg');
+            const btns = document.querySelectorAll('.laptop-btn');
+            const done = (text, bad) => {
+                msg.textContent = text;
+                msg.style.color = bad ? 'var(--red)' : 'var(--green)';
+                btns.forEach(b => b.disabled = false);
+            };
+            btns.forEach(b => b.disabled = true);
+            msg.style.color = '';
+            msg.textContent = action === 'connect' ? 'подключаю...' : 'отключаю...';
+            fetch('/laptop/' + action, { method: 'POST' }).then(r => r.json()).then(d => {
+                if (!d.ok) return done(d.error, true);
+                if (action === 'disconnect' || d.online) return checkEspeech().then(() => done(d.message));
+                const t0 = Date.now();
+                const tick = () => checkEspeech().then(ok => {
+                    const sec = Math.round((Date.now() - t0) / 1000);
+                    if (ok) return done(`ноутбук подключён за ${sec} с`);
+                    if (sec > 180) return done('за 3 минуты не ответил: проверь, что ноутбук включён и в Windows выполнен вход', true);
+                    msg.textContent = `${d.message}... ${sec} с`;
+                    setTimeout(tick, 5000);
+                });
+                msg.textContent = d.message;
+                setTimeout(tick, 5000);
+            }).catch(() => done('нет ответа от веба', true));
+        }
 
         function setAnalysisMode(mode) {
             fetch('/set_analysis_mode', {
@@ -1114,6 +1202,26 @@ HTML_TEMPLATE = """
                     <source src="/sample/${vid}">
                 </audio>
             `;
+            withReaderSpeed(container.querySelector('audio'));  // образец звучит на скорости чтения книги
+        }
+
+        // Кастинг: ▶ у строки играет образец голоса, выбранного в этой строке. Играет одна строка за раз,
+        // повторное нажатие выключает
+        function playCastSample(btn) {
+            const cell = btn.closest('td');
+            const vid = cell.querySelector('select').value;
+            const box = cell.querySelector('.cast-player');
+            const wasOpen = box.dataset.vid === vid;
+            document.querySelectorAll('.cast-player').forEach(b => { b.innerHTML = ''; b.dataset.vid = ''; });
+            document.querySelectorAll('.cast-play').forEach(b => { b.textContent = '▶'; b.classList.remove('on'); });
+            if (wasOpen) return;
+            box.dataset.vid = vid;
+            box.innerHTML = `<audio controls autoplay src="/sample/${encodeURIComponent(vid)}"></audio>`;
+            const a = box.querySelector('audio');
+            withReaderSpeed(a);  // образец звучит на скорости чтения книги
+            btn.textContent = '■';
+            btn.classList.add('on');
+            a.addEventListener('ended', () => { btn.textContent = '▶'; btn.classList.remove('on'); });
         }
 
         function playJingle(style) {
@@ -1165,14 +1273,18 @@ HTML_TEMPLATE = """
 
                     const cancelBtn = document.getElementById('btnCancel');
                     if (cancelBtn) cancelBtn.style.display = data.running ? '' : 'none';
+                    if (data.running || data.lines.length) document.getElementById('progressCard').style.display = '';
+                    const banner = document.getElementById('runBanner');
+                    banner.style.display = data.running ? '' : 'none';
+                    document.getElementById('runBannerText').textContent = badge.textContent;
                     if (data.running) {
                         badge.className = 'status-badge status-running';
                         btn.disabled = true;
                         btn.textContent = 'Идёт озвучка (' + data.percent + '%' + (data.eta ? ', ' + data.eta : '') + ')...';
                     } else {
                         badge.className = 'status-badge status-idle';
-                        btn.disabled = false;
-                        btn.textContent = 'Начать озвучку (CPU Mode)';
+                        btn.disabled = !HAS_BOOK;
+                        btn.textContent = 'Начать озвучку';
                     }
 
                     logBox.innerHTML = data.lines.map(line => {
@@ -1205,9 +1317,11 @@ HTML_TEMPLATE = """
             return div.innerHTML;
         }
 
-        {% if is_running %}
+        // Состояние озвучки берём с сервера при каждом открытии страницы, а не только из её HTML:
+        // браузер, восстанавливая вкладку после закрытия, может показать старую копию страницы
         pollProgress();
-        {% endif %}
+        window.addEventListener('pageshow', e => { if (e.persisted) pollProgress(); });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) pollProgress(); });
         {% if is_analyzing %}
         waitAnalysis();
         {% endif %}
@@ -1302,6 +1416,15 @@ def _sync_jobs() -> None:
         state["result_m4b"] = s["result"].get("m4b") if done else None
         state["current_stage"] = jobs.status_text(s).split("\n")[0]
         state["progress_lines"] = _log_tail(s)
+
+
+@app.after_request
+def _no_stale_page(resp):
+    """Страница собирается из текущего состояния (идёт ли озвучка, какая книга): браузер не должен
+    показывать её из кэша, иначе восстановленная после закрытия вкладка не видит идущую озвучку."""
+    if resp.mimetype == "text/html":
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.after_request
@@ -1494,6 +1617,30 @@ def set_synth():
 def espeech_status():
     from src import espeech_link
     return jsonify(ok=espeech_link.online())
+
+
+@app.route('/laptop/<action>', methods=['POST'])
+def laptop(action):
+    """Кнопки у статуса ноутбука: «Подключить» запускает на нём озвучку ESpeech, «Отключить» гасит её
+    (src/laptop_control.py)."""
+    from src import espeech_link, laptop_control
+    if action == "connect":
+        if espeech_link.online():
+            return jsonify(ok=True, online=True, message="ноутбук уже на связи")
+        ok, out = laptop_control.start()
+        if not ok:
+            return jsonify(ok=False, error=f"не удалось запустить озвучку на ноутбуке: {out}")
+        return jsonify(ok=True, online=False, message="запускаю озвучку на ноутбуке, обычно до 2 минут")
+    if action == "disconnect":
+        busy = [j for j in jobs.active(kind="synth") if (j.get("params") or {}).get("synth") == "espeech"]
+        if busy:
+            return jsonify(ok=False, error=f"на ноутбуке идёт или ждёт очереди озвучка (задание #{busy[0]['id']}): "
+                                           "дождись её или отмени")
+        ok, out = laptop_control.stop()
+        if not ok:
+            return jsonify(ok=False, error=f"остановилось не всё: {out}")
+        return jsonify(ok=True, message="озвучка на ноутбуке остановлена, видеокарта свободна")
+    return jsonify(ok=False, error="неизвестное действие"), 404
 
 
 @app.route('/set_analysis_mode', methods=['POST'])

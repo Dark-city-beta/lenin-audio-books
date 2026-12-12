@@ -1,5 +1,7 @@
 ﻿# Озвучка ESpeech для Lenin Audio Books: сервер на видеокарте ноутбука и туннель на Freeman.
-# Запуск: двойной щелчок по start_espeech.cmd. Окно можно свернуть; пока оно открыто, Freeman может озвучивать.
+# Запуск: сам при входе в Windows и по кнопке «Подключить» в вебе (задача планировщика «Lenin ESpeech»,
+# scripts\register_espeech_task.ps1; окна нет, вывод в logs\start_espeech.log). Остановка: кнопка «Отключить»
+# или stop_espeech.ps1. Вручную: двойной щелчок по start_espeech.cmd; пока окно открыто, Freeman может озвучивать.
 # Сервер слушает только 127.0.0.1:8792. Туннель открывает сам ноутбук, поэтому брандмауэр и права администратора не нужны.
 
 $env:HF_HOME = 'D:\tts_lab\hf'
@@ -26,6 +28,19 @@ if (Test-Server) {
     if (Test-Server) { Write-Host 'Сервер готов.' } else { Write-Host "Сервер пока не отвечает, смотрите $logs\server_err.log" }
 }
 
+# Сервер RVC: голоса с моделью (орк друга) сервер ESpeech после синтеза отдаёт ему на перекраску
+function Test-Rvc {
+    try { return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 'http://127.0.0.1:8795/health').StatusCode -eq 200 }
+    catch { return $false }
+}
+$rvc = $null
+if (Test-Rvc) {
+    Write-Host 'Сервер RVC уже работает.'
+} else {
+    Write-Host 'Запускаю сервер RVC (для голосов с моделью, например орка)...'
+    $rvc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', '"D:\tts_lab\scripts\rvc_loop.cmd"' -WindowStyle Hidden -PassThru
+}
+
 # Туннель: первый свободный порт на Freeman из 8792, 8793, 8794 (старый туннель после обрыва может держать порт).
 $ports = 8792, 8793, 8794
 Write-Host 'Подключаю туннель на Freeman. При обрыве переподключается сам. Закройте окно, чтобы остановить.'
@@ -43,4 +58,5 @@ try {
     }
 } finally {
     if ($srv -and -not $srv.HasExited) { taskkill /T /F /PID $srv.Id | Out-Null }
+    if ($rvc -and -not $rvc.HasExited) { taskkill /T /F /PID $rvc.Id | Out-Null }
 }

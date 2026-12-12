@@ -28,7 +28,8 @@ def parse_fb2(filepath: str) -> List[Dict]:
     Абзац с прямой речью делится на реплику и слова автора («— Пошли, — сказала она. Она встала.»:
     «Пошли» читает персонаж, остальное рассказчик).
     """
-    from src.parser_txt import _link_attribution_hints, _cleanup_segments
+    from src.parser_txt import _link_attribution_hints, _cleanup_segments, normalize_dashes
+    from src.text_normalizer import unglue_titles
 
     tree = etree.parse(filepath)
     root = tree.getroot()
@@ -42,6 +43,19 @@ def parse_fb2(filepath: str) -> List[Dict]:
         if body_name in ("notes", "footnotes"):
             continue
         _process_sections(body, paragraphs, {"mind_open": False})
+
+    # Слипшиеся строки заголовков («ГЛАВА IIПОСОЛЬСТВО»): сомнительные правятся, только если точные склейки
+    # есть по всей книге, поэтому все строки заголовков разом
+    heads = [p for p in paragraphs if p.get("title_lines")]
+    flat = unglue_titles([x for p in heads for x in p["title_lines"]])
+    k = 0
+    for p in heads:
+        new = flat[k:k + len(p["title_lines"])]
+        k += len(new)
+        if new != p["title_lines"]:
+            p["text"] = normalize_dashes(_join_title(new))
+    for p in paragraphs:
+        p.pop("title_lines", None)
 
     paragraphs = [p for p in paragraphs if p["text"].strip() or p["type"] == "empty_line"]
     _link_attribution_hints(paragraphs)
@@ -154,6 +168,14 @@ def extract_fb2_cover(filepath: str, output_image_path: str) -> Optional[str]:
         return None
 
 
+def _join_title(lines: list) -> str:
+    """Строки заголовка («Джон Френч» / «Ариман: Рука Праха») через точку, а не слитно."""
+    text = ""
+    for line in (x for x in lines if x):
+        text += (" " if not text or text[-1] in ".!?…:" else ". ") + line if text else line
+    return text
+
+
 def _get_all_text(element) -> str:
     text = "".join(element.itertext())
     return _clean_text(text)
@@ -179,14 +201,13 @@ def _process_sections(element, paragraphs: list, st: dict):
         if tag == "section":
             _process_sections(child, paragraphs, st)
         elif tag == "title":
-            # Строки заголовка («Джон Френч» / «Ариман: Рука Праха») через точку, а не слитно
-            lines = [_get_all_text(p) for p in child if isinstance(p.tag, str) and p.tag.endswith("}p")]
-            text = ""
-            for line in (x for x in lines if x):
-                text += (" " if not text or text[-1] in ".!?…:" else ". ") + line if text else line
-            text = text or _get_all_text(child)
+            lines = [x for x in (_get_all_text(p) for p in child if isinstance(p.tag, str) and p.tag.endswith("}p")) if x]
+            text = _join_title(lines) or _get_all_text(child)
             if text:
-                paragraphs.append({"type": "chapter_title", "text": normalize_dashes(text)})
+                head = {"type": "chapter_title", "text": normalize_dashes(text)}
+                if lines:
+                    head["title_lines"] = lines  # для unglue_titles в parse_fb2, потом убирается
+                paragraphs.append(head)
             st["mind_open"] = False
         elif tag == "p":
             text = _get_all_text(child)

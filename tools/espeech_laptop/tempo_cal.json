@@ -8,17 +8,17 @@
  },
  "ru_alexandr": {
   "hash": "1f9fb56805e93d12",
-  "k": 1.0,
-  "total_s": 26.64,
-  "ms_per_syl": 162.4,
-  "max_gap": 0.61
+  "k": 1,
+  "total_s": 26.34,
+  "ms_per_syl": 159.2,
+  "max_gap": 0.69
  },
  "_note": "08.12.2026: поправка eugene 0,88 снята. Она тратилась на паузы 1,2-1,6 с, гудение и повторы. Образец eugene теперь читается медленнее (Lenin, TTSEngine._espeech_ref), его темп 1,02 рассказчика, k = 1,0.",
  "aidar": {
   "hash": "7bc1a94fa13c8ecd",
   "k": 1.05,
   "total_s": 26.52,
-  "ms_per_syl": 163.0,
+  "ms_per_syl": 163,
   "max_gap": 0.68
  },
  "baya": {
@@ -30,7 +30,7 @@
  },
  "eugene": {
   "hash": "46f3cce4a9318267",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.53,
   "ms_per_syl": 155.6,
   "max_gap": 0.74
@@ -58,14 +58,14 @@
  },
  "ru_bogdan": {
   "hash": "1612e7135cd4989b",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.5,
   "ms_per_syl": 158.6,
   "max_gap": 0.75
  },
  "ru_dmitriy": {
   "hash": "c069116d5e4dc79a",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.19,
   "ms_per_syl": 157.3,
   "max_gap": 0.62
@@ -79,9 +79,9 @@
  },
  "ru_gamat": {
   "hash": "b3b25f2631c3b15c",
-  "k": 1.0,
+  "k": 1,
   "total_s": 25.97,
-  "ms_per_syl": 156.0,
+  "ms_per_syl": 156,
   "max_gap": 0.62
  },
  "ru_igor": {
@@ -107,7 +107,7 @@
  },
  "ru_marat": {
   "hash": "78d7a929a74da786",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.27,
   "ms_per_syl": 154.8,
   "max_gap": 0.71
@@ -116,7 +116,7 @@
   "hash": "1dc1051d7c0ae675",
   "k": 0.96,
   "total_s": 27.36,
-  "ms_per_syl": 160.0,
+  "ms_per_syl": 160,
   "max_gap": 0.78
  },
  "ru_oksana": {
@@ -128,23 +128,23 @@
  },
  "ru_ramilia": {
   "hash": "00c6ed652276b22f",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.7,
   "ms_per_syl": 154.2,
   "max_gap": 0.66
  },
  "ru_roman": {
   "hash": "b62fdcb89306da67",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.6,
   "ms_per_syl": 158.8,
   "max_gap": 0.72
  },
  "ru_safarhuja": {
   "hash": "c79eb3f457d0d239",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.75,
-  "ms_per_syl": 160.0,
+  "ms_per_syl": 160,
   "max_gap": 0.76
  },
  "ru_sibday": {
@@ -156,14 +156,14 @@
  },
  "xenia": {
   "hash": "ddfde1a5245d816d",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.32,
   "ms_per_syl": 153.3,
   "max_gap": 0.69
  },
  "ru_albina": {
   "hash": "b9a404eb7363db2e",
-  "k": 1.0,
+  "k": 1,
   "total_s": 25.72,
   "ms_per_syl": 152.3,
   "max_gap": 0.62
@@ -177,14 +177,14 @@
  },
  "ru_ekaterina": {
   "hash": "f38dda9743a6338e",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.89,
   "ms_per_syl": 161.8,
   "max_gap": 0.61
  },
  "ru_vika": {
   "hash": "26bbf8878fca9bb8",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.62,
   "ms_per_syl": 165.1,
   "max_gap": 0.62
@@ -200,42 +200,159 @@
   "hash": "2a45ee9955e7e161",
   "k": 0.971,
   "total_s": 27.4,
-  "ms_per_syl": 164.0,
+  "ms_per_syl": 164,
   "max_gap": 0.72
  },
  "ru_saida": {
   "hash": "5f3432ef18c57214",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.4,
-  "ms_per_syl": 156.0,
+  "ms_per_syl": 156,
   "max_gap": 0.73
  },
  "ru_zara": {
   "hash": "005096cb6f75f6f2",
-  "k": 1.0,
+  "k": 1,
   "total_s": 25.99,
   "ms_per_syl": 153.8,
   "max_gap": 0.71
  },
  "ru_zhadyra": {
   "hash": "f27d748a3f33561f",
-  "k": 1.0,
+  "k": 1,
   "total_s": 25.73,
   "ms_per_syl": 151.3,
   "max_gap": 0.63
  },
  "ru_zhazira": {
   "hash": "206859a71fdf2382",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.57,
-  "ms_per_syl": 157.0,
+  "ms_per_syl": 157,
   "max_gap": 0.74
  },
  "ru_zinaida": {
   "hash": "96d5b8d0a3ac7fba",
-  "k": 1.0,
+  "k": 1,
   "total_s": 26.23,
   "ms_per_syl": 159.9,
   "max_gap": 0.63
+ },
+ "grt_makari": {
+  "hash": "389676f0f7f3d834",
+  "k": 1.019,
+  "total_s": 27.7,
+  "ms_per_syl": 169.3,
+  "max_gap": 0.62
+ },
+ "grt_sluga": {
+  "hash": "ca1d68f051259085",
+  "k": 1,
+  "total_s": 26.89,
+  "ms_per_syl": 161.3,
+  "max_gap": 0.69
+ },
+ "ork_boy": {
+  "hash": "1bd197d1d68030de",
+  "k": 0.97,
+  "total_s": 26.91,
+  "ms_per_syl": 173,
+  "max_gap": 0.42,
+  "target": 0.89,
+  "speech_s": 23.43,
+  "by": "речь без пауз"
+ },
+ "ork_goff": {
+  "hash": "69057c45951cd627",
+  "k": 0.97,
+  "total_s": 26.3,
+  "ms_per_syl": 171.2,
+  "max_gap": 0.47,
+  "target": 0.89,
+  "speech_s": 23.29,
+  "by": "речь без пауз"
+ },
+ "ork_nozgrot": {
+  "hash": "a7371db9574522bf",
+  "k": 0.952,
+  "total_s": 26.25,
+  "ms_per_syl": 170.5,
+  "max_gap": 0.62,
+  "target": 0.89,
+  "speech_s": 23.09,
+  "by": "речь без пауз"
+ },
+ "grt_makari2": {
+  "hash": "b9c7b244aee36905",
+  "k": 1.03,
+  "total_s": 26.42,
+  "ms_per_syl": 158.9,
+  "max_gap": 0.69
+ },
+ "pub_hazel": {
+  "hash": "122af8bc988a900a",
+  "k": 1.01,
+  "copied_from": "baya",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_sher": {
+  "hash": "805243d27d849a36",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_grumpy": {
+  "hash": "6335f69092fdb9e7",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_archaon": {
+  "hash": "3f4ddf236f14825c",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_grim": {
+  "hash": "78d64fe0a28594c8",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_jarvis": {
+  "hash": "8bb862058c62c3b5",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_kuzya": {
+  "hash": "ae17163871efcae9",
+  "k": 1.05,
+  "copied_from": "aidar",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_mutant": {
+  "hash": "efeb18cd7777e5a9",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_braum": {
+  "hash": "bc8fde72cf240546",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_shrek": {
+  "hash": "94155328be16837c",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
+ },
+ "pub_stanley": {
+  "hash": "1c360cb2818f1144",
+  "k": 1,
+  "copied_from": "eugene",
+  "why": "RVC не меняет длительность, k как у основы"
  }
 }

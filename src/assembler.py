@@ -148,6 +148,15 @@ class AudioAssembler:
 
     # ─── Сборка ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def output_base(base_output_path: str) -> str:
+        """Путь книги без расширения. Отрезается только расширение звука: точки в названии книги
+        («13.Джон Френч-Ариман.Неумирающий-2024») остаются. Раньше splitext отрезал всё после последней точки,
+        книга сохранялась как «13.Джон Френч-Ариман.mp3», бот её не находил, а «Автор.Книга1» и «Автор.Книга2»
+        перезаписывали друг друга (найдено 12.12.2026)."""
+        root, ext = os.path.splitext(base_output_path)
+        return root if ext.lower() in (".mp3", ".m4b", ".wav") else base_output_path
+
     def assemble(
         self,
         generated_files: List[Dict],
@@ -164,7 +173,7 @@ class AudioAssembler:
         speed: скорость чтения. Книга собирается в обычном темпе, а ffmpeg (atempo) меняет темп при экспорте,
         не трогая высоту голоса; время глав пересчитывается, отбивки заранее растягиваются обратно и звучат как есть."""
         speed = config.normalize_speed(speed)
-        base_no_ext = os.path.splitext(base_output_path)[0]
+        base_no_ext = self.output_base(base_output_path)
         mp3_path, m4b_path = f"{base_no_ext}.mp3", f"{base_no_ext}.m4b"
         wav_path = f"{base_no_ext}.assembling.wav"
         chapters_path = f"{base_no_ext}_chapters.json"

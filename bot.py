@@ -29,7 +29,7 @@ TOKEN = json_config.get("telegram_bot_token")
 
 import config
 from src import jobs
-from src.delivery import split_for_telegram
+from src.delivery import split_for_telegram, book_files
 from src.book_import import import_book, BookImportError, SUPPORTED_EXTS, SUPPORTED_HINT
 
 os.makedirs(config.INPUT_DIR, exist_ok=True)
@@ -1012,8 +1012,11 @@ async def finish_job(j: dict) -> None:
         return
 
     base = os.path.splitext(name)[0]
-    await _edit_or_send(j, f"Аудиокнига «{base}» собрана! 🎉 Отправляю файлы...")
-    await send_book_files(j["chat_id"], base, j["params"].get("format", "both"))
+    silent = (j["result"] or {}).get("silent_lines")
+    warn = (f"\n⚠️ {silent} реплик озвучить не удалось, вместо них тишина 1 с (подробности в журнале задания)"
+            if silent else "")
+    await _edit_or_send(j, f"Аудиокнига «{base}» собрана! 🎉 Отправляю файлы...{warn}")
+    await send_book_files(j["chat_id"], base, j["params"].get("format", "both"), j["result"])
 
 
 @dp.message(F.text == "Статус")
@@ -1041,11 +1044,15 @@ async def get_status(message: types.Message):
     await message.answer(text)
 
 
-async def send_book_files(chat_id: int, base_name: str, fmt: str):
-    """Отправляет готовую книгу: MP3 как аудио (частями, если больше лимита Telegram), M4B документом или ссылкой."""
-    mp3_path = os.path.join(config.OUTPUT_DIR, f"{base_name}.mp3")
-    m4b_path = os.path.join(config.OUTPUT_DIR, f"{base_name}.m4b")
-    chapters_json = os.path.join(config.OUTPUT_DIR, f"{base_name}_chapters.json")
+async def send_book_files(chat_id: int, base_name: str, fmt: str, result: dict = None):
+    """Отправляет готовую книгу: MP3 как аудио (частями, если больше лимита Telegram), M4B документом или ссылкой.
+    Пути берутся из результата задания (book_files): имя файла книги может не совпадать с именем исходника."""
+    files = book_files(base_name, result)
+    mp3_path, m4b_path, chapters_json = files["mp3"], files["m4b"], files["chapters"]
+    if not any(os.path.exists(files[k]) for k in ("mp3", "m4b") if fmt in (k, "both")):
+        await bot.send_message(chat_id, f"Не нашёл на сервере файлы книги «{base_name}». "
+                                        f"Они есть в вебе: {config.WEB_PUBLIC_URL}")
+        return
     limit_mb = getattr(config, "TELEGRAM_MAX_FILE_MB", 48)
     timeout = getattr(config, "TELEGRAM_UPLOAD_TIMEOUT_SEC", 600)
     author = "Lenin Audio Books"

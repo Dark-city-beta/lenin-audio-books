@@ -12,6 +12,9 @@
 API:
   GET  /health           {"ok": true, "voices": {имя: хэш образца}, ...}
   POST /voice            {"name", "text", "stressed", "wav_b64"}: образец голоса для клонирования
+                         + необязательно "pause" (множитель пауз между предложениями, орк друга 0,55)
+                         и "rvc" {"model", "pitch", "index_rate", "protect"}: после синтеза реплика
+                         перекрашивается моделью RVC (сервер rvc_server.py на 127.0.0.1:8795, окружение venv_rvc)
   POST /tts              {"voice", "text", "stressed"} -> audio/wav 48000 Гц моно float32
                          длительность по слогам в темпе рассказчика (см. «Темп»), а не по байтам, как в F5
                          (заголовок X-Markup: итоговая разметка в base64, для лога)
@@ -29,6 +32,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -44,8 +49,51 @@ def _sf_load(path, *a, **k):
 
 torchaudio.load = _sf_load  # torchaudio 2.11 читает через torchcodec, которому нужен FFmpeg
 
+import concurrent.futures
+
+import f5_tts.infer.utils_infer as _f5_infer
 from f5_tts.infer.utils_infer import chunk_text, infer_process, load_model, load_vocoder, preprocess_ref_audio_text
 from f5_tts.model import DiT
+
+
+# ─── Один поток для видеокарты ─────────────────────────────────────────
+# Утечка памяти (найдена 11.12.2026): HTTP-сервер обрабатывает каждый запрос в новом потоке, а f5-tts внутри
+# infer_process заводит ещё один ThreadPoolExecutor на каждый вызов. Каждый новый поток, тронувший CUDA, оставлял
+# в процессе служебные структуры PyTorch/CUDA: около 25 МБ памяти и 30 дескрипторов Windows на реплику, за
+# 6 часов 30 ГБ и падение по памяти. Теперь весь синтез идёт в одном постоянном потоке GPU_EXEC, а f5-tts
+# выполняет свой «пул» прямо в нём (_InlineExecutor).
+
+class _InlineExecutor:
+    """Подмена ThreadPoolExecutor для f5-tts: задачи выполняются сразу в вызывающем потоке."""
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def submit(self, fn, *a, **k):
+        f = concurrent.futures.Future()
+        try:
+            f.set_result(fn(*a, **k))
+        except BaseException as e:  # ошибку отдаст future.result(), как у настоящего пула
+            f.set_exception(e)
+        return f
+
+    def shutdown(self, *a, **k):
+        pass
+
+
+_f5_infer.ThreadPoolExecutor = _InlineExecutor
+GPU_EXEC = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
+
+
+def on_gpu(fn, *a, **k):
+    """Выполнить fn в постоянном потоке видеокарты и дождаться результата."""
+    return GPU_EXEC.submit(fn, *a, **k).result()
 from huggingface_hub import hf_hub_download
 from ruaccent import RUAccent
 
@@ -135,7 +183,34 @@ def _load_voice(name: str) -> None:
     if cal and cal.get("hash") == meta["hash"]:  # калибровка по реальному выводу (scripts	empo_calibrate.py)
         k = float(cal["k"])
     _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text,
-                     "ref_s": sf.info(ref_audio).duration, "k": k}
+                     "ref_s": sf.info(ref_audio).duration, "k": k,
+                     "pause": float(meta.get("pause") or 1.0), "rvc": meta.get("rvc")}
+
+
+def voice_hash(wav: bytes, text: str, extra: dict) -> str:
+    """Хэш образца; настройки голоса (pause, rvc) входят в него, только если заданы, поэтому у старых
+    голосов хэш прежний. Та же формула в Lenin (src/tts_engine.py, _espeech_voice)."""
+    tail = json.dumps(extra, ensure_ascii=False, sort_keys=True) if extra else ""
+    return hashlib.sha256(wav + text.encode("utf-8") + tail.encode("utf-8")).hexdigest()[:16]
+
+
+RVC_URL = "http://127.0.0.1:8795/convert"
+
+
+def rvc_convert(x: np.ndarray, sr: int, rvc: dict):
+    """Реплика -> сервер RVC -> (звук, частота). Сервер RVC не отвечает: ошибка, а не тихая подмена голоса."""
+    buf = io.BytesIO()
+    sf.write(buf, x, sr, format="WAV", subtype="FLOAT")
+    body = json.dumps(dict(rvc, wav_b64=base64.b64encode(buf.getvalue()).decode("ascii"))).encode("utf-8")
+    req = urllib.request.Request(RVC_URL, data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            y, ysr = sf.read(io.BytesIO(r.read()), dtype="float32")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"сервер RVC: {e.code} {e.read()[:300].decode('utf-8', 'replace')}")
+    except OSError as e:
+        raise RuntimeError(f"сервер RVC не отвечает ({type(e).__name__}): запустите D:\\tts_lab\\start_espeech.cmd")
+    return y, ysr
 
 
 TEMPO_CAL = os.path.join(ROOT, "tempo_cal.json")
@@ -350,7 +425,7 @@ def synth_markup(v: dict, markup: str, floor_cfg: dict = None, tempo: dict = Non
         wav, sr, ratio = _infer_chunk(v, ch, floor_cfg, tempo)
         parts.append(trim_edges(wav, sr))
         if k < len(plan) - 1:
-            parts.append(np.zeros(int(pause * sr), dtype=np.float32))
+            parts.append(np.zeros(int(pause * v.get("pause", 1.0) * sr), dtype=np.float32))
         ratios.append(ratio)
     parts.append(np.zeros(int(0.2 * sr), dtype=np.float32))  # хвост: конец реплики обрезает Lenin
     return np.concatenate(parts), sr, len(plan), max(ratios, key=lambda r: abs(r - 1))
@@ -412,6 +487,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/health"):
             return self._json(200, {"ok": True, "model": REPO, "nfe_step": NFE_STEP, "sample_rate": OUT_SR,
                                     "voices": {k: v["hash"] for k, v in _voices.items()}, "stats": _stats,
+                                    "rvc": {k: v["rvc"]["model"] for k, v in _voices.items() if v.get("rvc")},
                                     "tempo": dict(TEMPO, voice_k={k: round(v["k"], 2) for k, v in _voices.items()})})
         self._json(404, {"error": "нет такого адреса"})
 
@@ -435,13 +511,14 @@ class Handler(BaseHTTPRequestHandler):
     def _voice(self, req: dict) -> None:
         name = _safe.sub("_", req["name"])[:60]
         wav = base64.b64decode(req["wav_b64"])
-        h = hashlib.sha256(wav + req["text"].encode("utf-8")).hexdigest()[:16]
+        extra = {k: req[k] for k in ("pause", "rvc") if req.get(k)}
+        h = voice_hash(wav, req["text"], extra)
         with open(os.path.join(VOICES, name + ".wav"), "wb") as f:
             f.write(wav)
-        json.dump({"text": req["text"], "stressed": req["stressed"], "hash": h},
+        json.dump(dict({"text": req["text"], "stressed": req["stressed"], "hash": h}, **extra),
                   open(os.path.join(VOICES, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
         with GPU:
-            _load_voice(name)
+            on_gpu(_load_voice, name)
         log(f"образец голоса {name}: {sf.info(io.BytesIO(wav)).duration:.1f} с, {_voices[name]['ref_text']!r}")
         self._json(200, {"ok": True, "hash": h})
 
@@ -453,9 +530,11 @@ class Handler(BaseHTTPRequestHandler):
         t1 = time.time()
         with GPU:
             markup = hybrid(req["text"], req.get("stressed") or req["text"])
-            wav, sr, n_chunks, tempo_x = synth_markup(v, markup, req.get("floor"), req.get("tempo"))
-        x = torch.from_numpy(np.asarray(wav, dtype=np.float32))
-        x = torchaudio.functional.resample(x, sr, OUT_SR).numpy()
+            wav, sr, n_chunks, tempo_x = on_gpu(synth_markup, v, markup, req.get("floor"), req.get("tempo"))
+        if v.get("rvc"):
+            wav, sr = rvc_convert(np.asarray(wav, dtype=np.float32), sr, v["rvc"])
+        x = on_gpu(lambda: torchaudio.functional.resample(torch.from_numpy(np.asarray(wav, dtype=np.float32)),
+                                                          sr, OUT_SR).numpy())  # torch только в потоке GPU_EXEC
         # Тишина в начале длиннее 50 мс: паузы между репликами расставляет Lenin
         above = np.nonzero(np.abs(x) > 0.01)[0]
         if len(above):

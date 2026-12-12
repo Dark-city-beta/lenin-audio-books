@@ -845,6 +845,67 @@ def spoken_heading(text: str, bare: bool = True) -> str:
     return f"Глава {_ordinal(n, 'nomn', 'femn')}" + (f". {rest}" if rest else ".")
 
 
+# ─── Слипшиеся строки заголовка ────────────────────────────────────────
+# В части fb2 при конвертации пропал перенос внутри заголовка: «ГЛАВА IIПОСОЛЬСТВО», «ЧАСТЬ ПЕРВАЯЧЕРНЫЙ
+# ГОРИЗОНТ», «ПРОЛОГCOMMEDIA IMPROVVISO» (Ариман. Неумирающий, 12.12.2026). Римский номер без пробела не
+# узнавался, и заголовок читался «ГЛАВА ИИПОСОЛЬСТВО»; в оглавлении тоже слитно. Номер главы бывает набран
+# кириллической Х («ГЛАВА ХХИТЕРАЦИЯ»): её переводим в латинскую X, иначе номер читается буквой.
+_GLUE_NUM_RE = re.compile(r"^(\s*(?i:глава|часть|книга|том)\s+)([IVXLCDMХ]+|\d{1,3})")
+_GLUE_ORD_RE = re.compile(r"^(\s*(?i:часть)\s+(?:ПЕРВАЯ|ВТОРАЯ|ТРЕТЬЯ|ЧЕТВ[ЁЕ]РТАЯ|ПЯТАЯ|ШЕСТАЯ|СЕДЬМАЯ|ВОСЬМАЯ|"
+                          r"ДЕВЯТАЯ|ДЕСЯТАЯ|Первая|Вторая|Третья|Четв[ёе]ртая|Пятая|Шестая|Седьмая|Восьмая|"
+                          r"Девятая|Десятая))(?=[A-ZА-ЯЁ])")
+_GLUE_WORD_RE = re.compile(r"^(\s*(?:ПРОЛОГ|ЭПИЛОГ|ИНТЕРЛЮДИЯ|ПРЕДИСЛОВИЕ|ПОСЛЕСЛОВИЕ|Пролог|Эпилог|Интерлюдия|"
+                           r"Предисловие|Послесловие))(?=[A-ZА-ЯЁ])")
+
+
+def unglue_heading(line: str) -> tuple:
+    """Одна строка заголовка -> (исправленная строка, уверенность).
+    Уверенность: 2 точно склейка (латинский номер или цифра вплотную к русской букве, «ПЕРВАЯЧЕРНЫЙ»,
+    «ПРОЛОГCOMMEDIA»), 1 похоже на склейку («ГЛАВА ХОБЩЕНИЕ», «ЭПИЛОГУВЕРТЮРА»: бывает и настоящим словом),
+    0 склейки нет. Строку с уверенностью 1 правит только unglue_titles, если в книге есть точные склейки."""
+    m = _GLUE_NUM_RE.match(line)
+    if m:
+        head, run = m.group(1), m.group(2)
+        rest = line[m.end():]
+        if run.isdigit():
+            if rest[:1].isalpha():
+                return f"{head}{run}. {rest}", 2
+            return line, 0
+        # Самый длинный верный римский номер в начале: «VХЛОП» -> V + ХЛОП, «ХХИТЕРАЦИЯ» -> XX + ИТЕРАЦИЯ
+        for k in range(len(run), 0, -1):
+            num = run[:k].replace("Х", "X")
+            if _roman_to_int(num) is None:
+                continue
+            tail = run[k:] + rest
+            if not tail[:1].isalpha():
+                # Номер стоит отдельно: только кириллическую Х в латинскую («ГЛАВА Х» -> «ГЛАВА X»)
+                return (f"{head}{num}{tail}", 0) if k == len(run) else (line, 0)
+            if not tail[:1].isupper():
+                return line, 0
+            sure = "Х" not in run[:k] and not ("A" <= tail[0] <= "Z")
+            return f"{head}{num}. {tail}", 2 if sure else 1
+        return line, 0
+    m = _GLUE_ORD_RE.match(line)
+    if m:
+        return f"{m.group(1)}. {line[m.end():]}", 2
+    m = _GLUE_WORD_RE.match(line)
+    if m:
+        word, tail = m.group(1), line[m.end():]
+        if "A" <= tail[0] <= "Z" or not word.strip().isupper():
+            return f"{word}. {tail}", 2  # «ПРОЛОГCOMMEDIA», «ЭпилогУвертюра»
+        if re.match(r"[А-ЯЁ]{4}", tail):
+            return f"{word}. {tail}", 1  # «ЭПИЛОГУВЕРТЮРА», но «ПРОЛОГАМИ» не трогаем
+    return line, 0
+
+
+def unglue_titles(titles: list) -> list:
+    """Строки заголовков всей книги -> исправленные. Сомнительные склейки («ГЛАВА ХОБЩЕНИЕ») правятся,
+    только если в книге хотя бы две точные (значит, переносы в заголовках потеряны во всей книге)."""
+    fixed = [unglue_heading(t) for t in titles]
+    sure = sum(1 for _, s in fixed if s == 2) >= 2
+    return [new if s != 1 or sure else old for old, (new, s) in zip(titles, fixed)]
+
+
 def normalize_text_for_speech(text: str) -> str:
     """Полный цикл нормализации текста для синтезатора."""
     if not text or not text.strip():

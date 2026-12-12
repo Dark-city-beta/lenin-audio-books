@@ -8,6 +8,7 @@ Lenin Audio Books 0.6: исполнитель заданий (systemd: lenin-aud
 Если worker остановить посреди задания, при следующем запуске оно встанет в очередь заново.
 """
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -51,6 +52,43 @@ def build_cmd(job: dict) -> list:
     return ["nice", "-n", "10", "ionice", "-c", "3"] + cmd
 
 
+_SILENT_PART_RE = re.compile(r"ОШИБКА при генерации part_(\d+)")
+_SILENT_TOTAL_RE = re.compile(r"ВНИМАНИЕ: (\d+) реплик не удалось озвучить")
+
+
+def scan_line(line: str, results: dict) -> None:
+    """Что из строки вывода main.py идёт в результат задания: пути книги и реплики, озвученные тишиной."""
+    if "MP3:" in line and "ГОТОВ" not in line:
+        results["mp3"] = line.split("MP3:", 1)[1].strip()
+    elif "M4B:" in line and "ГОТОВ" not in line:
+        results["m4b"] = line.split("M4B:", 1)[1].strip()
+    elif m := _SILENT_PART_RE.search(line):
+        results.setdefault("silent_parts", []).append(int(m.group(1)))
+    elif m := _SILENT_TOTAL_RE.search(line):
+        results["silent_lines"] = int(m.group(1))
+
+
+def watch_cancel(jid: int, proc, cancelled: threading.Event, done: threading.Event, every: float = 3.0,
+                 grace: float = 60.0) -> None:
+    """Отдельный поток: отмена задания доходит до main.py, даже когда тот ничего не пишет (ждёт ноутбук до
+    10 мин, долгий шаг). Раньше отмену проверяли только на новой строке вывода (исправлено 12.12.2026)."""
+    while not done.wait(every):
+        if proc.poll() is not None:
+            return
+        try:
+            status = (jobs.get(jid) or {}).get("status")
+        except Exception:
+            continue  # база занята: проверим в следующий раз
+        if status == "cancelled":
+            cancelled.set()
+            proc.terminate()  # main.py по SIGTERM убирает за собой папку частей
+            if done.wait(grace) or proc.poll() is not None:
+                return
+            log(f"#{jid} не завершился за {grace:.0f} с после отмены, убиваю")
+            proc.kill()
+            return
+
+
 def run_job(job: dict) -> None:
     jid, kind = job["id"], job["kind"]
     base = os.path.splitext(os.path.basename(job["book"]))[0]
@@ -62,13 +100,15 @@ def run_job(job: dict) -> None:
     tracker = ProgressTracker()
     results, tail = {}, []
     last_update = 0.0
-    cancelled = False
+    cancelled, finished = threading.Event(), threading.Event()
     # buffering=1: строки сразу попадают в файл, бот и веб показывают живой лог, а не пустое окно до конца задания
     with open(log_path, "a", encoding="utf-8", buffering=1) as logf:
         logf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} попытка {job['attempts']}\n")
         proc = subprocess.Popen(cmd, cwd=config.PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, bufsize=1)
         CHILDREN[kind] = proc
+        watcher = threading.Thread(target=watch_cancel, args=(jid, proc, cancelled, finished), daemon=True)
+        watcher.start()
         for raw in proc.stdout:
             line = raw.strip()
             if not line or "NNPACK" in line:
@@ -76,23 +116,19 @@ def run_job(job: dict) -> None:
             logf.write(raw)
             tail = (tail + [line])[-40:]
             tracker.feed(line)
-            if "MP3:" in line and "ГОТОВ" not in line:
-                results["mp3"] = line.split("MP3:", 1)[1].strip()
-            elif "M4B:" in line and "ГОТОВ" not in line:
-                results["m4b"] = line.split("M4B:", 1)[1].strip()
+            scan_line(line, results)
             now = time.time()
-            if now - last_update > 2:
+            if now - last_update > 2 and not cancelled.is_set():
                 last_update = now
                 snap = tracker.snapshot()
                 jobs.update(jid, percent=snap["percent"], stage=snap["title"] or "Запуск",
                             detail=snap["detail"], eta=snap["eta_text"])
-                if (jobs.get(jid) or {}).get("status") == "cancelled":
-                    cancelled = True
-                    proc.terminate()
         proc.wait()
+        finished.set()
+        watcher.join(timeout=5)
         CHILDREN.pop(kind, None)
 
-    if cancelled or (jobs.get(jid) or {}).get("status") == "cancelled":
+    if cancelled.is_set() or (jobs.get(jid) or {}).get("status") == "cancelled":
         log(f"#{jid} отменено")
         return
     if STOP.is_set():
@@ -105,13 +141,20 @@ def run_job(job: dict) -> None:
             results["script"] = script_path
         ok = proc.returncode == 0 and "script" in results
     else:
-        chapters = os.path.join(config.OUTPUT_DIR, f"{base}_chapters.json")
-        if os.path.exists(chapters):
+        # Файл глав лежит рядом с книгой: имя книги берём из её пути, а не из имени исходника
+        audio = results.get("mp3") or results.get("m4b")
+        chapters = f"{os.path.splitext(audio)[0]}_chapters.json" if audio else ""
+        if chapters and os.path.exists(chapters):
             results["chapters"] = chapters
         ok = proc.returncode == 0 and any(results.get(k) and os.path.exists(results[k]) for k in ("mp3", "m4b"))
+        if results.get("silent_parts") and not results.get("silent_lines"):
+            results["silent_lines"] = len(results["silent_parts"])
 
     if ok:
-        jobs.update(jid, status="done", finished=time.time(), percent=100, stage="Готово", detail="", eta="", result=results)
+        silent = results.get("silent_lines")
+        detail = f"{silent} реплик не озвучено (тишина 1 с), см. журнал" if silent else ""
+        jobs.update(jid, status="done", finished=time.time(), percent=100, stage="Готово", detail=detail, eta="",
+                    result=results)
         log(f"#{jid} готово: {results}")
     else:
         errs = [l for l in tail if any(k in l for k in ("ОШИБКА", "Traceback", "Error", "ошибка"))]

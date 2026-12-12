@@ -10,6 +10,7 @@ from typing import Optional
 _TTS_RE = re.compile(r"^\[(\d+)/(\d+)\]")
 _ASM_RE = re.compile(r"Собрано (\d+)/(\d+)")
 _LLM_RE = re.compile(r"\[LLM\] Разметка (\d+)/(\d+)")
+_HOMO_RE = re.compile(r"Омографы: (\d+) из (\d+)")
 
 STAGE_TITLES = {
     0: "Запуск",
@@ -42,6 +43,7 @@ class ProgressTracker:
         self.started = time.time()
         self.stage_started = {0: self.started}
         self.tts_rate = None  # долей синтеза в секунду
+        self.sub = ""  # подшаг этапа в подписи: «омографы» до первой реплики ESpeech
 
     def _enter(self, stage: int, percent: float):
         if stage > self.stage:
@@ -70,8 +72,16 @@ class ProgressTracker:
                 self.done, self.total = int(m.group(1)), int(m.group(2))
                 self.percent = max(self.percent, 5 + 5 * self.done / max(self.total, 1))
                 return True  # счётчик фрагментов меняется даже без смены целого процента
+            if self.stage == 3 and s.startswith("Омографы:"):
+                # Шаг омографов (ESpeech) идёт до первой реплики: скорость синтеза для оценки времени
+                # считаем после него, иначе первые часы «осталось» сильно завышено
+                self.stage_started[3] = time.time()
+                m = _HOMO_RE.match(s)
+                self.sub, self.done, self.total = ("омографы ", int(m.group(1)), int(m.group(2))) if m else ("", 0, 0)
+                return True
             m = _TTS_RE.match(s)
             if m and self.stage == 3:
+                self.sub = ""
                 self.done, self.total = int(m.group(1)), int(m.group(2))
                 frac = self.done / max(self.total, 1)
                 self.percent = 10 + 75 * frac
@@ -111,7 +121,7 @@ class ProgressTracker:
         if self.total and self.stage == 2:
             detail = f"ИИ: {self.done}/{self.total} фрагментов"
         elif self.total and self.stage in (3, 4):
-            detail = f"{self.done}/{self.total}"
+            detail = f"{self.sub}{self.done}/{self.total}"
         return {
             "stage": self.stage,
             "title": STAGE_TITLES.get(self.stage, ""),

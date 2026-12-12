@@ -4,7 +4,8 @@
 - общая длительность: от первого до последнего звука каждого абзаца, с паузами внутри (сумма, с);
 - темп артикуляции: миллисекунд на слог без пауз длиннее 80 мс;
 - самая длинная пауза внутри абзаца.
-Цель: рассказчик ru_alexandr, для всех голосов в обе стороны («x1» один для всех, 08.12.2026).
+Цель: рассказчик ru_alexandr, для всех голосов в обе стороны («x1» один для всех, 08.12.2026). Исключение задаётся
+полем "target" записи голоса в tempo_cal.json: орки 0,89 (на 11% медленнее, иначе сминают согласные, 10.12.2026).
 
 Поправка k задаёт серверу время на реплику, поэтому выравнивает ОБЩУЮ длительность:
 k_new = k_old * длительность_голоса / длительность_рассказчика (09.12.2026). Раньше k выравнивал темп
@@ -73,7 +74,17 @@ def measure(x, sr, syl):
             i = j
         else:
             i += 1
-    return len(on) * 0.01, (len(on) - gaps) * 10 / syl, longest * 0.01
+    return len(on) * 0.01, (len(on) - gaps) * 10 / syl, longest * 0.01, (len(on) - gaps) * 0.01
+
+
+def voice_pause(name):
+    """Множитель пауз голоса (образец с "pause", например орк 0,55, 10.12.2026). У таких голосов паузы короче
+    нарочно, поэтому k выравнивает не общую длительность, а время речи без пауз."""
+    try:
+        meta = json.load(open(os.path.join(os.path.dirname(CAL), "voices", name + ".json"), encoding="utf-8"))
+        return float(meta.get("pause") or 1.0)
+    except (OSError, ValueError):
+        return 1.0
 
 
 health = json.loads(urllib.request.urlopen(URL + "/health", timeout=10).read())
@@ -90,21 +101,33 @@ for v in voices:
     for t, mk in zip(TEXTS, marked):
         x, sr = sf.read(io.BytesIO(post("/tts", {"voice": v, "text": t, "stressed": mk})), dtype="float32")
         parts.append(measure(x, sr, sum(c in VOWELS for c in t)))
-    meas[v] = (sum(p[0] for p in parts), float(np.mean([p[1] for p in parts])), max(p[2] for p in parts))
-    print(f"{v}: k {kcur.get(v, 1.0):.2f}, {meas[v][0]:.1f} с, {meas[v][1]:.0f} мс/слог, пауза до {meas[v][2]:.2f} с",
-          flush=True)
-tot_t, art_t, _ = meas[TARGET_VOICE]
+    meas[v] = (sum(p[0] for p in parts), float(np.mean([p[1] for p in parts])), max(p[2] for p in parts),
+               sum(p[3] for p in parts))
+    print(f"{v}: k {kcur.get(v, 1.0):.2f}, {meas[v][0]:.1f} с, речь {meas[v][3]:.1f} с, {meas[v][1]:.0f} мс/слог, "
+          f"пауза до {meas[v][2]:.2f} с", flush=True)
+tot_t, art_t, _, sp_t = meas[TARGET_VOICE]
 for v in voices:
     if v == TARGET_VOICE:
         continue
-    tot, art, gap = meas[v]
+    tot, art, gap, sp = meas[v]
+    by_speech = voice_pause(v) != 1.0
+    ratio = sp / sp_t if by_speech else tot / tot_t
+    # «target»: темп голоса относительно рассказчика (орки 0,89 = на 11% медленнее, 10.12.2026), хранится в таблице
+    target = float(cal[v].get("target", 1.0)) if isinstance(cal.get(v), dict) else 1.0
+    dev = ratio * target  # 1 = голос говорит ровно в своём целевом темпе
     k_old = kcur.get(v, 1.0)
-    k_new = k_old if abs(tot / tot_t - 1) <= TOL else min(K_RANGE[1], max(K_RANGE[0], k_old * tot / tot_t))
+    k_new = k_old if abs(dev - 1) <= TOL else min(K_RANGE[1], max(K_RANGE[0], k_old * dev))
     cal[v] = {"hash": hashes[v], "k": round(k_new, 3), "total_s": round(tot, 2), "ms_per_syl": round(art, 1),
               "max_gap": round(gap, 2)}
+    if target != 1.0:
+        cal[v]["target"] = target
+    if by_speech:
+        cal[v].update(speech_s=round(sp, 2), by="речь без пауз")
     note = (f"k {k_old:.2f} без изменений" if k_new == k_old else f"k {k_old:.2f} -> {k_new:.2f}")
-    print(f"  {v}: {tot:.1f} с против {tot_t:.1f} у рассказчика ({tot / tot_t - 1:+.0%}), {note}")
-    if abs(art / art_t - 1) > ART_WARN:
+    what = (f"речь без пауз {sp:.1f} с против {sp_t:.1f}" if by_speech else f"{tot:.1f} с против {tot_t:.1f}")
+    goal = "" if target == 1.0 else f", цель {1 / target - 1:+.0%}"
+    print(f"  {v}: {what} у рассказчика ({ratio - 1:+.0%}{goal}), {note}")
+    if abs(art / art_t * target - 1) > ART_WARN:
         side = "быстрее" if art < art_t else "медленнее"
         print(f"  ВНИМАНИЕ {v}: слоги {art:.0f} мс против {art_t:.0f}, говорит {side} рассказчика: "
               f"нужна другая ступень образца (Lenin ESPEECH_REF_SLOWER)")

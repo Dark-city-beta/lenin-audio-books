@@ -21,6 +21,19 @@ def _duration_sec(path: str) -> float:
     return float(out or 0)
 
 
+def book_files(base_name: str, result: Optional[Dict] = None) -> Dict[str, str]:
+    """Пути готовой книги {"mp3", "m4b", "chapters"}: из результата задания (там настоящие имена файлов),
+    иначе по имени книги в output/. Имя файла книги может отличаться от имени исходника, поэтому сначала
+    результат."""
+    result = result or {}
+    mp3 = result.get("mp3") or os.path.join(config.OUTPUT_DIR, f"{base_name}.mp3")
+    m4b = result.get("m4b") or os.path.join(config.OUTPUT_DIR, f"{base_name}.m4b")
+    audio = result.get("mp3") or result.get("m4b")
+    chapters = result.get("chapters") or (f"{os.path.splitext(audio)[0]}_chapters.json" if audio else
+                                          os.path.join(config.OUTPUT_DIR, f"{base_name}_chapters.json"))
+    return {"mp3": mp3, "m4b": m4b, "chapters": chapters}
+
+
 def _load_chapters(chapters_json: Optional[str]) -> List[Dict]:
     if chapters_json and os.path.exists(chapters_json):
         try:

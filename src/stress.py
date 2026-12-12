@@ -17,8 +17,10 @@ Lenin Audio Books 0.5: словари ударений.
 После разметки персонажей в файл книги дописываются имена так, как их прочитает Silero
 (модуль silero-stress), с пометкой, если LLM считает ударение другим.
 """
+import itertools
 import os
 import re
+from collections import Counter, defaultdict
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -356,6 +358,53 @@ def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = No
     return _with_yo_variants(forms) if forms else {}
 
 
+# ─── Как читать: слово при озвучке звучит не так, как написано ─────────
+# Строка «слово => как читать» в любом словаре (общий, вселенной, серии, книги; следующий важнее).
+# Пример из словаря Warhammer: «Вааа => В+ааах» (клич орков WAAAGH в переводах пишут «Ваааа!», а звучит он
+# «Вааах!»; найдено 10.12.2026 по озвучке друга). Три и больше одинаковых букв подряд значат «сколько угодно
+# таких букв, от трёх»: «Вааа» ловит и «Вааа!», и «Ваааааа!», но не «Ваааагх» и не часть другого слова.
+# Строки ударений («слово = сл+ово») эту запись не видят: у неё другие буквы, valid() её отбрасывает.
+
+_SAY_LINE = re.compile(r"^\s*([А-Яа-яЁё-]+)\s*=>\s*([^#]+?)\s*(?:#.*)?$")
+
+
+def parse_sayings(text: str) -> List[Tuple[str, str]]:
+    out = []
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("#"):
+            continue
+        m = _SAY_LINE.match(raw)
+        if m:
+            out.append((m.group(1), m.group(2)))
+    return out
+
+
+def _say_regex(word: str) -> str:
+    parts = []
+    for run in re.finditer(r"(.)\1*", word):
+        ch, n = run.group(1), len(run.group(0))
+        parts.append(re.escape(ch) + ("{3,}" if n >= 3 else f"{{{n}}}" if n > 1 else ""))
+    return "".join(parts)
+
+
+def load_sayings(input_file: Optional[str] = None, series_name: Optional[str] = None,
+                 universe: Optional[str] = None) -> List[Tuple[str, str]]:
+    """Замены «как читать» из всех словарей книги; у одного слова побеждает более важный словарь."""
+    out: Dict[str, Tuple[str, str]] = {}
+    for raw in (read_common(), read_universe(universe) if universe else "",
+                read_series(series_name) if series_name else "", read_text(input_file) if input_file else ""):
+        for word, say in parse_sayings(raw):
+            out[word.lower()] = (word, say)
+    return list(out.values())
+
+
+def apply_sayings(text: str, sayings: List[Tuple[str, str]]) -> str:
+    for word, say in sayings:
+        text = re.sub(rf"(?<![А-Яа-яЁё+]){_say_regex(word)}(?![А-Яа-яЁё+])",
+                      lambda m, s=say: _match_case(m.group(0), s), text, flags=re.IGNORECASE)
+    return text
+
+
 # ─── Омограф «все/всё» ─────────────────────────────────────────────────
 
 _VSE_TOK = re.compile(r"[А-Яа-яЁё+]+")
@@ -425,6 +474,137 @@ def mark_vse(text: str) -> str:
             out += [text[last:m.start()], new]
             last = m.end()
     return "".join(out) + text[last:] if out else text
+
+
+# ─── Просторечное написание («диталями», «сиводня», «пускавой») ──────────
+
+# Речь орков, деревенских, пьяных переводчики пишут «как слышится»: безударное о -> а, е/я -> и, г в «-ого» -> в.
+# Silero таких слов не знает и ставит ударение наугад («д+италями», «сиводн+я», «пр+ашу», «ч+ево»).
+# Ищем настоящее слово обратными заменами (оно должно быть в словаре pymorphy3) и берём его ударение:
+# «диталями» -> «деталями» (дет+алями) -> «дит+алями». Так пишут только безударные гласные, поэтому
+# кандидат с ударением на заменённой букве не годится; если настоящие слова расходятся, решает Silero.
+_DIALECT_SWAP = {"а": "о", "и": "ея"}
+_DIALECT_VOWELS = "аеёиоуыэюя"
+_DIALECT_TOK = re.compile(r"(?<![А-Яа-яЁё+])[А-Яа-яЁё]+(?![А-Яа-яЁё+])")
+_DIALECT_EDGE = " \t\n«»\"„“”'—–-"
+_DIALECT_MAX = 3000  # больше вариантов замен у слова не перебираем (очень длинные слова)
+_dialect_morph = []
+_dialect_cache: Dict[str, Optional[int]] = {}
+
+
+def _dialect_candidates(w: str):
+    opts = []
+    for i, ch in enumerate(w):
+        o = [ch] + list(_DIALECT_SWAP.get(ch, ""))
+        if ch == "в" and 0 < i < len(w) - 1 and w[i - 1] in _DIALECT_VOWELS and w[i + 1] == "о":
+            o.append("г")  # чево, сиводня, аднаво
+        opts.append(o)
+    pos = [i for i, o in enumerate(opts) if len(o) > 1]
+    total = 1
+    for i in pos:
+        total *= len(opts[i])
+    if not pos or total > _DIALECT_MAX:
+        return
+    for combo in itertools.product(*[opts[i] for i in pos]):
+        swapped = tuple(i for i, ch in zip(pos, combo) if ch != w[i])
+        if swapped:
+            c = list(w)
+            for i, ch in zip(pos, combo):
+                c[i] = ch
+            yield "".join(c), swapped
+
+
+def dialect_stress(word: str, accentor) -> Optional[str]:
+    """«диталями» -> «дит+алями» (как «деталями»). None: слово есть в словаре, похожего настоящего нет
+    или настоящие слова расходятся в ударении. accentor: ударятор silero-stress (строка -> строка с «+»)."""
+    w = word.lower()
+    if w not in _dialect_cache:
+        stress = None
+        if sum(ch in _DIALECT_VOWELS for ch in w) >= 2:
+            if not _dialect_morph:
+                import pymorphy3
+                _dialect_morph.append(pymorphy3.MorphAnalyzer())
+            morph = _dialect_morph[0]
+            if not morph.word_is_known(w):
+                found = [(c, sw) for c, sw in _dialect_candidates(w) if morph.word_is_known(c)]
+                fewest = min((len(sw) for _, sw in found), default=0)
+                idx = set()
+                for c, sw in found:
+                    if len(sw) != fewest:
+                        continue
+                    a = accentor(c)
+                    p = a.find("+")
+                    same = a.replace("+", "").lower().replace("ё", "е") == c.replace("ё", "е")
+                    idx.add(p if p >= 0 and same and p not in sw else None)
+                if len(idx) == 1 and None not in idx:
+                    stress = idx.pop()
+        _dialect_cache[w] = stress
+    p = _dialect_cache[w]
+    return None if p is None else word[:p] + "+" + word[p:]
+
+
+def _sentence_start(text: str, pos: int) -> bool:
+    pre = text[:pos][-12:].rstrip(_DIALECT_EDGE)
+    return pre[-1] in ".!?…" if pre else not text[:pos].strip(_DIALECT_EDGE)
+
+
+def _dialect_names(script: List[Dict]) -> set:
+    """Слова, что в сценарии пишутся с заглавной посреди фразы: имена и названия (Макари, Сиамак)."""
+    names = set()
+    for e in script:
+        text = e.get("text") or ""
+        for m in _DIALECT_TOK.finditer(text):
+            if m.group(0)[0].isupper() and not _sentence_start(text, m.start()):
+                names.add(m.group(0).lower())
+    return names
+
+
+def _dialect_marks(text: str, accentor, names: set) -> Tuple[int, list]:
+    """(сколько слов в тексте, [(начало, конец, слово с ударением)]). Имена не трогаем: с заглавной берём
+    только первое слово предложения («Чево?», «Тагда пашли!»), и только если оно не встречается как имя."""
+    n, marks = 0, []
+    for m in _DIALECT_TOK.finditer(text):
+        n += 1
+        t = m.group(0)
+        if len(t) > 1 and t.isupper() or t.lower() in names:
+            continue
+        if t[0].isupper() and not _sentence_start(text, m.start()):
+            continue
+        s = dialect_stress(t, accentor)
+        if s:
+            marks.append((m.start(), m.end(), s))
+    return n, marks
+
+
+def mark_dialect(script: List[Dict], accentor, min_words: int = 3, min_share: float = 0.02) -> Tuple[List[Dict], Dict[str, int]]:
+    """
+    Ударения в просторечном написании, только у тех, кто так говорит: у персонажа (рассказчика) не меньше
+    min_words разных таких слов и они не реже min_share его слов, или в одной реплике их не меньше min_words.
+    В обычной прозе редкие термины и имена совпадают с настоящими словами случайно («атама» как «атома»,
+    украинское «дурних» как «дурнях»), поэтому одиночные совпадения не трогаем.
+    Возвращает (сценарий с «+» в таких словах, {слово с ударением: сколько раз}).
+    """
+    found, words, hits, distinct = [], Counter(), Counter(), defaultdict(set)
+    names = _dialect_names(script)
+    for e in script:
+        spk = e.get("speaker") or ""
+        n, marks = _dialect_marks(e.get("text") or "", accentor, names)
+        found.append(marks)
+        words[spk] += n
+        hits[spk] += len(marks)
+        distinct[spk].update(s.lower() for _, _, s in marks)
+    talkers = {s for s in words if len(distinct[s]) >= min_words and hits[s] >= min_share * words[s]}
+    out, used = [], Counter()
+    for e, marks in zip(script, found):
+        if marks and ((e.get("speaker") or "") in talkers or len(marks) >= min_words):
+            text, parts, last = e["text"], [], 0
+            for a, b, s in marks:
+                parts += [text[last:a], s]
+                last = b
+                used[s.lower()] += 1
+            e = dict(e, text="".join(parts) + text[last:])
+        out.append(e)
+    return out, dict(used)
 
 
 # ─── Подсказки по именам персонажей ─────────────────────────────────────

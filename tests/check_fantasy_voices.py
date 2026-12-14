@@ -33,8 +33,10 @@ REF = {v: i for v, i in config.VOICE_CATALOG.items() if i.get("ref_wav")}
 
 # 1. Каталог: группа, образец 5-11,5 с (F5 обрезает длиннее 12 с), текст, запасной голос Silero, только вручную
 PUB = [v for v, *_ in config._PUB_VOICES]
+WTC = ["wtc_geralt", "wtc_foltest", "wtc_krepp", "wtc_mousesack", "wtc_tchoon", "wtc_soltys", "wtc_babka",
+       "wtc_nivellen"]  # голоса из «Ведьмака» (Кузнецов), 14.12.2026
 check(config.voices_in_group("fantasy") == ["grt_makari", "grt_sluga", "ork_boy", "grt_makari2", "ork_goff", "ork_nozgrot"]
-      + PUB, f"раздел «Фэнтези/Фантастика»: {config.voices_in_group('fantasy')}")
+      + WTC + PUB, f"раздел «Фэнтези/Фантастика»: {config.voices_in_group('fantasy')}")
 # готовые голоса RVC: основа = образец обычного голоса (эталонная фраза), своя модель, поправка темпа как у основы
 import json as _j
 _cal = _j.load(open(os.path.join(ROOT, "tools", "espeech_laptop", "tempo_cal.json"), encoding="utf-8"))
@@ -226,6 +228,7 @@ check('id="voice-ork_boy"' in html and 'value="ork_boy"' in html, "орк в к�
 check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in ("grt_makari2", "ork_goff", "ork_nozgrot")),
       "персонажи друга (Макари-ворчун, Гофф, Нозгрот) в каталоге веба")
 check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in PUB), "готовые голоса RVC в каталоге веба")
+check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in WTC), "голоса из «Ведьмака» в каталоге веба")
 check(html.count("voice-toggle manual") == len(REF), "у голосов существ нет галочки автораздачи")
 
 print("ВСЁ ХОРОШО" if not fails else f"ОШИБКИ: {len(fails)}")

@@ -219,17 +219,32 @@ _SITE_DOMAIN_RE = re.compile(
 _SITE_PHRASE_RE = re.compile(
     r"(спасибо, что скачали книгу|оставить отзыв о книге|все книги автора|"
     r"эта же книга в других форматах|другие книги серии)", re.I)
+# Титры любительских переводов отдельной строкой (каталог Warhammer: «Вёрстка и оформление: Urbasian» в 262 книгах,
+# «Перевод: …», «Скрипторы: …», «Технический редактор …»). Только подпись с двоеточием или тире, чтобы
+# «Перевод занял три дня» в тексте книги не пропал
+_CREDIT_RE = re.compile(
+    r"^(?:(?:вёрстка|верстка|редактура|редактор[ыа]?|корректура|корректор[ыа]?|сверка|скриптор[ыа]?|"
+    r"переводчик[иа]?|над переводом работали)(?:\s+и\s+[а-яё]+|,\s*[а-яё]+)*\s*[:©–—]"
+    r"|(?:перевод|оформление|обложка)(?:\s+и\s+[а-яё]+|,\s*[а-яё]+)*\s*[:©]"  # «Перевод — дело тонкое» не трогаем
+    r"|технически[йе] редактор|перевод выполн|переведено (?:командой|группой|для)|книга загружена из)", re.I)
+# Строка, где только ссылка: «https://t.me/…», «wiki.warpfrog.wtf», «Источник: https://…»
+_LINK_LINE_RE = re.compile(
+    r"^(?:источник[уа]?\s*:\s*)?(?:(?:https?://|www\.|t\.me/)\S+|[\w.-]+\.(?:ru|com|net|org|wtf|me|info|su|io|club|рф)"
+    r"(?:/\S*)?)$", re.I)
 
 
 def _is_site_ad(text: str) -> bool:
     """Рекламная строка библиотеки: ссылка на сайт или её типовая фраза отдельной строкой
-    («Все книги автора», «Эта же книга в других форматах»: в EPUB/RTF ссылка спрятана в самой фразе)."""
+    («Все книги автора», «Эта же книга в других форматах»: в EPUB/RTF ссылка спрятана в самой фразе);
+    а ещё титры переводчиков и строки из одной ссылки (их не озвучиваем)."""
     t = text.strip()
     if not t:
         return False
     if _SITE_DOMAIN_RE.search(t) and len(t) < 400:
         return True
     if _SITE_PHRASE_RE.search(t) and ("http" in t or "www." in t or len(t) < 100):
+        return True
+    if len(t) < 200 and (_CREDIT_RE.match(t) or _LINK_LINE_RE.match(t)):
         return True
     return False
 
@@ -949,7 +964,7 @@ def fix_fb2(data: bytes) -> Tuple[bytes, Optional[str]]:
             removed += 1
     if removed:
         out_bytes = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
-        note = "; ".join(filter(None, [note, f"убраны рекламные строки сайта: {removed}"]))
+        note = "; ".join(filter(None, [note, f"убраны строки рекламы, ссылок и титров: {removed}"]))
     return out_bytes, note
 
 
@@ -1135,7 +1150,7 @@ def import_book(src_path: str, input_dir: str, output_dir: str, display_name: Op
         drop = _drop_site_ads(lines)
         kept = [l for l, d in zip(lines, drop) if not d]
         if len(kept) < len(lines):
-            notes.append(f"убраны рекламные строки сайта: {len(lines) - len(kept)}")
+            notes.append(f"убраны строки рекламы, ссылок и титров: {len(lines) - len(kept)}")
         text = "\n".join(kept).strip("\n") + "\n"
         problem = text_problem(text)
         if not problem and real_enc in _CYR_CANDIDATES and looks_unreadable(text):
@@ -1159,7 +1174,7 @@ def import_book(src_path: str, input_dir: str, output_dir: str, display_name: Op
     book["blocks"] = _mark_plain_chapters(_clean_blocks(book["blocks"]))
     dropped = before - sum(1 for k, _ in book["blocks"] if k != "empty")
     if dropped:
-        notes.append(f"убраны рекламные строки сайта: {dropped}")
+        notes.append(f"убраны строки рекламы, ссылок и титров: {dropped}")
     if book["title"] and _is_site_ad(book["title"]):
         book["title"] = ""
     problem = text_problem("\n".join(t for _, t in book["blocks"]))

@@ -6,12 +6,13 @@ import re
 from typing import List
 
 try:
-    from src.text_normalizer import normalize_text_for_speech
+    from src.text_normalizer import normalize_text_for_speech, _LAT_LETTERS
 except ImportError:
     try:
-        from text_normalizer import normalize_text_for_speech
+        from text_normalizer import normalize_text_for_speech, _LAT_LETTERS
     except ImportError:
         normalize_text_for_speech = lambda t: t
+        _LAT_LETTERS = {}
 
 
 _LATIN_SPECIAL_WORDS = {
@@ -70,11 +71,20 @@ _LATIN_SINGLE = {
 }
 
 
+_LATIN_PHRASES = [
+    (re.compile(r"\bBlack\s+Library\b", re.IGNORECASE), "Чёрная библиотека"),
+]
+_URL_RE = re.compile(r"(?:https?://|www\.|(?<![\w.])t\.me/)(?:[^\s)\]»]*[^\s)\]».,;:!?])?", re.IGNORECASE)
+
+
 def clean_for_tts(text: str, apply_normalizer: bool = True, keep_ellipsis: bool = False) -> str:
     """Очистка и подготовка текста для Silero TTS v5.
     keep_ellipsis (ESpeech): многоточие остаётся, сервер ноутбука ставит после него паузу длиннее точки."""
     if not text:
         return ""
+
+    # Ссылки не читаем: «Перевод: Йорик (https://…)», «t.me/…» (раньше нормализатора: там цифры и точки)
+    text = _URL_RE.sub("", text)
 
     if apply_normalizer:
         text = normalize_text_for_speech(text)
@@ -89,6 +99,10 @@ def clean_for_tts(text: str, apply_normalizer: bool = True, keep_ellipsis: bool 
     text = re.sub(r"^[\u2014\u2013\-]+\s*", "", text)
     text = re.sub(r"\s+[\u2014\u2013\-]+\s+", ", ", text)
     text = re.sub(r"\s*[\u2014\u2013\-]+\s*$", "", text)
+
+    # Английские названия, которые по буквам звучат плохо: «Black Library» -> «Чёрная библиотека» (владелец проекта)
+    for rx, say in _LATIN_PHRASES:
+        text = rx.sub(say, text)
 
     # Транслитерация оставшихся латинских слов
     text = _transliterate_latin_words(text)
@@ -165,6 +179,8 @@ def split_into_chunks(text: str, max_length: int = 900, precleaned: bool = False
 
 def transliterate_latin_word(word: str) -> str:
     lower = word.lower()
+    if len(word) == 1 and word in _LAT_LETTERS:
+        return _LAT_LETTERS[word]  # одна заглавная буква читается названием: «буква X» -> «буква икс», «план B» -> «бэ»
     if lower in _LATIN_SPECIAL_WORDS:
         result = _LATIN_SPECIAL_WORDS[lower]
     else:

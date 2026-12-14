@@ -501,11 +501,147 @@ def _roman_left(m) -> str:
     return _ordinal(n)
 
 
+# Модели доспехов и техники: «Марк-IV», «Марк VII», «Mk II» читаются количественным числом: «Марк четыре»
+_MARK_RE = re.compile(r"(?<![\w.])(Марк|МАРК|Mark|MARK|Mk\.?|Мк\.?)(?:\s*[-–]\s*|\s+)(" + _R + r")\b(?![\w-]*[A-Za-z])")
+
+
+def _mark(m) -> str:
+    n = _roman_to_int(m.group(2))
+    if n is None:
+        return m.group(0)
+    word = m.group(1) if m.group(1).lower().startswith("марк") else "Марк"
+    return f"{word} {_cardinal(n)}"
+
+
+# Номер после названия мира читается как часть названия, количественным числом и без падежей:
+# «на Истваане V» -> «на Истваане пять», «Круцис II» -> «Круцис два». Включается правилом «номер-название»
+# в шапке словаря вселенной (Warhammer 40 000): в обычных книгах «Рамзес II» остаётся «Рамзес второй».
+# Название: слово с большой буквы, которого нет в словаре русского языка (или географическое), но не имя человека.
+_NAME_ROMAN_RE = re.compile(
+    r"(?<![\w.])([А-ЯЁ][а-яё’']+(?:-[А-ЯЁа-яё][а-яё’']+)*)(\s+|-)(" + _R + r")\b(?![\w.-]*[A-Za-z])")
+
+
+@lru_cache(maxsize=20000)
+def _world_name(word: str) -> bool:
+    m = _morph()
+    if not m:
+        return False
+    parses = m.parse(word.lower())
+    if any(t in p.tag for p in parses if p.is_known for t in ("Name", "Surn", "Patr")):
+        return False
+    first = parses[0]
+    return not first.is_known or "Geox" in first.tag
+
+
+def _name_roman(m) -> str:
+    n = _roman_to_int(m.group(3))
+    if n is None or not _world_name(m.group(1)):
+        return m.group(0)
+    return f"{m.group(1)} {_cardinal(n)}"
+
+
+def roman_after_names(text: str) -> str:
+    """«Истваан V» -> «Истваан пять» (см. _NAME_ROMAN_RE); «Марк-IV» и прочее решает normalize_romans."""
+    if not text or not re.search(r"[IVXLC]", text):
+        return text
+    return _NAME_ROMAN_RE.sub(_name_roman, text)
+
+
+# Римская цифра, которую не взяло ни одно правило выше («XIV» отдельной строкой, «Примечание 56.XXI», «XIX» в начале
+# фразы), читается количественным числом: владелец проекта просил все римские цифры произносить, а не «КСИВ».
+# Не трогаем: латинские фразы («I love»), одну букву после «буква/литера/символ/знак» и одну букву в кавычках («I»):
+# её дальше читает транслитерация названием буквы («буква X» -> «буква икс»); «надпись «IV»» читается «четыре»
+_ROMAN_REST_RE = re.compile(r"(?<![\w'’-])(" + _R + r")(?![\w'’-])")
+_LETTER_WORDS = ("букв", "литер", "символ", "знак", "надпис", "рун")
+
+
+def _near_words(s: str, start: int, end: int):
+    prev = re.search(r"([A-Za-zА-Яа-яЁё]+)[^A-Za-zА-Яа-яЁё]*$", s[max(0, start - 80):start])
+    nxt = re.match(r"[^A-Za-zА-Яа-яЁё]*([A-Za-zА-Яа-яЁё]+)", s[end:end + 80])
+    return (prev.group(1) if prev else ""), (nxt.group(1) if nxt else "")
+
+
+def _roman_rest(m) -> str:
+    n = _roman_to_int(m.group(1))
+    if n is None:
+        return m.group(0)
+    prev, nxt = _near_words(m.string, m.start(), m.end())
+    if re.search(r"[A-Za-z]", prev + nxt) or (len(m.group(1)) == 1 and prev.lower().startswith(_LETTER_WORDS)):
+        return m.group(0)
+    if len(m.group(1)) == 1 and m.string[m.start() - 1:m.start()] in ("«", '"', "„", "“", "'", "‘"):
+        return m.group(0)
+    return _cardinal(n)
+
+
 def normalize_romans(text: str) -> str:
+    text = _MARK_RE.sub(_mark, text)
     text = _CENTURY_RE.sub(_century, text)
     text = _NOUN_ROMAN_RE.sub(_noun_roman, text)
     text = _ROMAN_NOUN_RE.sub(_roman_noun, text)
     text = _ROMAN_LEFT_RE.sub(_roman_left, text)
+    text = _ROMAN_REST_RE.sub(_roman_rest, text)
+    return text
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Перед словарями: апостроф и латинские буквы среди русских (К1, К2 владельца проекта, 12.12.2026)
+# ═══════════════════════════════════════════════════════════════════════════
+
+# Прямой апостроф между буквами -> типографский: «шас'уи» и «шас’уи» одно слово для словарей
+# (прямой раньше выбрасывался при очистке, и «Тау'ва» не находилось в словаре как «Тау’ва»)
+_APOS_RE = re.compile(r"(?<=[A-Za-zА-Яа-яЁё])['`´ʼ‘](?=[A-Za-zА-Яа-яЁё])")
+# Латинские буквы, похожие на русские
+_LAT_LOOK, _CYR_LOOK = "AaBCcEeHKkMOoPpTXxy", "АаВСсЕеНКкМОоРрТХху"
+_LAT2CYR = str.maketrans(_LAT_LOOK, _CYR_LOOK)
+_CYR2LAT = str.maketrans(_CYR_LOOK, _LAT_LOOK)
+_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:’[A-Za-zА-Яа-яЁё]+)*")
+_LONE_LAT_RE = re.compile(r"(?<![\w’'-])([AaBCcEeHKkMOoPpTxy])(?![\w’'-])")
+
+
+def _fix_token(m) -> str:
+    t = m.group(0)
+    # Римская цифра с русской «Х»: «IХ легион», «ХХ Легиона», «ХIV» -> латиница, дальше читается числом
+    if "Х" in t and re.fullmatch(r"[IVXLCDMХ]+", t) and (re.search(r"[IVXLCDM]", t) or len(t) >= 2):
+        roman = t.replace("Х", "X")
+        if _roman_to_int(roman):
+            return roman
+    # Номер главы прилип к названию: «XVIIХолодные», «XXVПосле» -> «XVII. Холодные» (дальше читается числом)
+    g = re.fullmatch(r"([IVXLCDMХ]+)([А-ЯЁ][а-яё]+)", t)
+    if g and re.search(r"[IVXLCDM]", g.group(1)) and _roman_to_int(g.group(1).replace("Х", "X")):
+        return g.group(1).replace("Х", "X") + ". " + g.group(2)
+    # Слово из русских и латинских букв: «кoрпус», «X’дек» -> русские буквы («Х’дек», а не «КСдек»);
+    # «Еxcommunicate» (русская Е в английском слове) -> латиница. Склеенное «ПЕРВАЯSanguis» не трогаем
+    if re.search(r"[A-Za-z]", t) and re.search(r"[А-Яа-яЁё]", t):
+        if all(c in _LAT_LOOK for c in re.sub(r"[^A-Za-z]", "", t)):
+            return t.translate(_LAT2CYR)
+        if all(c in _CYR_LOOK for c in re.sub(r"[^А-Яа-яЁё]", "", t)):
+            return t.translate(_CYR2LAT)
+    return t
+
+
+def _lone_latin(m) -> str:
+    # Опечатка-предлог латиницей: «c той же лёгкостью», «o том», «C корпусом» в начале предложения -> русская буква.
+    # Остальное это буква («витамин C», «план B»): её читает транслитерация названием («цэ», «бэ»)
+    ch = m.group(1)
+    prev, nxt = _near_words(m.string, m.start(), m.end())
+    if not re.fullmatch(r"[а-яё]+", nxt) or (prev and not re.search(r"[А-Яа-яЁё]", prev)):
+        return ch
+    if ch in "acoyk":
+        return ch.translate(_LAT2CYR)
+    before = re.sub(r"[\s«\"„“'(—–-]*$", "", m.string[max(0, m.start() - 40):m.start()])
+    if ch in "ABCKO" and (not before or before[-1] in ".!?…:"):
+        return ch.translate(_LAT2CYR)
+    return ch
+
+
+def fix_glyphs(text: str) -> str:
+    """Апостроф и латинские буквы среди русских: до словарей ударений и до чисел."""
+    if not text:
+        return text
+    text = _APOS_RE.sub("’", text)
+    if re.search(r"[A-Za-z]", text):
+        text = _TOKEN_RE.sub(_fix_token, text)
+        text = _LONE_LAT_RE.sub(_lone_latin, text)
     return text
 
 
@@ -709,11 +845,31 @@ def _number(m) -> str:
     return _cardinal(n, case, gender)
 
 
+# Имперские даты Warhammer 40 000 так, как их читают фанаты, без тысячелетий в падежах (владелец проекта):
+# «993.М41» -> «девятьсот девяносто три, эм сорок один», «в конце М35» -> «в конце эм тридцать пять».
+# Буква М русская или латинская. «М4», «М16» (оружие, трассы) так же и читаются: «эм четыре»
+_IMP_DATE_RE = re.compile(r"(?<![\w.,])(\d{1,3})\.\s?[МM](\d{1,2})(?!\w)")
+_IMP_MILL_RE = re.compile(r"(?<![\w.,'’-])[МM](\d{1,2})(?!\w)")
+
+# Обозначения латиницей с числом: «XV8» -> «икс-вэ восемь», «F-16» -> «эф шестнадцать» (буквы по-русски, как в школе)
+_LAT_LETTERS = {"A": "а", "B": "бэ", "C": "цэ", "D": "дэ", "E": "е", "F": "эф", "G": "гэ", "H": "аш", "I": "и",
+                "J": "джей", "K": "ка", "L": "эль", "M": "эм", "N": "эн", "O": "о", "P": "пэ", "Q": "ку", "R": "эр",
+                "S": "эс", "T": "тэ", "U": "у", "V": "вэ", "W": "дабл-ю", "X": "икс", "Y": "игрек", "Z": "зэт"}
+_LAT_CODE_RE = re.compile(r"(?<![\w.'’-])([A-Z]{1,3})-?(\d{1,4})(?!\w)")
+
+
+def _lat_code(m) -> str:
+    return "-".join(_LAT_LETTERS[c] for c in m.group(1)) + " " + _cardinal(int(m.group(2)))
+
+
 def normalize_numbers_and_dates(text: str) -> str:
     """Числа, даты, века и единицы словами; после этого в тексте не остаётся цифр."""
     if not re.search(r"\d|[IVXLC]", text):
         return text
     text = _FOOTNOTE_RE.sub("", text)  # сноски [12], {12} не читаем
+    text = _IMP_DATE_RE.sub(lambda m: f"{_cardinal(int(m.group(1)))}, эм {_cardinal(int(m.group(2)))}", text)
+    text = _IMP_MILL_RE.sub(lambda m: f"эм {_cardinal(int(m.group(1)))}", text)
+    text = _LAT_CODE_RE.sub(_lat_code, text)
     text = _join_thousands(text)
     text = _DOT_DATE_RE.sub(_dot_date, text)
     text = _DATE_RE.sub(_date, text)
@@ -911,6 +1067,7 @@ def normalize_text_for_speech(text: str) -> str:
     if not text or not text.strip():
         return ""
     text = convert_combining_accents(text)
+    text = fix_glyphs(text)
     text = expand_abbreviations(text)
     text = normalize_numbers_and_dates(text)
     text = normalize_titles(text)

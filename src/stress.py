@@ -162,6 +162,7 @@ def expand_forms(entries: Dict[str, str]) -> Dict[str, str]:
         idx = stressed.index("+")  # позиция ударной гласной в исходном слове
         p = morph.parse(word)[0]
         candidates = [f.word for f in p.lexeme]
+        expected = {g.lower() for g in _guessed_forms(word)}  # падежи по окончанию: «пласталь» -> «пластали»
         if not p.is_known or {"Name", "Surn", "Geox"} & set(str(p.tag).replace(" ", ",").split(",")):
             for g in _guessed_forms(word):
                 gp = morph.parse(g.lower())[0]
@@ -170,9 +171,20 @@ def expand_forms(entries: Dict[str, str]) -> Dict[str, str]:
                 candidates.append(g)
         for form in candidates:
             if len(form) > idx and form[: idx + 1].lower() == word[: idx + 1].lower() and form.lower() not in taken:
+                if form.lower() != word.lower() and form.lower() not in expected and _other_word(morph, form, p):
+                    continue
                 forms[form] = form[:idx] + "+" + form[idx:]
                 taken.add(form.lower())
     return forms
+
+
+def _other_word(morph, form: str, p) -> bool:
+    """Форма из догадки pymorphy, которая на деле другое обычное слово: «орда» у «Ордо», «крутой» у «крутам»,
+    «гора» у «Гором» (К5 владельца проекта, 12.12.2026). Ей ударение термина не ставим."""
+    fp = morph.parse(form.lower())[0]
+    if not fp.is_known or {"Name", "Surn", "Patr", "Geox"} & set(str(fp.tag).replace(" ", ",").split(",")):
+        return False
+    return not p.is_known or fp.normal_form != p.normal_form
 
 
 def _match_case(src: str, stressed: str) -> str:
@@ -278,6 +290,15 @@ def read_universe(name: str) -> str:
     return ""
 
 
+_RULES_LINE = re.compile(r"^#\s*правила:\s*([^#\n]+)", re.MULTILINE)
+
+
+def universe_rules(name: str) -> set:
+    """Правила чтения из шапки словаря вселенной: «# правила: номер-название» («Истваан V» -> «Истваан пять»)."""
+    m = _RULES_LINE.search(read_universe(name)) if name else None
+    return {w.strip().lower() for w in m.group(1).split(",") if w.strip()} if m else set()
+
+
 def _book_raw(input_file: str, limit: int = 3_000_000) -> str:
     try:
         with open(input_file, "rb") as f:
@@ -332,6 +353,23 @@ def book_universe(input_file: Optional[str] = None, series_name: str = "", text:
         if distinct >= 4 and total >= 8 and distinct > best_score:
             best, best_score = name, distinct
     return best
+
+
+def resolve_universe(choice: str, input_file: Optional[str] = None, series_name: str = "") -> str:
+    """Выбор вселенной в вебе: "" = определить по книге, "none" = без вселенной, иначе имя словаря из universes/
+    (короткие рассказы без серии и терминов сами не узнаются, их вселенную задают вручную)."""
+    choice = (choice or "").strip()
+    if choice == "none":
+        return ""
+    if choice and choice in list_universes():
+        return choice
+    return book_universe(input_file, series_name or "")
+
+
+def universe_title(name: str) -> str:
+    """Название для людей из первой строки словаря: «# Ударения вселенной Warhammer 40 000 (...)» -> «Warhammer 40 000»."""
+    m = re.match(r"#\s*Ударения вселенной\s+([^(:\n]+)", read_universe(name)) if name else None
+    return m.group(1).strip() if m else name
 
 
 def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = None,
@@ -398,8 +436,44 @@ def load_sayings(input_file: Optional[str] = None, series_name: Optional[str] = 
     return list(out.values())
 
 
+_say_morph = []
+
+
+def _ordinary_cases(word: str) -> Optional[set]:
+    """Падежи обычного (не имени и не сокращения) прочтения слова; None, если обычного прочтения у слова нет.
+    Сокращения отбрасываются: у «гор» есть «гор.» (городской) во всех падежах, иначе «Гор кивнул» не узнать."""
+    if not _say_morph:
+        import pymorphy3
+        _say_morph.append(pymorphy3.MorphAnalyzer())
+    ps = [p for p in _say_morph[0].parse(word.lower())
+          if p.is_known and not ((_NAME_TAGS | {"Abbr"}) & set(str(p.tag).replace(" ", ",").split(",")))]
+    return {p.tag.case for p in ps} if ps else None
+
+
+def _say_sentence_start(s: str, pos: int) -> bool:
+    before = re.sub(r"[\s«\"„“'(]*$", "", s[max(0, pos - 60):pos])
+    before = re.sub(r"(^|[.!?…:])\s*[-–—]$", r"\1", before).rstrip()
+    return not before or before[-1] in ".!?…"
+
+
 def apply_sayings(text: str, sayings: List[Tuple[str, str]]) -> str:
     for word, say in sayings:
+        cases = _ordinary_cases(word) if word[:1].isupper() and word[1:].islower() else None
+        if cases is not None:
+            # Обычное слово, записанное в словаре с большой буквы, это имя: «Гор => Хорус» (так Хоруса зовут старые
+            # переводы), а «гор» (горы) не трогаем. В начале предложения только если обычное слово там не стоит
+            # подлежащим или дополнением: «Гор кивнул» -> «Хорус кивнул», но «Гора возвышалась», «Горе подкосило её»
+            anywhere = not cases & {"nomn", "accs"}
+            text = re.sub(rf"(?<![А-Яа-яЁё+]){_say_regex(word)}(?![А-Яа-яЁё+])",
+                          lambda m, s=say, a=anywhere: s if a or not _say_sentence_start(m.string, m.start())
+                          else m.group(0), text)
+            continue
+        if len(word) > 1 and word.isupper():
+            # Сокращение капсом («СПО => эс-пэ-+о»): только капсом (иначе «ЭМИ» задело бы имя «Эми»),
+            # окончание остаётся: «БТРы» -> «бэ-тэ-+эры»
+            text = re.sub(rf"(?<![А-Яа-яЁё+]){_say_regex(word)}([а-яё]{{0,3}})(?![А-Яа-яЁё+])",
+                          lambda m, s=say: s + m.group(1), text)
+            continue
         text = re.sub(rf"(?<![А-Яа-яЁё+]){_say_regex(word)}(?![А-Яа-яЁё+])",
                       lambda m, s=say: _match_case(m.group(0), s), text, flags=re.IGNORECASE)
     return text
@@ -716,7 +790,8 @@ def unknown_words(texts: List[str], min_count: int = 2) -> Dict[str, int]:
     return out
 
 
-def auto_terms(input_file: str, texts: List[str], names: List[str], title: str = "", series_name: str = "") -> Tuple[str, int]:
+def auto_terms(input_file: str, texts: List[str], names: List[str], title: str = "", series_name: str = "",
+               universe: Optional[str] = None) -> Tuple[str, int]:
     """
     Имена персонажей и незнакомые словарю слова книги (варп, Астреос, Тизка) получают одно ударение
     во всех формах: как Silero читает начальную форму. Без этого Silero ставит ударение в каждой форме
@@ -732,7 +807,7 @@ def auto_terms(input_file: str, texts: List[str], names: List[str], title: str =
     known = mentioned_words(read_common()) | {w.lower() for w in parse(read_text(input_file))}
     if target_series:
         known |= mentioned_words(text)
-    known_forms = {k.lower() for k in load_forms(input_file, series_name or None)}
+    known_forms = {k.lower() for k in load_forms(input_file, series_name or None, universe=universe)}
 
     words = unknown_words(texts)
     import pymorphy3

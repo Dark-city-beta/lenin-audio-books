@@ -41,6 +41,8 @@ def build_cmd(job: dict) -> list:
         cmd += ["--exclude", ",".join(p["excluded"])]
     if p.get("series"):
         cmd += ["--series", str(p["series"])[:100]]
+    if p.get("universe"):  # вселенная, выбранная в вебе («warhammer40k» или «none»)
+        cmd += ["--universe", str(p["universe"])[:40]]
     if job["kind"] == "analyze":
         return cmd + ["--review"]
     cmd += ["--format", p.get("format") or "both", "--jingle", p.get("jingle") or "none",

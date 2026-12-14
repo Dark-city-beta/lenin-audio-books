@@ -24,6 +24,7 @@ state = {
     "speed": config.DEFAULT_SPEED,
     "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
     "series": "",  # серия книг, заданная вручную ("" = определить по книге)
+    "universe": "",  # вселенная словаря ударений: "" = по книге, "none" = без неё, иначе имя из universes/
     "synth": "silero",  # синтез: silero (процессор Freeman) или espeech (видеокарта ноутбука)
     "is_running": False,
     "is_analyzing": False,
@@ -458,6 +459,22 @@ HTML_TEMPLATE = """
                     Пусто: серия берётся из FB2 или из названия «Серия: книга». Задай до загрузки книги
                     или нажми «Переразметить».
                     {% if book_series %}<br>Текущая книга в серии <b style="color: var(--cyan)">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.{% endif %}
+                </div>
+                <div class="row mt12">
+                    <b>🌌 Вселенная:</b>
+                    <select id="universeSelect" class="field" onchange="setUniverse()" style="flex: 1; min-width: 180px;">
+                        <option value=""{% if not universe_choice %} selected{% endif %}>определить по книге</option>
+                        {% for u in universes_all %}<option value="{{ u.name }}"{% if universe_choice == u.name %} selected{% endif %}>{{ u.title }}</option>{% endfor %}
+                        <option value="none"{% if universe_choice == 'none' %} selected{% endif %}>без вселенной</option>
+                    </select>
+                    <span id="universeSaved" style="font-size: 12px; color: var(--green);"></span>
+                </div>
+                <div class="hint mt8">
+                    Словарь ударений и правила чтения мира (Warhammer 40 000: «Истваан V» читается «Истваан пять»).
+                    Вселенная узнаётся по серии и по терминам в тексте; короткий рассказ без серии может не узнаться, тогда выбери её здесь.
+                    Выбор запоминается для следующих книг, верни «определить по книге», когда пойдут книги другого мира.
+                    {% if file_name %}<br>Текущая книга: {% if book_universe %}<b style="color: var(--cyan)">{{ book_universe }}</b>{% else %}<b>вселенная не определилась</b>{% endif %}
+                    {% if not universe_choice %}(по книге){% else %}(выбрано вручную){% endif %}.{% endif %}
                 </div>
             </div>
         </div>
@@ -1040,6 +1057,18 @@ HTML_TEMPLATE = """
             });
         }
 
+        function setUniverse() {
+            fetch('/set_universe', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ universe: document.getElementById('universeSelect').value })
+            }).then(r => r.json()).then(d => {
+                const el = document.getElementById('universeSaved');
+                el.style.color = d.ok ? 'var(--green)' : 'var(--red)';
+                el.textContent = d.ok ? 'Запомнено: ' + d.label : d.error;
+            });
+        }
+
         function setSynth(s) {
             fetch('/set_synth', {
                 method: 'POST',
@@ -1335,7 +1364,7 @@ HTML_TEMPLATE = """
 # ═══════════════════════════════════════════════════════════════════════════
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
 PERSISTED = ("file", "file_name", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode",
-             "analysis_job", "synth_job", "loaded_analysis", "import_note")
+             "analysis_job", "synth_job", "loaded_analysis", "import_note", "universe")
 
 
 def save_state() -> None:
@@ -1455,6 +1484,36 @@ def _series_list() -> list:
         return []
 
 
+def _universes_list() -> list:
+    try:
+        from src import stress as stress_dict
+        return [{"name": n, "title": stress_dict.universe_title(n)} for n in stress_dict.list_universes()]
+    except Exception:
+        return []
+
+
+_universe_cache = {}
+
+
+def _book_universe() -> str:
+    """Вселенная текущей книги, как её возьмёт озвучка (название для людей). Определение читает до 3 МБ текста,
+    поэтому запоминается по файлу, его времени изменения, серии и выбору."""
+    f = state.get("file")
+    if not f:
+        return ""
+    try:
+        from src import stress as stress_dict
+        series = state.get("series") or _book_series()
+        key = (f, os.path.getmtime(f), series, state.get("universe", ""))
+        if key not in _universe_cache:
+            _universe_cache.clear()
+            name = stress_dict.resolve_universe(state.get("universe", ""), f, series)
+            _universe_cache[key] = stress_dict.universe_title(name) if name else ""
+        return _universe_cache[key]
+    except Exception:
+        return ""
+
+
 def _book_series() -> str:
     try:
         from src import series as series_db
@@ -1495,6 +1554,9 @@ def index():
         series_input=state.get("series", ""),
         series_all=_series_list(),
         book_series=_book_series(),
+        universe_choice=state.get("universe", ""),
+        universes_all=_universes_list(),
+        book_universe=_book_universe(),
         common_count=len(_parse_stress(common_stress_text)),
         excluded=state["excluded"],
         export_format=state["export_format"],
@@ -1602,6 +1664,17 @@ def set_series():
     name = re.sub(r"\s+", " ", str(_json_body().get("series", ""))).strip()[:100]
     state["series"] = name
     return jsonify(ok=True, series=name)
+
+
+@app.route('/set_universe', methods=['POST'])
+def set_universe():
+    from src import stress as stress_dict
+    v = str(_json_body().get("universe", "")).strip()
+    if v not in ("", "none") and v not in stress_dict.list_universes():
+        return jsonify(ok=False, error="Нет такой вселенной")
+    state["universe"] = v  # сохраняется в web_state.json после запроса (_persist)
+    label = "без вселенной" if v == "none" else (stress_dict.universe_title(v) if v else "определить по книге")
+    return jsonify(ok=True, universe=v, label=label)
 
 
 @app.route('/set_synth', methods=['POST'])
@@ -1718,7 +1791,8 @@ def _start_analysis(file_path: str) -> None:
     state["analysis_job"] = jobs.enqueue(
         "analyze", "web", file_path,
         {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
-         "excluded": sorted(state["excluded"]), "series": state.get("series", "")},
+         "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
+         "universe": state.get("universe", "")},
     )
     state["is_analyzing"] = True
 
@@ -1924,6 +1998,7 @@ def start():
          "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
+         "universe": state.get("universe", ""),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
     )
     state["is_running"] = True

@@ -127,5 +127,16 @@ enc = decode_text("Привет, мир. Ёжик в тумане. ".encode("cp1
 check("короткий текст cp1251 не путается с Mac", enc == "cp1251", enc)
 enc = decode_text("Привет, мир. ".encode("cp1251") * 20)[1]
 check("повтор без пробела на стыке", enc == "cp1251", enc)
+
+# Титры любительских переводов и строки-ссылки не озвучиваем (каталог Warhammer, 12.12.2026), текст книги не трогаем
+from src.book_import import _is_site_ad  # noqa: E402
+for line, want in [("Вёрстка и оформление: Urbasian", True), ("Перевод: Йорик (https://vk.com/club1)", True),
+                   ("Перевод выполнен командой телеграм-канала", True), ("Технические редакторы Йорик, Сай", True),
+                   ("Переводчик – Евгений К.", True), ("Редактура, форматирование: Сай", True),
+                   ("https://t.me/warhammer_books", True), ("wiki.warpfrog.wtf", True),
+                   ("Источник: https://wiki.warpfrog.wtf/", True),
+                   ("Перевод — дело тонкое, сказал магос.", False), ("Перевод занял у астропата три дня.", False),
+                   ("Источник: Кодекс Астартес, том третий", False), ("- Редактор? - переспросил он.", False)]:
+    check(f"титры и ссылки: {line!r}", _is_site_ad(line) == want)
 print("ИТОГ:", "все проверки пройдены" if not fails else f"ошибок: {fails}")
 sys.exit(1 if fails else 0)

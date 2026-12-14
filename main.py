@@ -87,6 +87,7 @@ def run_pipeline(
     speed: float = 1.0,
     series_name: str = "",
     synth: str = "silero",
+    universe: str = "",
 ):
     """
     Основной пайплайн генерации аудиокниги Lenin Audio Books 0.3.
@@ -203,7 +204,8 @@ def run_pipeline(
             from src import stress as stress_dict
             auto_names = [n for n in (roster or {}) if n not in ("Собеседник", "Собеседница", "Второй собеседник")]
             p_auto, n_auto = stress_dict.auto_terms(input_file, [e.get("text", "") for e in script],
-                                                    auto_names, book_title, series_name)
+                                                    auto_names, book_title, series_name,
+                                                    universe=stress_dict.resolve_universe(universe, input_file, series_name))
             if n_auto:
                 report("roles", f"  Ударения имён и терминов: {n_auto} новых слов закреплены, {p_auto}")
         except Exception as e:
@@ -267,13 +269,24 @@ def run_pipeline(
     # Словари ударений (общий + серии + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
     from src import stress as stress_dict
     stress_series = series_name or stress_dict.book_series_name(input_file)
-    stress_universe = stress_dict.book_universe(input_file, stress_series or "")
+    # Вселенная: выбрана в вебе («warhammer40k», «none» = без неё) или определяется по книге
+    stress_universe = stress_dict.resolve_universe(universe, input_file, stress_series or "")
+    if universe:
+        report("tts", f"  Вселенная выбрана вручную: {stress_dict.universe_title(stress_universe) if stress_universe else 'без вселенной'}")
     stress_forms = stress_dict.load_forms(input_file, stress_series, universe=stress_universe)
+    # Апостроф и латинские буквы среди русских, до словарей: «шас'уи» = «шас’уи», «IХ легион» = «IX легион»
+    from src.text_normalizer import fix_glyphs
+    script = [dict(e, text=fix_glyphs(e.get("text", ""))) for e in script]
     # «Как читать» (слово => как читать): раньше ударений, «Ваааа!» орков звучит «Вааах!»
     sayings = stress_dict.load_sayings(input_file, stress_series, universe=stress_universe)
     if sayings:
         script = [dict(e, text=stress_dict.apply_sayings(e.get("text", ""), sayings)) for e in script]
         report("tts", "  Как читать: " + ", ".join(f"{w} → {s}" for w, s in sayings))
+    # Правила вселенной (шапка словаря «# правила:»): номер мира числом, «на Истваане V» -> «на Истваане пять»
+    if "номер-название" in stress_dict.universe_rules(stress_universe):
+        from src.text_normalizer import roman_after_names
+        script = [dict(e, text=roman_after_names(e.get("text", ""))) for e in script]
+        report("tts", "  Номера миров числом: «Истваан V» → «Истваан пять»")
     if stress_forms:
         script = [dict(e, text=stress_dict.apply(e.get("text", ""), stress_forms)) for e in script]
         n_common = len(stress_dict.parse(stress_dict.read_common()))
@@ -459,6 +472,13 @@ def main():
         help="Синтез: silero (процессор Freeman) или espeech (видеокарта ноутбука через ssh-туннель)",
     )
 
+    parser.add_argument(
+        "--universe",
+        default="",
+        help="Вселенная для словаря ударений и правил чтения: имя словаря из universes/ (warhammer40k), "
+             "none = без вселенной; по умолчанию определяется по книге",
+    )
+
     args = parser.parse_args()
 
     if not os.path.exists(args.input_file):
@@ -491,6 +511,7 @@ def main():
             speed=args.speed,
             series_name=args.series,
             synth=args.synth,
+            universe=args.universe,
         )
     except PipelineError:
         sys.exit(1)

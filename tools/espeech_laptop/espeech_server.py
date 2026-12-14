@@ -184,7 +184,7 @@ def _load_voice(name: str) -> None:
         k = float(cal["k"])
     _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text,
                      "ref_s": sf.info(ref_audio).duration, "k": k,
-                     "pause": float(meta.get("pause") or 1.0), "rvc": meta.get("rvc")}
+                     "pause": float(meta.get("pause") or 1.0), "rvc": meta.get("rvc"), "qwen": meta.get("qwen")}
 
 
 def voice_hash(wav: bytes, text: str, extra: dict) -> str:
@@ -211,6 +211,64 @@ def rvc_convert(x: np.ndarray, sr: int, rvc: dict):
     except OSError as e:
         raise RuntimeError(f"сервер RVC не отвечает ({type(e).__name__}): запустите D:\\tts_lab\\start_espeech.cmd")
     return y, ysr
+
+
+# ─── Qwen с ударениями: голоса типажей (12.12.2026) ─────────────────────
+# Голоса, у которых в образце указано "qwen", озвучивает сервер qwen_server.py (127.0.0.1:8796, своё окружение
+# venv_qwen, своя видеопамять). Здесь запросы только пересылаются: в потоках HTTP нет torch. Если Qwen не отвечает,
+# реплику озвучивает ESpeech-клон того же образца (владелец принял его запасным 12.12.2026), ответ помечен X-Engine.
+QWEN_URL = "http://127.0.0.1:8796"
+
+
+def qwen_call(path: str, body: dict, timeout: float = 900):
+    """(код, json) сервера Qwen. OSError, если он не отвечает."""
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(QWEN_URL + path, data=data, headers={"Content-Type": "application/json; charset=utf-8"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"error": raw[:300]}
+
+
+def qwen_push(name: str) -> None:
+    """Передать образец голоса серверу Qwen (после его перезапуска образцов там нет)."""
+    meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
+    wav = open(os.path.join(VOICES, name + ".wav"), "rb").read()
+    code, r = qwen_call("/voice", {"name": name, "text": meta["text"], "hash": meta["hash"],
+                                   "wav_b64": base64.b64encode(wav).decode("ascii")}, timeout=180)
+    if code != 200:
+        raise RuntimeError(f"сервер Qwen не принял образец {name}: {code} {r}")
+
+
+def qwen_tts(items: list) -> list:
+    """[{"voice", "stressed", "seed"}] -> ответы сервера Qwen. Недостающие там образцы передаются, запрос повторяется."""
+    for _ in range(2):
+        code, r = qwen_call("/tts", {"items": items})
+        if code == 404 and r.get("missing"):
+            for name in r["missing"]:
+                qwen_push(name)
+            continue
+        if code != 200:
+            raise RuntimeError(f"сервер Qwen: {code} {str(r)[:300]}")
+        return r["items"]
+    raise RuntimeError("сервер Qwen не принимает образцы")
+
+
+def qwen_health():
+    try:
+        with urllib.request.urlopen(QWEN_URL + "/health", timeout=3) as r:
+            h = json.loads(r.read().decode("utf-8"))
+        return {"ok": True, "revision": h.get("revision", "")[:8], "stats": h.get("stats"), "vram_mib": h.get("vram_mib")}
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": type(e).__name__}
+
+
+_qwen_stats = {"lines": 0, "fallback": 0}
 
 
 TEMPO_CAL = os.path.join(ROOT, "tempo_cal.json")
@@ -488,6 +546,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "model": REPO, "nfe_step": NFE_STEP, "sample_rate": OUT_SR,
                                     "voices": {k: v["hash"] for k, v in _voices.items()}, "stats": _stats,
                                     "rvc": {k: v["rvc"]["model"] for k, v in _voices.items() if v.get("rvc")},
+                                    "qwen": dict(qwen_health(), forwarded=_qwen_stats,
+                                                 voices=sorted(k for k, v in _voices.items() if v.get("qwen"))),
                                     "tempo": dict(TEMPO, voice_k={k: round(v["k"], 2) for k, v in _voices.items()})})
         self._json(404, {"error": "нет такого адреса"})
 
@@ -511,15 +571,20 @@ class Handler(BaseHTTPRequestHandler):
     def _voice(self, req: dict) -> None:
         name = _safe.sub("_", req["name"])[:60]
         wav = base64.b64decode(req["wav_b64"])
-        extra = {k: req[k] for k in ("pause", "rvc") if req.get(k)}
+        extra = {k: req[k] for k in ("pause", "rvc", "qwen") if req.get(k)}
         h = voice_hash(wav, req["text"], extra)
         with open(os.path.join(VOICES, name + ".wav"), "wb") as f:
             f.write(wav)
         json.dump(dict({"text": req["text"], "stressed": req["stressed"], "hash": h}, **extra),
                   open(os.path.join(VOICES, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
         with GPU:
-            on_gpu(_load_voice, name)
+            on_gpu(_load_voice, name)  # ESpeech-клон нужен и голосу Qwen: это его запасной путь
         log(f"образец голоса {name}: {sf.info(io.BytesIO(wav)).duration:.1f} с, {_voices[name]['ref_text']!r}")
+        if extra.get("qwen"):
+            try:
+                qwen_push(name)
+            except (OSError, RuntimeError) as e:  # передастся при первой реплике (qwen_tts)
+                log(f"сервер Qwen не принял образец {name} сейчас ({type(e).__name__}): передам при первой реплике")
         self._json(200, {"ok": True, "hash": h})
 
     def _tts(self, req: dict) -> None:
@@ -528,6 +593,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": f"нет образца голоса {name}"})
         v = _voices[name]
         t1 = time.time()
+        engine = "espeech"
+        if v.get("qwen"):
+            try:
+                # Разметка Silero как есть: правила только для Qwen (междометия, аббревиатуры, растянутые слова)
+                # уже применены в Lenin, src/qwen_text.py (ответы владельца проекта 14.12.2026)
+                qmarkup = req.get("stressed") or req["text"]
+                r = qwen_tts([{"voice": name, "stressed": qmarkup, "seed": int(req.get("seed") or 0)}])[0]
+                if not r.get("wav_b64"):
+                    raise RuntimeError("пустой звук")
+                body = base64.b64decode(r["wav_b64"])
+                _qwen_stats["lines"] += 1
+                log(f"{name}: Qwen {r['sec']:.1f} с звука за {time.time() - t1:.1f} с, попыток {r['tries']} | {qmarkup[:90]}")
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Engine", "qwen")
+                self.send_header("X-Suspect", json.dumps(r.get("suspect") or []))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except (OSError, RuntimeError, ValueError) as e:
+                _qwen_stats["fallback"] += 1
+                engine = "espeech-fallback"
+                log(f"Qwen не озвучил {name} ({type(e).__name__}: {e}): запасной ESpeech-клон")
         with GPU:
             markup = hybrid(req["text"], req.get("stressed") or req["text"])
             wav, sr, n_chunks, tempo_x = on_gpu(synth_markup, v, markup, req.get("floor"), req.get("tempo"))
@@ -551,6 +640,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "audio/wav")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Markup", base64.b64encode(markup.encode("utf-8")).decode("ascii"))
+        self.send_header("X-Engine", engine)
         self.end_headers()
         self.wfile.write(body)
 

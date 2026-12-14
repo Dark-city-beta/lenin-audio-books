@@ -41,6 +41,20 @@ if (Test-Rvc) {
     $rvc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', '"D:\tts_lab\scripts\rvc_loop.cmd"' -WindowStyle Hidden -PassThru
 }
 
+# Сервер Qwen с ударениями: голоса типажей WH40k (космодесантник, комиссар и т. д.); ему реплики пересылает сервер
+# ESpeech. Не отвечает: эти реплики читает ESpeech-клон того же образца, книга не встаёт.
+function Test-Qwen {
+    try { return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 'http://127.0.0.1:8796/health').StatusCode -eq 200 }
+    catch { return $false }
+}
+$qwen = $null
+if (Test-Qwen) {
+    Write-Host 'Сервер Qwen уже работает.'
+} else {
+    Write-Host 'Запускаю сервер Qwen (голоса типажей, модель грузится около минуты)...'
+    $qwen = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', '"D:\tts_lab\scripts\qwen_loop.cmd"' -WindowStyle Hidden -PassThru
+}
+
 # Туннель: первый свободный порт на Freeman из 8792, 8793, 8794 (старый туннель после обрыва может держать порт).
 $ports = 8792, 8793, 8794
 Write-Host 'Подключаю туннель на Freeman. При обрыве переподключается сам. Закройте окно, чтобы остановить.'
@@ -59,4 +73,5 @@ try {
 } finally {
     if ($srv -and -not $srv.HasExited) { taskkill /T /F /PID $srv.Id | Out-Null }
     if ($rvc -and -not $rvc.HasExited) { taskkill /T /F /PID $rvc.Id | Out-Null }
+    if ($qwen -and -not $qwen.HasExited) { taskkill /T /F /PID $qwen.Id | Out-Null }
 }

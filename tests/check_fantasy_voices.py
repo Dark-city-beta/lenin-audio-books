@@ -35,8 +35,10 @@ REF = {v: i for v, i in config.VOICE_CATALOG.items() if i.get("ref_wav")}
 PUB = [v for v, *_ in config._PUB_VOICES]
 WTC = ["wtc_geralt", "wtc_foltest", "wtc_krepp", "wtc_mousesack", "wtc_tchoon", "wtc_soltys", "wtc_babka",
        "wtc_nivellen"]  # голоса из «Ведьмака» (Кузнецов), 14.12.2026
+QWEN = [v for v, *_ in config._QWEN_VOICES]  # типажи WH40k на Qwen (tests/check_qwen_voices.py)
+FXV = [v for v, *_ in config._FX_VOICES]     # голоса с эффектом поверх голоса каталога
 check(config.voices_in_group("fantasy") == ["grt_makari", "grt_sluga", "ork_boy", "grt_makari2", "ork_goff", "ork_nozgrot"]
-      + WTC + PUB, f"раздел «Фэнтези/Фантастика»: {config.voices_in_group('fantasy')}")
+      + WTC + PUB + QWEN + FXV, f"раздел «Фэнтези/Фантастика»: {config.voices_in_group('fantasy')}")
 # готовые голоса RVC: основа = образец обычного голоса (эталонная фраза), своя модель, поправка темпа как у основы
 import json as _j
 _cal = _j.load(open(os.path.join(ROOT, "tools", "espeech_laptop", "tempo_cal.json"), encoding="utf-8"))
@@ -58,8 +60,9 @@ for vid, info in REF.items():
     ok_file = os.path.exists(info["ref_wav"])
     dur = sf.info(info["ref_wav"]).duration if ok_file else 0
     fb = config.VOICE_CATALOG.get(info.get("fallback"), {})
-    check(ok_file and 5 <= dur <= 11.5, f"{vid}: образец есть, {dur:.1f} с")
-    check(len(info.get("ref_text", "").split()) >= 8, f"{vid}: текст образца")
+    lo, words = (3.5, 7) if info.get("qwen") else (5, 8)  # Qwen клонирует и по 4 с (образцы с принятых записей)
+    check(ok_file and lo <= dur <= 11.5, f"{vid}: образец есть, {dur:.1f} с")
+    check(len(info.get("ref_text", "").split()) >= words, f"{vid}: текст образца")
     check(info["group"] in config.VOICE_GROUPS and info["engine"] == "espeech_ref", f"{vid}: группа {info['group']}")
     check(fb.get("engine") in config.SILERO_MODEL_FILES, f"{vid}: запасной голос Silero {info.get('fallback')}")
     check(info["auto_cast"] is False, f"{vid}: только вручную")
@@ -229,6 +232,6 @@ check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in ("grt_ma
       "персонажи друга (Макари-ворчун, Гофф, Нозгрот) в каталоге веба")
 check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in PUB), "готовые голоса RVC в каталоге веба")
 check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in WTC), "голоса из «Ведьмака» в каталоге веба")
-check(html.count("voice-toggle manual") == len(REF), "у голосов существ нет галочки автораздачи")
+check(html.count("voice-toggle manual") == len(REF) + len(FXV), "у голосов существ нет галочки автораздачи")
 
 print("ВСЁ ХОРОШО" if not fails else f"ОШИБКИ: {len(fails)}")

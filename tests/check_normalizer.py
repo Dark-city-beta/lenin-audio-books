@@ -162,6 +162,25 @@ for src, want in GLYPHS:
         fails += 1
         print(f"ОШИБКА (озвучка): {src!r}\n   ждали {want!r}\n   вышло {got!r}")
 CASES += GLYPHS
+# Английские слова латиницей (ответ владельца проекта 14.12.2026: «iPhone» звучал «ифоне»); латынь как раньше
+LATIN = [
+    ("Он достал iPhone и открыл Windows.", "Он достал айф+он и открыл В+индоус."),
+    ("Ahriman: Undying, John French.", "Арим+ан: Анд+айинг, Джон Френч."),
+    ("Agent of the Throne", "+Эйджент оф зе Трон"),
+    ("Scribe, Blood, Lies, Truth, Dreams, Ashes, Oaths", "Скрайб, Блад, Лайз, Трут, Дримс, +Эшес, Оутс"),
+    ("Скажи OK, проверь email и Wi-Fi.", "Скажи ок+ей, проверь им+ейл и Вайф+ай."),
+    ("DesperadoPhobosGroup", "Десперадо Фобос Груп"),
+    ("Ave Imperator! Adeptus Mechanicus, Imperium, Urbasian.", "+Аве Император! Адептус Мех+аникус, Империум, Урбасиан."),
+    ("Emperor и Ecclesiarchy", "+Эмперор и Экклесиарчи"),
+    ("COMMEDIA IMPROVVISO", "КОММЕДИА ИМПРОВВИСО"),
+    ("Kseniya, Aleksey, Yuri, Eugene", "Ксения, Алексей, Юри, Евгений"),
+]
+for src, want in LATIN:
+    got = clean_for_tts(src)
+    if got != want:
+        fails += 1
+        print(f"ОШИБКА (латиница): {src!r}\n   ждали {want!r}\n   вышло {got!r}")
+CASES += LATIN
 print(f"{len(CASES) - fails}/{len(CASES)} верно")
 print("ВСЁ ХОРОШО" if not fails else "ЕСТЬ ОШИБКИ")
 sys.exit(1 if fails else 0)

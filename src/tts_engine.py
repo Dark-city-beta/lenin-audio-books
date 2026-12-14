@@ -33,6 +33,7 @@ from pydub import AudioSegment
 import config
 from src.text_utils import split_into_chunks, clean_for_tts
 from src.text_normalizer import spoken_heading
+from src import qwen_text
 
 # ─── Единый темп голосов (08.12.2026) ───────────────────────────────────
 # Голоса каталога от природы читают с разной скоростью: одни и те же три абзаца eugene прочитывает за 20 с,
@@ -67,6 +68,9 @@ class ESpeechUnavailable(RuntimeError):
 
 class TTSEngine:
     """Синтез речи: Silero v5_6 + Silero CIS на процессоре или ESpeech на видеокарте ноутбука."""
+
+    last_engine = ""  # чем на ноутбуке озвучена последняя реплика: espeech, qwen, espeech-fallback
+    qwen_fallback = 0  # реплик голосов Qwen, прочитанных запасным ESpeech-клоном
 
     def __init__(self, synth: str = "silero"):
         self.synth = synth if synth in ("silero", "espeech") else "silero"
@@ -161,7 +165,7 @@ class TTSEngine:
         counts, first = {}, {}
         for i, e in enumerate(script):
             v = e.get("voice")
-            if v in config.VOICE_CATALOG:
+            if v in config.VOICE_CATALOG and not config.VOICE_CATALOG[v].get("fx_base"):
                 counts[v] = counts.get(v, 0) + 1
                 first.setdefault(v, i)
         native = {v for v in counts if self.voice_info(v).get("engine") in config.SILERO_MODEL_FILES}
@@ -191,9 +195,11 @@ class TTSEngine:
         if voice not in self._ref_tags:
             info = self.voice_info(voice)
             h = hashlib.sha256(open(ref, "rb").read() + info["ref_text"].encode("utf-8"))
-            extra = {k: info[k] for k in ("pause", "rvc") if info.get(k)}
-            if extra:  # другая модель RVC или паузы = другие реплики; у голосов без них ключ прежний
+            extra = {k: info[k] for k in ("pause", "rvc", "qwen", "fx") if info.get(k)}
+            if extra:  # другая модель RVC, паузы, Qwen или эффект = другие реплики; у голосов без них ключ прежний
                 h.update(json.dumps(extra, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            if info.get("qwen"):  # модель Qwen и поправка темпа голоса = другие реплики
+                h.update(f"|{config.QWEN_TAG}|k:{self._qwen_k(voice):.3f}|{qwen_text.RULES_TAG}".encode("utf-8"))
             tag = getattr(config, "ESPEECH_REF_TEMPO_TAG", "")
             if tag:  # новая калибровка темпа голосов по записи = новые реплики (у остальных голосов кэш прежний)
                 h.update(("|tempo:" + tag).encode("utf-8"))
@@ -235,13 +241,35 @@ class TTSEngine:
 
     def render_line(self, text: str, voice: str) -> Tuple[str, str, bool]:
         """Возвращает (путь к wav в кэше, фактический голос, взято ли из кэша)."""
+        info = self.voice_info(voice)
+        fx = info.get("fx")
+        # Эффект поверх другого голоса: голос каталога (техножрец = ru_kejilgan + magos3b) или, в режиме Silero,
+        # запасной голос Silero у голоса по записи с эффектом (демон). Основа берётся своим путём и из своего кэша.
+        base = info.get("fx_base") or (self.silero_voice(voice) if fx and self.synth != "espeech" else None)
+        if fx and base:
+            base_file, _, _ = self.render_line(text, base)
+            key = hashlib.sha256(f"fx:{fx}|{os.path.basename(base_file)}".encode("utf-8")).hexdigest()
+            cache_file = os.path.join(self.cache_dir, f"{key}.wav")
+            if self._cache_ok(cache_file):
+                return cache_file, voice, True
+            x, _ = sf.read(base_file, dtype="float32")
+            self._store(self._apply_fx(torch.from_numpy(x), fx), cache_file)
+            return cache_file, voice, False
         if self.synth != "espeech":
             voice = self.silero_voice(voice)
         cache_file = self._cache_path(voice, text)
         if self._cache_ok(cache_file):
             return cache_file, voice, True
         if self.synth == "espeech":
-            self._store(self._synthesize_espeech(text, voice), cache_file)
+            audio = self._synthesize_espeech(text, voice)
+            if info.get("qwen") and self.last_engine != "qwen":
+                # Qwen не ответил, реплику прочитал запасной ESpeech-клон: кладём её рядом, а не в основной ключ,
+                # чтобы при следующем запуске реплика снова пошла в Qwen
+                self.qwen_fallback += 1
+                cache_file = cache_file[:-4] + ".espeech.wav"
+                self._store(audio, cache_file)
+                return cache_file, voice, False
+            self._store(audio, cache_file)
         else:
             self._store(self._synthesize(text, voice, precleaned=True), cache_file)
         return cache_file, voice, False
@@ -285,6 +313,7 @@ class TTSEngine:
             guard = Guard.start(config)
             if guard:
                 print("[Проверка] реплики ESpeech проверяются распознаванием речи (пропуски слов)", flush=True)
+        self.qwen_fallback = 0  # счёт запасных клонов за эту книгу
         for i, entry in enumerate(script):
             part_id = entry["part_id"]
             voice = entry["voice"]
@@ -321,9 +350,13 @@ class TTSEngine:
                 cache_hits += int(from_cache)
                 shutil.copyfile(cache_file, filepath)
                 self._ensure_wav_peak(filepath)
-                if guard and not guard.done(cache_file):
-                    guard.submit(dict(part_id=part_id, cache_file=cache_file, text=cleaned_text,
-                                      voice=used_voice, filepath=filepath))
+                # Голос с эффектом (техножрец, некрон): распознаванием проверяется основа без эффекта
+                fx_base = self.voice_info(used_voice).get("fx_base")
+                check = self._cache_path(fx_base, cleaned_text) if fx_base else cache_file
+                if guard and not guard.done(check):
+                    guard.submit(dict(part_id=part_id, cache_file=check, text=cleaned_text,
+                                      voice=fx_base or used_voice, filepath=filepath,
+                                      fx_voice=used_voice if fx_base else None, fx_file=cache_file))
                 generated_files.append({
                     "part_id": part_id, "filepath": filepath, "voice": used_voice,
                     "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
@@ -345,6 +378,9 @@ class TTSEngine:
         if guard:
             self._repair_drops(guard)
         print(f"\n[TTS 0.4] Сгенерировано {len(generated_files)} аудиофайлов (из кэша: {cache_hits}).", flush=True)
+        if self.qwen_fallback:
+            print(f"[Qwen] ВНИМАНИЕ: {self.qwen_fallback} реплик типажей прочитаны запасным ESpeech-клоном (Qwen не "
+                  "отвечал); при следующем запуске они снова пойдут в Qwen", flush=True)
         if errors:
             print(f"[TTS 0.4] ВНИМАНИЕ: {errors} реплик не удалось озвучить (вставлена тишина 1 с).", flush=True)
         return generated_files
@@ -364,7 +400,11 @@ class TTSEngine:
                 for k in range(getattr(config, "ASR_MAX_RETRY", 2)):
                     tmp = it["cache_file"] + f".try{k}.wav"
                     try:
-                        self._store(self._synthesize_espeech(it["text"], it["voice"]), tmp)
+                        audio = self._synthesize_espeech(it["text"], it["voice"], attempt=k + 1)
+                        if self.voice_info(it["voice"]).get("qwen") and self.last_engine != "qwen":
+                            print(f"  [Проверка] part_{it['part_id']}: Qwen не отвечает, переозвучка отложена", flush=True)
+                            break
+                        self._store(audio, tmp)
                         _, drops = guard.check(tmp, it["text"])
                     except Exception as e:
                         print(f"  [Проверка] part_{it['part_id']}: переозвучка не удалась ({type(e).__name__}: {e})", flush=True)
@@ -379,7 +419,12 @@ class TTSEngine:
                         break
                 if best_file:
                     os.replace(best_file, it["cache_file"])
-                    shutil.copyfile(it["cache_file"], it["filepath"])
+                    out = it["cache_file"]
+                    if it.get("fx_voice"):  # основа переозвучена: эффект заново поверх неё
+                        if os.path.exists(it["fx_file"]):
+                            os.remove(it["fx_file"])
+                        out, _, _ = self.render_line(it["text"], it["fx_voice"])
+                    shutil.copyfile(out, it["filepath"])
                     self._ensure_wav_peak(it["filepath"])
                 if best_drops:
                     left.append(it["part_id"])
@@ -513,7 +558,7 @@ class TTSEngine:
         wav = open(path, "rb").read()
         # Настройки голоса по записи (config._FANTASY_EXTRA): pause и модель RVC. Входят в хэш, только если
         # заданы, так что у остальных голосов хэш прежний; та же формула на ноутбуке (espeech_server.voice_hash)
-        extra = {k: info[k] for k in ("pause", "rvc") if info.get(k)}
+        extra = {k: info[k] for k in ("pause", "rvc", "qwen") if info.get(k)}
         tail = json.dumps(extra, ensure_ascii=False, sort_keys=True) if extra else ""
         h = hashlib.sha256(wav + text.encode("utf-8") + tail.encode("utf-8")).hexdigest()[:16]
         if self._espeech_server_voices.get(voice) != h:
@@ -639,18 +684,29 @@ class TTSEngine:
                   open(marker, "w", encoding="utf-8"), ensure_ascii=False)
         print(f"[ESpeech] образец {voice}: ступень {rate}, темп {tempo:.2f} от рассказчика", flush=True)
 
-    def _synthesize_espeech(self, text: str, voice: str) -> torch.Tensor:
+    def _synthesize_espeech(self, text: str, voice: str, attempt: int = 0) -> torch.Tensor:
         """Реплика голосом ESpeech. Ударения в многосложных словах ставит Silero (с учётом словарей и «вс+е»),
-        какие односложные выделить, решает RUAccent на ноутбуке."""
+        какие односложные выделить, решает RUAccent на ноутбуке. Голос Qwen ноутбук отдаёт серверу Qwen (та же
+        разметка, «+» там становится знаком ударения); attempt > 0 у переозвучки: Qwen берёт другое зерно."""
         self._espeech_voice(voice)
-        body = {"voice": voice, "text": text, "stressed": self._get_accentor()(text, stress_single_vowel=False)}
+        if self.voice_info(voice).get("qwen"):
+            # Правила только для Qwen (src/qwen_text.py): междометия, аббревиатуры, растянутые слова. Односложные
+            # без знаков и «все/всё» как решил Silero: так Qwen звучит лучше гибрида ESpeech (ответы 14.12.2026)
+            text = qwen_text.prepare(text)
+            stressed = qwen_text.fix_stressed(text, self._get_accentor()(text, stress_single_vowel=False))
+        else:
+            stressed = self._get_accentor()(text, stress_single_vowel=False)
+        body = {"voice": voice, "text": text, "stressed": stressed}
+        if attempt:
+            body["seed"] = attempt
         for _ in range(3):
-            code, data, _ = self._espeech_request("POST", "/tts", body, timeout=120 + len(text) * 0.5)
+            code, data, hdrs = self._espeech_request("POST", "/tts", body, timeout=120 + len(text) * 0.5)
             if code == 200:
                 x, sr = sf.read(io.BytesIO(data), dtype="float32")
                 if sr != self.sample_rate:
                     raise RuntimeError(f"ESpeech вернул {sr} Гц вместо {self.sample_rate}")
-                return self._match_loudness(self._trim_trailing_noise(torch.from_numpy(np.ascontiguousarray(x))), voice)
+                self.last_engine = hdrs.get("X-Engine", "espeech")
+                return self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, self.last_engine)
             if code == 404:  # сервер перезапущен без образцов: передаём образец заново
                 self._espeech_voices.discard(voice)
                 self._espeech_server_voices.pop(voice, None)
@@ -658,6 +714,27 @@ class TTSEngine:
                 continue
             raise RuntimeError(f"ESpeech: {code} {data[:300].decode('utf-8', 'replace')}")
         raise RuntimeError(f"ESpeech не принимает образец голоса {voice}")
+
+    def _qwen_k(self, voice: str) -> float:
+        return float(getattr(config, "QWEN_TEMPO", {}).get(voice, 1.0))
+
+    def _post_ref(self, audio: torch.Tensor, voice: str, engine: str = "espeech") -> torch.Tensor:
+        """Реплика с ноутбука: хвост, темп голоса Qwen (только звук Qwen: ESpeech уже в темпе рассказчика),
+        эффект голоса, громкость голоса по записи."""
+        audio = self._trim_trailing_noise(audio)
+        if engine == "qwen":
+            k = self._qwen_k(voice)
+            if abs(k - 1.0) > 0.005:
+                audio = self._atempo(audio, k)
+        fx = self.voice_info(voice).get("fx")
+        if fx:
+            audio = self._apply_fx(audio, fx)
+        return self._match_loudness(audio, voice)
+
+    def _apply_fx(self, audio: torch.Tensor, chain: str) -> torch.Tensor:
+        from src import voice_fx  # parselmouth и pyworld грузятся только когда нужен эффект
+        x = audio.squeeze().detach().cpu().numpy()
+        return torch.from_numpy(voice_fx.apply(x, chain, self.sample_rate))
 
     # ─── Обработка звука ───────────────────────────────────────────────
 
@@ -775,7 +852,10 @@ def save_voice_sample(engine: "TTSEngine", voice: str, path: str) -> str:
         f"Здравствуйте! Меня зовут {info['name']}. Ты правда думаешь, что мы успеем до темноты? "
         "Конечно успеем! Только не отставай."
     )
-    if info.get("ref_wav"):
+    if info.get("fx_base"):
+        wav_path, _, _ = engine.render_line(clean_for_tts(text, keep_ellipsis=engine.synth == "espeech"), voice)
+        audio = torch.from_numpy(sf.read(wav_path, dtype="float32")[0])
+    elif info.get("ref_wav"):
         audio = engine._synthesize_espeech(clean_for_tts(text, keep_ellipsis=True), voice)
     else:
         audio = engine._synthesize(clean_for_tts(text), voice, precleaned=True)

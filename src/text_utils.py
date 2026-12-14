@@ -71,6 +71,73 @@ _LATIN_SINGLE = {
 }
 
 
+# ─── Английские слова латиницей (ответ владельца проекта 14.12.2026: «iPhone» звучал «ифоне») ─────────
+# Сначала словарь (служебные слова, техника, слова из книг владельца), потом английские правила для слов
+# с английскими приметами (th, ee, oo, w, немая «e» на конце...). Остальное (Adeptus, Imperium, Urbasian,
+# русские имена латиницей) по-прежнему буква за буквой: так латынь и итальянский читаются верно.
+_EN_WORDS = {
+    # Ударения проставлены здесь же: слова из латиницы появляются после словарей ударений, Silero их угадывает
+    # («Виндо́ус», «Арима́н»). Односложные без знака.
+    # служебные и частые слова названий
+    "the": "зе", "of": "оф", "and": "энд", "an": "эн", "in": "ин", "on": "он", "to": "ту", "for": "фор",
+    "with": "уиз", "by": "бай", "from": "фром", "at": "эт", "is": "из", "are": "ар", "was": "воз", "be": "би",
+    "it": "ит", "this": "зис", "that": "зэт", "my": "май", "your": "ёр", "his": "хиз", "her": "хёр",
+    "our": "+ауэр", "their": "зэйр", "you": "ю", "we": "ви", "he": "хи", "she": "ши", "they": "зэй",
+    "not": "нот", "no": "н+оу", "yes": "йес", "all": "олл", "one": "уан", "new": "нью", "old": "олд",
+    "story": "ст+ори", "short": "шорт", "novel": "н+овел", "book": "бук", "books": "букс", "chapter": "ч+аптер",
+    "part": "парт", "end": "энд", "war": "вор", "world": "ворлд", "dark": "дарк", "night": "найт",
+    "lord": "лорд", "king": "кинг", "man": "мэн", "men": "мэн", "god": "год", "gods": "годс",
+    # техника, сеть, бренды
+    "iphone": "айф+он", "ipad": "айп+ад", "imac": "айм+ак", "ios": "ай+ос", "windows": "в+индоус",
+    "microsoft": "м+айкрософт", "google": "гугл", "apple": "эппл", "youtube": "ют+уб", "facebook": "ф+ейсбук",
+    "twitter": "тв+иттер", "whatsapp": "в+отсап", "telegram": "телегр+ам", "instagram": "инстагр+ам",
+    "tiktok": "тикт+ок", "skype": "скайп", "zoom": "зум", "linux": "л+инукс", "android": "андр+оид",
+    "ok": "ок+ей", "okay": "ок+ей", "email": "им+ейл", "e-mail": "им+ейл", "wi-fi": "вайф+ай", "wifi": "вайф+ай",
+    "bluetooth": "блют+ус", "online": "онл+айн", "offline": "офл+айн", "internet": "интерн+ет",
+    "smartphone": "смартф+он", "laptop": "л+эптоп", "computer": "комп+ьютер", "steam": "стим",
+    "playstation": "плейст+ейшн", "xbox": "иксб+окс", "amazon": "ам+азон", "netflix": "н+етфликс",
+    # Warhammer и книги владельца
+    "warhammer": "в+архаммер", "workshop": "в+оркшоп", "games": "геймс", "game": "гейм", "black": "блэк",
+    "throne": "трон", "agent": "+эйджент", "players": "пл+ейерс", "fate": "фейт", "scribe": "скрайб",
+    "blood": "блад", "lies": "лайз", "truth": "трут", "dreams": "дримс", "ashes": "+эшес", "oaths": "оутс",
+    "undying": "анд+айинг", "ahriman": "арим+ан", "john": "джон", "french": "френч", "group": "груп",
+    "space": "спейс", "marine": "мар+ин", "marines": "мар+инс", "angel": "+эйнджел", "angels": "+эйнджелс",
+    "ultramarine": "ультрамар+ин", "ultramarines": "ультрамар+инс", "wolf": "вулф", "wolves": "вулвз",
+    "chaos": "х+аос", "library": "л+айбрери", "inquisition": "инквиз+ишн", "emperor": "+эмперор",
+    # латынь Warhammer и латынь, похожая на английское слово
+    "mechanicus": "мех+аникус", "omnissiah": "омн+иссия", "ave": "+аве", "vale": "в+але",
+}
+_EN_LONG = {"A": "ей", "I": "ай", "O": "о", "U": "ю", "E": "и"}  # гласная перед немой «e» на конце
+_EN_MULTI = (
+    ("tion", "шн"), ("sion", "жн"), ("ight", "айт"), ("igh", "ай"), ("ying", "айинг"), ("dge", "дж"),
+    ("tch", "ч"), ("sh", "ш"), ("ch", "ч"), ("th", "т"), ("wh", "у"), ("ph", "ф"), ("ck", "к"), ("qu", "кв"),
+    ("ee", "и"), ("ea", "и"), ("oo", "у"), ("ai", "ей"), ("ay", "ей"), ("ei", "ей"), ("ey", "ей"),
+    ("oi", "ой"), ("oy", "ой"), ("ow", "оу"), ("ou", "ау"), ("au", "о"), ("aw", "о"), ("ew", "ью"),
+)
+_EN_SINGLE = dict(_LATIN_SINGLE, j="дж", y="й", Y="и", S="с", J="дж", **_EN_LONG)
+_EN_MARK = re.compile(r"th|wh|ee|oo|ea|ay|ey|oy|ow|ou|aw|igh|w|j|ck|[^aeiouy]y$|[aeiou][^aeiouywx]es?$")
+_RU_TRANSLIT = re.compile(r"zh|kh|yu|ya|yo|shch|iy$|skiy$|aya$|ov$|ev$|ova$|eva$|ich$")
+
+
+def _english_word(lower: str) -> str:
+    w = re.sub(r"([aeiou])([^aeiouywx])e(s?)$", lambda m: m.group(1).upper() + m.group(2) + m.group(3), lower)
+    w = re.sub(r"(?<=[^aeiou])y(?=$|s$|[^aeiou])", "Y", w)   # story, myth: «и»
+    w = re.sub(r"c(?=[eiyEIY])", "S", w)                     # «c» перед e, i, y: «с»
+    w = re.sub(r"g(?=es?$)", "J", w)                         # age, pages: «дж»
+    out, i = [], 0
+    while i < len(w):
+        for src, dst in _EN_MULTI:
+            if w.startswith(src, i):
+                out.append(dst)
+                i += len(src)
+                break
+        else:
+            out.append(_EN_SINGLE.get(w[i], w[i]))
+            i += 1
+    res = "".join(out)
+    return ("э" + res[1:]) if lower[:1] == "e" and res[:1] == "е" else res
+
+
 _LATIN_PHRASES = [
     (re.compile(r"\bBlack\s+Library\b", re.IGNORECASE), "Чёрная библиотека"),
 ]
@@ -183,6 +250,10 @@ def transliterate_latin_word(word: str) -> str:
         return _LAT_LETTERS[word]  # одна заглавная буква читается названием: «буква X» -> «буква икс», «план B» -> «бэ»
     if lower in _LATIN_SPECIAL_WORDS:
         result = _LATIN_SPECIAL_WORDS[lower]
+    elif lower in _EN_WORDS:
+        result = _EN_WORDS[lower]
+    elif not word.isupper() and _EN_MARK.search(lower) and not _RU_TRANSLIT.search(lower):
+        result = _english_word(lower)
     else:
         result_parts = []
         index = 0
@@ -200,16 +271,29 @@ def transliterate_latin_word(word: str) -> str:
             result_parts.append(_LATIN_SINGLE.get(lower[index], lower[index]))
             index += 1
         result = "".join(result_parts)
+    if lower not in _LATIN_SPECIAL_WORDS and lower not in _EN_WORDS and lower[:1] == "e" and result[:1] == "е":
+        result = "э" + result[1:]  # Emperor, Ego: «э», как принято и для английских, и для латинских слов
 
+    if word.isupper() and len(word) > 1 and lower in _EN_WORDS:
+        return result  # словарное слово заглавными: «OK» -> «окей», а не «ОКЕЙ»
     if word.isupper():
         return result.upper()
-    if word[:1].isupper():
-        return result.capitalize()
+    if word[:1].isupper():  # первую букву заглавной и тогда, когда слово начинается со знака ударения («+Эйджент»)
+        i = next((k for k, ch in enumerate(result) if ch.isalpha()), 0)
+        return result[:i] + result[i:].capitalize()
     return result
 
 
+def _latin_token(word: str) -> str:
+    if word.lower() in _EN_WORDS or word.lower() in _LATIN_SPECIAL_WORDS:
+        return transliterate_latin_word(word)
+    # Слитные имена «DesperadoPhobosGroup» по частям: «Десперадо Фобос Груп»
+    parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|-", word) if re.search(r"[a-z][A-Z]", word) else [word]
+    return " ".join(transliterate_latin_word(p) for p in parts if p != "-") if len(parts) > 1 else transliterate_latin_word(word)
+
+
 def _transliterate_latin_words(text: str) -> str:
-    return re.sub(r"[A-Za-z][A-Za-z-]*", lambda match: transliterate_latin_word(match.group(0)), text)
+    return re.sub(r"[A-Za-z][A-Za-z-]*", lambda match: _latin_token(match.group(0)), text)
 
 
 def _split_sentences(text: str) -> List[str]:

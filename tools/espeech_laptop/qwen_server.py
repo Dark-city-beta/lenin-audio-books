@@ -1,0 +1,346 @@
+"""
+Сервер Qwen3-TTS с ударениями для Lenin Audio Books: реплики голосов типажей (космодесантник, комиссар...).
+
+Модель siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf: Qwen3-TTS Base 1.7B, дообученный на русские ударения, знак
+U+0301 после ударной гласной соблюдает (проба 12.12.2026: на слух владельца верно все 20 слов словаря у двух голосов).
+Разметку делает Lenin так же, как для ESpeech (словари вселенной, омографы, Silero): «+» перед ударной гласной.
+Здесь «+а» -> «а» + U+0301, «+ё» -> «ё».
+
+Его зовёт только сервер ESpeech (espeech_server.py) для голосов, у которых в образце указано "qwen".
+Слушает только 127.0.0.1:8796. Запуск окружением venv_qwen: scripts\\qwen_loop.cmd из start_espeech.ps1.
+
+Память (урок утечки 11.12.2026, см. espeech_server.py): всё, что трогает torch/CUDA, идёт в одном постоянном потоке
+GPU_EXEC; потоки HTTP только разбирают запрос, ждут и упаковывают WAV (numpy/scipy). Образцы голосов готовятся один раз
+и хранятся в ограниченном словаре. После каждого запроса кэш видеопамяти отдаётся (ESpeech и RVC в других процессах).
+Реплики и куски длинных реплик идут в модель по одному (пачка быстрее вдвое, но меняет расчёт и на слух хуже, см. _generate).
+Утечки нет (13.12.2026, qwen_leak_probe.py, 400 реплик: +0,06 МБ на реплику в пределах шума, дескрипторы и потоки
+не растут, видеопамять стоит). Выделенная память процесса (private) на Windows включает и его видеопамять (драйвер
+WDDM засчитывает её, чтобы мочь выгрузить): из ~7,9 ГБ около 4,2 ГБ это модель на видеокарте, оперативки 0,2-1,6 ГБ.
+
+API:
+  GET  /health  {"ok", "model", "revision", "voices": {имя: хэш}, "stats", "vram_mib"}
+  POST /voice   {"name", "text", "wav_b64", "hash"}  ->  {"ok", "hash", "rate"}
+  POST /tts     {"items": [{"voice", "stressed", "seed"?}]}
+                ->  {"items": [{"wav_b64": WAV 48 кГц PCM16 или null, "sec", "tries", "error"?}]}
+                404 {"missing": [имена]}, если образца голоса нет (сервер ESpeech передаёт его и повторяет)
+"""
+import base64
+import collections
+import concurrent.futures
+import hashlib
+import io
+import json
+import os
+import re
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# OPENBLAS_NUM_THREADS=1 проверено 13.12.2026 и НЕ включено: резерв выделенной памяти меньше на 1,1 ГБ (буферы
+# OpenBLAS на 16 потоков, это не оперативка), но синтез медленнее в 2 парах прогонов из 3, в среднем на 7%
+# (qwen_ab_bench.py: x0,697 против x0,749).
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import resample_poly
+
+ROOT = r"D:\tts_lab"
+LOGS = os.path.join(ROOT, "logs")
+HOST, PORT = "127.0.0.1", 8796
+REPO = "siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf"
+REVISION = "c16b3af3db3095120efc1ebb73f6522442bcb3b1"
+SNAP = os.path.join(ROOT, "hf", "hub", "models--" + REPO.replace("/", "--"), "snapshots", REVISION)
+OUT_SR = 48000
+CHUNK_CHARS = 250    # длинная реплика режется по предложениям на куски не длиннее этого
+CHUNK_PAUSE = 0.30   # пауза между кусками одной реплики, с
+TRIES = 3            # попыток на кусок, если длина звука не похожа на длину текста
+LEN_OK = (0.45, 2.2) # допустимое отношение длины речи к ожидаемой по слогам и темпу образца
+MAX_VOICES = 24      # образцов в памяти (самые давние выпадают)
+VOW = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
+os.makedirs(LOGS, exist_ok=True)
+
+_log_lock = threading.Lock()
+
+
+def log(msg: str) -> None:
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    with _log_lock:
+        print(line, flush=True)
+        with open(os.path.join(LOGS, "qwen_server.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+# ─── Видеокарта: один постоянный поток ─────────────────────────────────
+
+GPU_EXEC = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
+
+
+def on_gpu(fn, *a, **k):
+    """Выполнить fn в постоянном потоке видеокарты и дождаться результата."""
+    return GPU_EXEC.submit(fn, *a, **k).result()
+
+
+_g = {}  # torch и модель живут только в потоке GPU_EXEC
+
+
+def _load():
+    import torch
+    from qwen_tts import Qwen3TTSModel
+    t0 = time.time()
+    _g["torch"] = torch
+    _g["model"] = Qwen3TTSModel.from_pretrained(SNAP, device_map="cuda:0", dtype=torch.bfloat16,
+                                                attn_implementation="sdpa")
+    return time.time() - t0, torch.cuda.get_device_name(0)
+
+
+def _vram_mib():
+    torch = _g["torch"]
+    return {"allocated": int(torch.cuda.memory_allocated() / 2**20), "reserved": int(torch.cuda.memory_reserved() / 2**20)}
+
+
+# ─── Текст ─────────────────────────────────────────────────────────────
+
+_plus = re.compile(rf"\+([{VOW}])")
+
+
+def to_model_text(stressed: str) -> str:
+    """«+» перед гласной (разметка Lenin) -> знак ударения после неё; у «ё» знак не нужен."""
+    t = stressed.replace("+ё", "ё").replace("+Ё", "Ё")
+    return _plus.sub(lambda m: m.group(1) + "\u0301", t).replace("+", "")
+
+
+def syllables(text: str) -> int:
+    return sum(ch in VOW for ch in text)
+
+
+_sent = re.compile(r"(?<=[.!?…])\s+")
+
+
+def chunks(text: str) -> list:
+    """Куски не длиннее CHUNK_CHARS по границам предложений (предложение длиннее режется по запятым)."""
+    parts = []
+    for s in _sent.split(text.strip()):
+        while len(s) > CHUNK_CHARS:
+            cut = s.rfind(", ", 0, CHUNK_CHARS)
+            cut = cut + 1 if cut > CHUNK_CHARS // 3 else CHUNK_CHARS
+            parts.append(s[:cut].strip())
+            s = s[cut:].strip()
+        if s:
+            parts.append(s)
+    out = []
+    for p in parts:
+        if out and len(out[-1]) + 1 + len(p) <= CHUNK_CHARS:
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out or [text]
+
+
+# ─── Звук (numpy, любой поток) ─────────────────────────────────────────
+
+def speech_bounds(x: np.ndarray, sr: int, thr: float = 0.008):
+    above = np.nonzero(np.abs(x) > thr)[0]
+    return (int(above[0]), int(above[-1])) if len(above) else (0, 0)
+
+
+def speech_seconds(x: np.ndarray, sr: int) -> float:
+    a, b = speech_bounds(x, sr)
+    return (b - a) / sr
+
+
+def trim(x: np.ndarray, sr: int, pre: float = 0.05, post: float = 0.08) -> np.ndarray:
+    """Тишину по краям до 50 мс в начале и 80 мс в конце: паузы между репликами расставляет Lenin."""
+    a, b = speech_bounds(x, sr)
+    if b <= a:
+        return x[:0]
+    return x[max(0, a - int(sr * pre)):min(len(x), b + int(sr * post))]
+
+
+def wav_b64(x: np.ndarray, sr: int) -> str:
+    buf = io.BytesIO()
+    sf.write(buf, np.clip(x, -1.0, 1.0), sr, format="WAV", subtype="PCM_16")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+# ─── Голоса ────────────────────────────────────────────────────────────
+
+_voices = collections.OrderedDict()  # имя -> {"hash", "prompt", "rate"}; prompt создаётся и живёт в потоке GPU
+_voices_lock = threading.Lock()
+
+
+def _make_prompt(wav: np.ndarray, sr: int, text: str):
+    return _g["model"].create_voice_clone_prompt(ref_audio=(wav, sr), ref_text=text)
+
+
+def add_voice(name: str, text: str, wav_bytes: bytes, h: str) -> float:
+    x, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    prompt = on_gpu(_make_prompt, x, sr, text)
+    span = speech_seconds(x, sr)
+    rate = syllables(text) / span if span > 0.5 else 5.0  # слогов в секунду у образца: Qwen держит его темп
+    with _voices_lock:
+        _voices[name] = {"hash": h, "prompt": prompt, "rate": rate}
+        _voices.move_to_end(name)
+        while len(_voices) > MAX_VOICES:
+            _voices.popitem(last=False)
+    return rate
+
+
+# ─── Синтез ────────────────────────────────────────────────────────────
+
+def _generate(text: str, prompt, seed: int):
+    """Один кусок в потоке GPU: float32 24 кГц. Строго по одному, не пачкой: пачка меняет сам расчёт модели
+    (13.12.2026, qwen_batch_determinism.py: без случайности два одиночных прогона совпадают побайтно, а в пачке звук
+    расходится через 0,04-0,57 с, даже у четырёх одинаковых реплик), и владелец на слух: «по одной качество лучше»."""
+    torch = _g["torch"]
+    with torch.inference_mode():
+        torch.manual_seed(seed)
+        wavs, sr = _g["model"].generate_voice_clone(text=[text], language=["Russian"], voice_clone_prompt=[prompt])
+        return np.asarray(wavs[0], dtype=np.float32), sr
+
+
+def _release():
+    _g["torch"].cuda.empty_cache()  # отдать неиспользуемую видеопамять: ESpeech и RVC в других процессах
+    return _vram_mib()
+
+
+_state = {"vram": None}  # видеопамять после последнего запроса: /health не ждёт поток видеокарты
+
+
+def synth_items(items: list) -> list:
+    """items: [{"voice", "stressed", "seed"?}] -> [{"x": float32 48 кГц, "tries", "sec"} или {"error"}]."""
+    jobs = []  # (номер реплики, номер куска, голос, текст модели, ожидаемая длина речи)
+    for i, it in enumerate(items):
+        v = _voices[it["voice"]]
+        for j, ch in enumerate(chunks(to_model_text(it["stressed"]))):
+            jobs.append({"i": i, "j": j, "voice": it["voice"], "text": ch, "prompt": v["prompt"][0],
+                         "expect": max(0.4, syllables(ch) / v["rate"]), "seed": int(it.get("seed") or 0),
+                         "best": None, "score": None, "tries": 0})
+    todo = list(jobs)
+    for rnd in range(TRIES):
+        if not todo:
+            break
+        for jb in todo:
+            # зерно от текста, попытки и зерна запроса: та же реплика даёт тот же звук (кэш, повтор задания)
+            key = f"{jb['text']}|{rnd}|{jb['seed']}"
+            seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16)
+            w, sr = on_gpu(_generate, jb["text"], jb["prompt"], seed)
+            jb["tries"] += 1
+            ratio = speech_seconds(w, sr) / jb["expect"]
+            score = abs(np.log(max(ratio, 1e-3)))
+            if jb["best"] is None or score < jb["score"]:
+                jb["best"], jb["score"], jb["ratio"], jb["sr"] = w, score, ratio, sr
+            del w
+        todo = [jb for jb in todo if not (LEN_OK[0] <= jb["ratio"] <= LEN_OK[1])]
+    _state["vram"] = on_gpu(_release)
+    out = []
+    for i in range(len(items)):
+        parts = sorted((jb for jb in jobs if jb["i"] == i), key=lambda jb: jb["j"])
+        sr = parts[0]["sr"]
+        pause = np.zeros(int(sr * CHUNK_PAUSE), dtype=np.float32)
+        segs = []
+        for k, jb in enumerate(parts):
+            seg = trim(jb["best"], sr)
+            if k:
+                segs.append(pause)
+            segs.append(seg)
+        x = np.concatenate(segs) if segs else np.zeros(0, dtype=np.float32)
+        x = resample_poly(x, OUT_SR // 8000, sr // 8000).astype(np.float32) if sr != OUT_SR else x
+        bad = [round(jb["ratio"], 2) for jb in parts if not (LEN_OK[0] <= jb["ratio"] <= LEN_OK[1])]
+        out.append({"x": x, "tries": max(jb["tries"] for jb in parts), "chunks": len(parts),
+                    "ratio": [round(jb["ratio"], 2) for jb in parts], "suspect": bad})
+        for jb in parts:
+            jb["best"] = None  # не держать звук дольше ответа
+    return out
+
+
+# ─── HTTP ──────────────────────────────────────────────────────────────
+
+_stats = {"lines": 0, "audio_s": 0.0, "synth_s": 0.0, "retries": 0, "suspect": 0}
+_stats_lock = threading.Lock()
+_safe = re.compile(r"[^A-Za-z0-9_.-]")  # как в espeech_server.py
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _json(self, code: int, obj) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+
+    def do_GET(self):
+        if self.path.startswith("/health"):
+            with _voices_lock:
+                voices = {k: v["hash"] for k, v in _voices.items()}
+            return self._json(200, {"ok": True, "model": REPO, "revision": REVISION, "sample_rate": OUT_SR,
+                                    "voices": voices, "stats": _stats, "vram_mib": _state["vram"]})
+        self._json(404, {"error": "нет такого адреса"})
+
+    def do_POST(self):
+        try:
+            req = self._body()
+            if self.path.startswith("/voice"):
+                name = _safe.sub("_", req["name"])[:60]
+                wav = base64.b64decode(req["wav_b64"])
+                h = req.get("hash") or hashlib.sha256(wav + req["text"].encode("utf-8")).hexdigest()[:16]
+                rate = add_voice(name, req["text"], wav, h)
+                log(f"образец голоса {name}: {sf.info(io.BytesIO(wav)).duration:.1f} с, темп {rate:.2f} слог/с")
+                return self._json(200, {"ok": True, "hash": h, "rate": round(rate, 2)})
+            if self.path.startswith("/tts"):
+                return self._tts(req)
+            self._json(404, {"error": "нет такого адреса"})
+        except Exception as e:
+            log("ОШИБКА " + traceback.format_exc().replace("\n", " | ")[-800:])
+            self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+    def _tts(self, req: dict) -> None:
+        items = req.get("items") or []
+        for it in items:
+            it["voice"] = _safe.sub("_", it["voice"])[:60]
+        with _voices_lock:
+            missing = sorted({it["voice"] for it in items if it["voice"] not in _voices})
+            for it in items:
+                if it["voice"] in _voices:
+                    _voices.move_to_end(it["voice"])
+        if missing:
+            return self._json(404, {"missing": missing})
+        t1 = time.time()
+        res = synth_items(items)
+        took = time.time() - t1
+        out, audio = [], 0.0
+        for it, r in zip(items, res):
+            sec = len(r["x"]) / OUT_SR
+            audio += sec
+            out.append({"wav_b64": wav_b64(r["x"], OUT_SR) if sec > 0.05 else None, "sec": round(sec, 2),
+                        "tries": r["tries"], "chunks": r["chunks"], "ratio": r["ratio"], "suspect": r["suspect"]})
+            if r["suspect"]:
+                log(f"ПОДОЗРИТЕЛЬНО {it['voice']}: длина не похожа на текст {r['suspect']} | {it['stressed'][:80]}")
+        with _stats_lock:
+            _stats["lines"] += len(items)
+            _stats["audio_s"] = round(_stats["audio_s"] + audio, 1)
+            _stats["synth_s"] = round(_stats["synth_s"] + took, 1)
+            _stats["retries"] += sum(r["tries"] - 1 for r in res)
+            _stats["suspect"] += sum(bool(r["suspect"]) for r in res)
+        voices = ",".join(sorted({it["voice"] for it in items}))
+        log(f"{len(items)} реплик ({voices}): {audio:.1f} с звука за {took:.1f} с, x{took / max(audio, 0.01):.2f}")
+        self._json(200, {"items": out})
+
+
+if __name__ == "__main__":
+    took, dev = on_gpu(_load)
+    _state["vram"] = on_gpu(_vram_mib)
+    log(f"модель {REPO}@{REVISION[:8]} загружена за {took:.0f} с, {dev}, видеопамять {_state['vram']}")
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    log(f"сервер Qwen слушает http://{HOST}:{PORT}")
+    srv.serve_forever()

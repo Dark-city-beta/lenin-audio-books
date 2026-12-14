@@ -281,6 +281,7 @@ HTML_TEMPLATE = """
         .badge-engine.silero { color: var(--green); border-color: rgba(88, 245, 138, 0.45); background: rgba(88, 245, 138, 0.08); }
         .badge-engine.silero_cis { color: var(--violet); border-color: rgba(201, 139, 255, 0.45); background: rgba(201, 139, 255, 0.08); }
         .badge-engine.espeech_ref { color: #c6f24e; border-color: rgba(198, 242, 78, 0.45); background: rgba(198, 242, 78, 0.08); }
+        .badge-engine.fx { color: #c6f24e; border-color: rgba(198, 242, 78, 0.45); background: rgba(198, 242, 78, 0.08); }
         .voice-id-tag { font-family: var(--mono); font-size: 10.5px; color: var(--muted); background: rgba(0, 0, 0, 0.4); padding: 1px 5px; }
 
         /* Каталог голосов */

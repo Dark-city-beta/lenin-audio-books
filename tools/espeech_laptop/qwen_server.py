@@ -20,8 +20,11 @@ WDDM засчитывает её, чтобы мочь выгрузить): из 
 API:
   GET  /health  {"ok", "model", "revision", "voices": {имя: хэш}, "stats", "vram_mib"}
   POST /voice   {"name", "text", "wav_b64", "hash"}  ->  {"ok", "hash", "rate"}
-  POST /tts     {"items": [{"voice", "stressed", "seed"?}]}
+  POST /tts     {"items": [{"voice", "stressed", "seed"?, "chunk"?}]}
                 ->  {"items": [{"wav_b64": WAV 48 кГц PCM16 или null, "sec", "tries", "error"?}]}
+                "chunk": длина куска в знаках, 0 = реплика целиком одним дублем; без него CHUNK_CHARS.
+                Целиком нет стыков: каждый кусок это отдельный дубль, и на стыке меняются высота и манера
+                (владелец 14.12.2026 услышал «склейку из 2 голосов» в абзацах рассказчика).
                 404 {"missing": [имена]}, если образца голоса нет (сервер ESpeech передаёт его и повторяет)
 """
 import base64
@@ -117,20 +120,22 @@ def syllables(text: str) -> int:
 _sent = re.compile(r"(?<=[.!?…])\s+")
 
 
-def chunks(text: str) -> list:
-    """Куски не длиннее CHUNK_CHARS по границам предложений (предложение длиннее режется по запятым)."""
+def chunks(text: str, size: int = CHUNK_CHARS) -> list:
+    """Куски не длиннее size по границам предложений (предложение длиннее режется по запятым); size 0: целиком."""
+    if size <= 0:
+        return [text.strip()]
     parts = []
     for s in _sent.split(text.strip()):
-        while len(s) > CHUNK_CHARS:
-            cut = s.rfind(", ", 0, CHUNK_CHARS)
-            cut = cut + 1 if cut > CHUNK_CHARS // 3 else CHUNK_CHARS
+        while len(s) > size:
+            cut = s.rfind(", ", 0, size)
+            cut = cut + 1 if cut > size // 3 else size
             parts.append(s[:cut].strip())
             s = s[cut:].strip()
         if s:
             parts.append(s)
     out = []
     for p in parts:
-        if out and len(out[-1]) + 1 + len(p) <= CHUNK_CHARS:
+        if out and len(out[-1]) + 1 + len(p) <= size:
             out[-1] += " " + p
         else:
             out.append(p)
@@ -210,11 +215,12 @@ _state = {"vram": None}  # видеопамять после последнег�
 
 
 def synth_items(items: list) -> list:
-    """items: [{"voice", "stressed", "seed"?}] -> [{"x": float32 48 кГц, "tries", "sec"} или {"error"}]."""
+    """items: [{"voice", "stressed", "seed"?, "chunk"?}] -> [{"x": float32 48 кГц, "tries", "sec"} или {"error"}]."""
     jobs = []  # (номер реплики, номер куска, голос, текст модели, ожидаемая длина речи)
     for i, it in enumerate(items):
         v = _voices[it["voice"]]
-        for j, ch in enumerate(chunks(to_model_text(it["stressed"]))):
+        size = CHUNK_CHARS if it.get("chunk") is None else int(it["chunk"])
+        for j, ch in enumerate(chunks(to_model_text(it["stressed"]), size)):
             jobs.append({"i": i, "j": j, "voice": it["voice"], "text": ch, "prompt": v["prompt"][0],
                          "expect": max(0.4, syllables(ch) / v["rate"]), "seed": int(it.get("seed") or 0),
                          "best": None, "score": None, "tries": 0})

@@ -9,6 +9,7 @@ from flask import Flask, render_template_string, request, jsonify, send_file
 import config
 from src import jobs
 from src.book_import import import_book, BookImportError, SUPPORTED_EXTS, SUPPORTED_HINT
+from src.moods import MOODS
 
 app = Flask(__name__)
 _engine = None  # TTSEngine для сэмплов, создаётся при первом запросе
@@ -26,6 +27,7 @@ state = {
     "series": "",  # серия книг, заданная вручную ("" = определить по книге)
     "universe": "",  # вселенная словаря ударений: "" = по книге, "none" = без неё, иначе имя из universes/
     "synth": "silero",  # синтез: silero (процессор Freeman) или espeech (видеокарта ноутбука)
+    "moods": False,  # живое чтение: настроение сцены и образцы голоса под него (src/moods.py, только ESpeech)
     "is_running": False,
     "is_analyzing": False,
     "current_stage": "Ожидание",
@@ -571,6 +573,7 @@ HTML_TEMPLATE = """
                                 <th style="width: 40px;">#</th>
                                 <th style="width: 130px;">Говорящий</th>
                                 <th style="width: 140px;">Голос</th>
+                                {% if moods %}<th style="width: 110px;">Настроение</th>{% endif %}
                                 <th>Текст реплики (редактируемый)</th>
                                 <th style="width: 40px;"></th>
                             </tr>
@@ -591,6 +594,12 @@ HTML_TEMPLATE = """
                                         {% endfor %}
                                     </select>
                                 </td>
+                                {% if moods %}<td>{% if item.type != 'chapter_title' %}
+                                    <select class="casting-select small" onchange="updateLineMood(this, this.value)" title="Настроение сцены: каким образцом голоса читать">
+                                        <option value="" {{ 'selected' if not item.mood }}>обычно</option>
+                                        {% for m in mood_names %}<option value="{{ m }}" {{ 'selected' if item.mood == m }}>{{ m }}</option>{% endfor %}
+                                    </select>{% endif %}
+                                </td>{% endif %}
                                 <td><input type="text" class="script-text-input" value="{{ item.text }}" onchange="updateLineText(this, this.value)"></td>
                                 <td><button class="btn-x" onclick="deleteLine(this)" title="Удалить реплику">✕</button></td>
                             </tr>
@@ -784,6 +793,17 @@ HTML_TEMPLATE = """
                     <div>
                         <b>🖥 Silero на процессоре Freeman</b>
                         <div class="hint">Как раньше: работает без ноутбука</div>
+                    </div>
+                </label>
+                <label class="format-radio-label">
+                    <input type="checkbox" id="moodsBox" {{ 'checked' if moods }} onchange="setMoods(this.checked)" {{ 'disabled' if is_running }}>
+                    <div>
+                        <b>🎭 Живое чтение: настроение сцены</b>
+                        <div class="hint">Только с ESpeech. Модель разметки ставит каждому абзацу и реплике настроение: спокойно, напряжённо,
+                        погоня, бой, тихо (видно и правится в редакторе реплик). Голоса с образцами под настроение читают образцом этого
+                        настроения: рассказчик «Кузнецов (живое чтение)», комиссар, офицер гвардии; остальные голоса как обычно.
+                        Паузы после абзаца тоже по настроению. Разметка дольше примерно на минуту на главу; рассказчик Кузнецов
+                        озвучивает в 3-4 раза дольше, чем звучит книга. Включи до разметки, чтобы настроение было в редакторе.</div>
                     </div>
                 </label>
             </div>
@@ -1078,6 +1098,18 @@ HTML_TEMPLATE = """
             });
         }
 
+        function setMoods(on) {
+            fetch('/set_moods', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ moods: on })
+            });
+        }
+
+        function updateLineMood(el, mood) {
+            postLine('/update_script_line', { index: lineIndex(el), mood: mood });
+        }
+
         function showEspeechStatus(ok) {
             const el = document.getElementById('espeechStatus');
             if (!el) return;
@@ -1365,7 +1397,7 @@ HTML_TEMPLATE = """
 # ═══════════════════════════════════════════════════════════════════════════
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
 PERSISTED = ("file", "file_name", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode",
-             "analysis_job", "synth_job", "loaded_analysis", "import_note", "universe")
+             "analysis_job", "synth_job", "loaded_analysis", "import_note", "universe", "moods")
 
 
 def save_state() -> None:
@@ -1562,6 +1594,8 @@ def index():
         excluded=state["excluded"],
         export_format=state["export_format"],
         synth=state.get("synth", "silero"),
+        moods=bool(state.get("moods")),
+        mood_names=MOODS,
         jingle_style=state["jingle_style"],
         jingles=getattr(config, "JINGLE_STYLES", {}),
         speed=f"{state['speed']:g}",
@@ -1687,6 +1721,12 @@ def set_synth():
     return jsonify(ok=False, error="Неизвестный синтез")
 
 
+@app.route('/set_moods', methods=['POST'])
+def set_moods():
+    state["moods"] = bool(_json_body().get("moods"))  # сохраняется в web_state.json после запроса (_persist)
+    return jsonify(ok=True, moods=state["moods"])
+
+
 @app.route('/espeech_status')
 def espeech_status():
     from src import espeech_link
@@ -1793,7 +1833,7 @@ def _start_analysis(file_path: str) -> None:
         "analyze", "web", file_path,
         {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
          "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
-         "universe": state.get("universe", "")},
+         "universe": state.get("universe", ""), "moods": bool(state.get("moods"))},
     )
     state["is_analyzing"] = True
 
@@ -1897,6 +1937,11 @@ def update_script_line():
         state["script"][idx]["text"] = data["text"]
     if "voice" in data and data["voice"] in config.VOICE_CATALOG:
         state["script"][idx]["voice"] = data["voice"]
+    if "mood" in data:  # живое чтение: настроение, поправленное вручную; пусто = образец голоса по умолчанию
+        if data["mood"] in MOODS:
+            state["script"][idx]["mood"] = data["mood"]
+        elif not data["mood"]:
+            state["script"][idx]["mood"] = None
     _save_script()
     return jsonify(ok=True)
 
@@ -1999,7 +2044,7 @@ def start():
          "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
-         "universe": state.get("universe", ""),
+         "universe": state.get("universe", ""), "moods": bool(state.get("moods")),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
     )
     state["is_running"] = True

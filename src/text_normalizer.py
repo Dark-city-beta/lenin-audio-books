@@ -645,6 +645,59 @@ def fix_glyphs(text: str) -> str:
     return text
 
 
+# ─── Опечатка «Он» вместо «Она» ────────────────────────────────────────
+# В переводах встречается «Он грохнула наружу дверью» (Митчелл, «Смерть или слава», гл. 18): буква «а» пропала,
+# озвучка читает мужское местоимение при женском глаголе. В корпусе WH40k «он» + глагол прошедшего времени женского
+# рода 192 раза; почти всегда это «она», но бывает и наоборот, опечатка в глаголе («Объект не перемещался…, он
+# перемещалась», «Он была накрыт»). Поэтому «Он» -> «Она» только если ни после глагола в том же предложении, ни
+# ближе всего перед ним (в этом и двух прежних абзацах) нет мужского глагола или краткого причастия. Иначе текст
+# как в книге.
+_HE_RE = re.compile(r"(?<![А-Яа-яЁё+\-])([Оо]н)(\s+)([а-яё]+)(?![А-Яа-яЁё+\-])")
+_WORD_RE = re.compile(r"[А-Яа-яЁё]+")
+_SENT_STOP_RE = re.compile(r"[.!?…]")
+
+
+@lru_cache(maxsize=8192)
+def _past_gender(word: str) -> Optional[str]:
+    """«femn», если все разборы слова: глагол прошедшего времени ж.р. ед.ч.; «masc», если все разборы: глагол
+    прошедшего времени или краткое причастие/прилагательное м.р. ед.ч.; иначе None."""
+    m = _morph()
+    if not m or len(word) < 3:
+        return None
+    ps = m.parse(word.lower())
+    if not ps:
+        return None
+    if all("VERB" in p.tag and "past" in p.tag and "femn" in p.tag and "sing" in p.tag for p in ps):
+        return "femn"
+    if all(("VERB" in p.tag and "past" in p.tag or "PRTS" in p.tag) and "masc" in p.tag and "sing" in p.tag for p in ps):
+        return "masc"
+    return None
+
+
+def fix_he_she(text: str, before: str = "") -> str:
+    """«Он грохнула» -> «Она грохнула» (см. выше). before: текст прежних абзацев для решения по смыслу."""
+    if not text or "н" not in text or not _morph():
+        return text
+    out, last = [], 0
+    for m in _HE_RE.finditer(text):
+        if _past_gender(m.group(3)) != "femn":
+            continue
+        stop = _SENT_STOP_RE.search(text, m.end())
+        after = text[m.end():stop.start() if stop else len(text)]
+        if any(_past_gender(w) == "masc" for w in _WORD_RE.findall(after)):
+            continue  # «Он была накрыт»: опечатка в глаголе, а не в местоимении
+        prev = None
+        for w in reversed(_WORD_RE.findall((before + " " + text[:m.start()])[-600:])):
+            prev = _past_gender(w)
+            if prev:
+                break
+        if prev == "masc":  # «Адоллам увидел…, он видела»: речь о мужчине
+            continue
+        out += [text[last:m.start()], m.group(1) + "а", m.group(2), m.group(3)]
+        last = m.end()
+    return "".join(out) + text[last:] if out else text
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 3. Числа с единицами, порядковые с дефисом, время, «стр. 25»
 # ═══════════════════════════════════════════════════════════════════════════

@@ -36,7 +36,8 @@ FXV = [v for v, *_ in config._FX_VOICES]
 SILERO = config.SILERO_MODEL_FILES
 
 # 1. Каталог
-check(len(QWEN) == 10 and all(VC[v].get("qwen") == "ru-stress" for v in QWEN), f"голосов Qwen 10 ({len(QWEN)})")
+check(len(QWEN) == 11 and all(VC[v].get("qwen") == "ru-stress" for v in QWEN),
+      f"голосов Qwen 11: 10 типажей и рассказчик живого чтения ({len(QWEN)})")
 check(len(FXV) == 4, f"голосов с эффектом 4 ({len(FXV)})")
 check(config.QWEN_TAG and not hasattr(config, "QWEN_BATCH"), f"QWEN_TAG {config.QWEN_TAG}, пачек нет")
 for v in QWEN:
@@ -87,6 +88,7 @@ def wav_bytes(sec, sr=SR, amp=0.2):
 from src.tts_engine import TTSEngine, save_voice_sample
 
 tmp = tempfile.mkdtemp(prefix="lb_qwen_")
+config.QWEN_CHECK_TRIES = 0  # синусоида вместо речи: проверка дубля (обрыв, высота) отдельно в check_moods.py
 try:
     eng = TTSEngine.__new__(TTSEngine)
     eng.sample_rate, eng.synth, eng.cache_dir = SR, "espeech", tmp

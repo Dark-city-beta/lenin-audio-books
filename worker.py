@@ -43,6 +43,8 @@ def build_cmd(job: dict) -> list:
         cmd += ["--series", str(p["series"])[:100]]
     if p.get("universe"):  # вселенная, выбранная в вебе («warhammer40k» или «none»)
         cmd += ["--universe", str(p["universe"])[:40]]
+    if p.get("moods"):  # живое чтение: настроение сцены уже при разметке, чтобы его было видно в редакторе
+        cmd += ["--moods"]
     if job["kind"] == "analyze":
         return cmd + ["--review"]
     cmd += ["--format", p.get("format") or "both", "--jingle", p.get("jingle") or "none",

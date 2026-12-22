@@ -87,6 +87,11 @@ class AudioAssembler:
             return config.PAUSE_SAME_PARAGRAPH_MS
         if part_type == "dialogue":
             return config.PAUSE_AFTER_DIALOGUE_MS
+        if e.get("mood"):  # живое чтение: после боя пауза короче, после тихого и на спаде к спокойному длиннее
+            from src.moods import pause_ms
+            ms = pause_ms(e, nxt)
+            if ms is not None:
+                return ms
         return config.PAUSE_AFTER_NARRATOR_MS
 
     def _apply_thought_effect(self, data: np.ndarray) -> np.ndarray:

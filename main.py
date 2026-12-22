@@ -46,6 +46,19 @@ class PipelineError(Exception):
 _RUN_DIRS = []  # папки частей этого процесса: main() удаляет их при любом выходе, в том числе по отмене
 
 
+def _annotate_moods(script: list, base_name: str, report, stage: str) -> None:
+    """Настроение сцены у каждой части (src/moods.py). Ответы модели в кэше по книге: переразметка и повторный
+    запуск без правок текста модель не спрашивают. Ошибка шага не останавливает книгу: она читается обычными образцами."""
+    from src import moods as moods_mod
+    report(stage, "  Живое чтение: модель разметки определяет настроение сцен")
+    safe = re.sub(r"[^0-9A-Za-zА-Яа-яЁё_.-]", "_", base_name)[:60]
+    try:
+        moods_mod.annotate(script, lambda _st, msg: report(stage, msg),
+                           cache_path=os.path.join(config.CACHE_DIR, "moods", f"{safe}.json"))
+    except Exception as e:
+        report(stage, f"  [Настроение] шаг пропущен ({type(e).__name__}: {e}), книга читается обычными образцами")
+
+
 def print_banner(synth: str = "silero"):
     engine = ("ESpeech на видеокарте ноутбука (Silero: ударения и образцы голосов)" if synth == "espeech"
               else f"Silero TTS {config.SILERO_MODEL_ID}")
@@ -88,6 +101,7 @@ def run_pipeline(
     series_name: str = "",
     synth: str = "silero",
     universe: str = "",
+    moods: bool = False,
 ):
     """
     Основной пайплайн генерации аудиокниги Lenin Audio Books 0.3.
@@ -224,6 +238,10 @@ def run_pipeline(
                 except Exception as e:
                     report("roles", f"  [Ударения] Не удалось подготовить подсказки: {e}")
 
+        # Живое чтение: настроение сцены у каждой части (модель разметки); видно и правится в редакторе реплик
+        if moods:
+            _annotate_moods(script, base_name, report, "roles")
+
         # Сохраняем сценарий как глобально, так и персонально для книги
         save_script(script, config.SCRIPT_JSON_PATH)
         book_script_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_script.json")
@@ -266,6 +284,14 @@ def run_pipeline(
     else:
         report("tts", f"ЭТАП 3: Синтез речи (Silero {config.SILERO_MODEL_ID} + СНГ, {config.CPU_THREADS} потока CPU)")
 
+    # Живое чтение: образцы под настроение есть только у голосов ноутбука. Настроение ставится до правок текста
+    # ниже, чтобы ответы модели брались из того же кэша, что и при разметке
+    if moods and synth != "espeech":
+        report("tts", "  Живое чтение работает только с ESpeech: книга читается без настроения сцены")
+        moods = False
+    if moods and any(e.get("type") != "chapter_title" and "mood" not in e for e in script):
+        _annotate_moods(script, base_name, report, "tts")
+
     # Словари ударений (общий + серии + книги): подставляем в текст для озвучки (сохранённый сценарий не меняется)
     from src import stress as stress_dict
     stress_series = series_name or stress_dict.book_series_name(input_file)
@@ -275,8 +301,22 @@ def run_pipeline(
         report("tts", f"  Вселенная выбрана вручную: {stress_dict.universe_title(stress_universe) if stress_universe else 'без вселенной'}")
     stress_forms = stress_dict.load_forms(input_file, stress_series, universe=stress_universe)
     # Апостроф и латинские буквы среди русских, до словарей: «шас'уи» = «шас’уи», «IХ легион» = «IX легион»
-    from src.text_normalizer import fix_glyphs
+    from src.text_normalizer import fix_glyphs, fix_he_she
     script = [dict(e, text=fix_glyphs(e.get("text", ""))) for e in script]
+    # «Он грохнула» -> «Она грохнула» (опечатка перевода), если по соседним абзацам речь не о мужчине
+    he_she, recent = 0, []
+    for k, e in enumerate(script):
+        if e.get("type") == "chapter_title":
+            recent = []
+            continue
+        t = e.get("text", "")
+        new = fix_he_she(t, " ".join(recent[-2:]))
+        if new != t:
+            script[k] = dict(e, text=new)
+            he_she += 1
+        recent.append(t)
+    if he_she:
+        report("tts", f"  Опечатка «Он» при женском глаголе исправлена на «Она»: {he_she} мест")
     # «Как читать» (слово => как читать): раньше ударений, «Ваааа!» орков звучит «Вааах!»
     sayings = stress_dict.load_sayings(input_file, stress_series, universe=stress_universe)
     if sayings:
@@ -352,7 +392,7 @@ def run_pipeline(
     _RUN_DIRS.append(run_dir)  # при отмене задачи (SIGTERM от worker) main() уберёт папку сам
     try:
         generated_files = engine.generate_audio_for_script(script, progress_callback=tts_progress, parts_dir=run_dir,
-                                                           exclude=set(excluded_voices))
+                                                           exclude=set(excluded_voices), moods=moods)
     except ESpeechUnavailable as e:
         shutil.rmtree(run_dir, ignore_errors=True)
         fail(str(e))
@@ -478,6 +518,12 @@ def main():
         help="Вселенная для словаря ударений и правил чтения: имя словаря из universes/ (warhammer40k), "
              "none = без вселенной; по умолчанию определяется по книге",
     )
+    parser.add_argument(
+        "--moods",
+        action="store_true",
+        help="Живое чтение: модель разметки ставит настроение сцены, голоса с образцами под настроение читают ими "
+             "(только --synth espeech)",
+    )
 
     args = parser.parse_args()
 
@@ -512,6 +558,7 @@ def main():
             series_name=args.series,
             synth=args.synth,
             universe=args.universe,
+            moods=args.moods,
         )
     except PipelineError:
         sys.exit(1)

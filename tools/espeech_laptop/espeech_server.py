@@ -599,7 +599,10 @@ class Handler(BaseHTTPRequestHandler):
                 # Разметка Silero как есть: правила только для Qwen (междометия, аббревиатуры, растянутые слова)
                 # уже применены в Lenin, src/qwen_text.py (ответы владельца проекта 14.12.2026)
                 qmarkup = req.get("stressed") or req["text"]
-                r = qwen_tts([{"voice": name, "stressed": qmarkup, "seed": int(req.get("seed") or 0)}])[0]
+                item = {"voice": name, "stressed": qmarkup, "seed": int(req.get("seed") or 0)}
+                if req.get("chunk") is not None:  # 0 = абзац целиком одним дублем (Lenin, 16.12.2026)
+                    item["chunk"] = int(req["chunk"])
+                r = qwen_tts([item])[0]
                 if not r.get("wav_b64"):
                     raise RuntimeError("пустой звук")
                 body = base64.b64decode(r["wav_b64"])

@@ -20,7 +20,10 @@ import hashlib
 import base64
 import io
 import json
+import re
+import atexit
 import subprocess
+import tempfile
 import time
 from xml.sax.saxutils import escape as xml_escape
 from typing import List, Dict, Callable, Optional, Tuple
@@ -53,6 +56,7 @@ TEMPO_TEXTS = (
 )
 SILERO_RATES = ("x-slow", "slow", "medium", "fast", "x-fast")
 TEMPO_VERSION = "1"
+_HEAD_GLAVA = re.compile(r"^(\s*)(глава)(?![а-яё+])", re.I)
 
 try:
     # NNPACK не поддерживается этим процессором и засоряет лог сотней предупреждений
@@ -95,6 +99,7 @@ class TTSEngine:
         self._fallback_noted = set()
         self._silero_plan = {}  # голос ESpeech -> голос Silero для текущей книги (plan_silero_voices)
         self._ref_tags = {}
+        self._ref_f0s = {}  # голос -> медиана высоты его образца (проверка дубля Qwen, _ref_f0)
         if self.synth == "espeech":
             self._espeech_hello()
 
@@ -135,7 +140,8 @@ class TTSEngine:
 
     @staticmethod
     def voice_info(voice: str) -> Dict:
-        return config.VOICE_CATALOG.get(voice, {})
+        """Голос каталога или его образец под настроение («wh_commissar.calm», config.MOOD_VOICES)."""
+        return config.VOICE_CATALOG.get(voice) or getattr(config, "MOOD_VOICES", {}).get(voice, {})
 
     def silero_voice(self, voice: str) -> str:
         """Голос для режима Silero. Голоса ESpeech по записи (фэнтези) звучат своим запасным голосом Silero."""
@@ -211,7 +217,10 @@ class TTSEngine:
 
     def _cache_key(self, voice: str, text: str) -> str:
         if self.synth == "espeech":
-            return hashlib.sha256(f"{config.ESPEECH_TAG}|{voice}{self._ref_tag(voice)}|{text}".encode("utf-8")).hexdigest()
+            key = f"{config.ESPEECH_TAG}|{voice}{self._ref_tag(voice)}|{text}"
+            if self.voice_info(voice).get("qwen") and len(text) > config.QWEN_SERVER_CHUNK:
+                key += f"|whole:{config.QWEN_WHOLE_MAX}:{config.QWEN_LONG_CHUNK}"  # абзац целиком (16.12.2026)
+            return hashlib.sha256(key.encode("utf-8")).hexdigest()
         info = self.voice_info(voice)
         engine = info.get("engine", "silero")
         model_tag = config.SILERO_MODEL_FILES.get(engine, ("?",))[0]
@@ -280,16 +289,20 @@ class TTSEngine:
         progress_callback: Optional[Callable] = None,
         parts_dir: Optional[str] = None,
         exclude=(),
+        moods: bool = False,
     ) -> List[Dict]:
         """
         Генерирует .wav файлы для каждой записи сценария с SHA-256 кэшированием.
 
         Args:
             parts_dir: папка для частей этого запуска (по умолчанию config.AUDIO_PARTS_DIR)
+            moods: живое чтение (только ESpeech): голос читает образцом под настроение части (entry["mood"])
 
         Returns:
-            список словарей {"part_id", "filepath", "type", "is_thought", "voice"}
+            список словарей {"part_id", "filepath", "type", "is_thought", "voice", "mood"}
         """
+        from src import moods as moods_mod
+        moods = moods and self.synth == "espeech"
         parts_dir = parts_dir or config.AUDIO_PARTS_DIR
         # exclude: голоса, исключённые пользователем, в замену не идут
         self._silero_plan = self.plan_silero_voices(script, exclude) if self.synth != "espeech" else {}
@@ -326,10 +339,15 @@ class TTSEngine:
                 new = getattr(config, "RETIRED_VOICES", {}).get(voice, config.DEFAULT_NARRATOR_VOICE)
                 print(f"  ПРЕДУПРЕЖДЕНИЕ: голоса '{voice}' нет в каталоге, используем '{new}'", flush=True)
                 voice = new
+            mood = entry.get("mood") if moods and entry["type"] != "chapter_title" else None
+            if mood:  # образец голоса под настроение сцены, если он у голоса есть
+                voice = moods_mod.voice_for(voice, mood)
 
             filepath = os.path.join(parts_dir, f"part_{part_id:05d}.wav")
             # Заголовок «IV. Название» читается как «Глава четвёртая. Название», в оглавлении остаётся как есть
             head = spoken_heading(text, bare=numbered_heads) if entry["type"] == "chapter_title" else text
+            if entry["type"] == "chapter_title":  # Silero ставит «глав+а» (как «глава́ семьи»): «Гл+ава первая»
+                head = _HEAD_GLAVA.sub(lambda m: m.group(1) + m.group(2)[:2] + "+" + m.group(2)[2:], head)
             cleaned_text = clean_for_tts(head, keep_ellipsis=self.synth == "espeech")
 
             if not cleaned_text or len(cleaned_text) < 2:
@@ -358,9 +376,10 @@ class TTSEngine:
                                       voice=fx_base or used_voice, filepath=filepath,
                                       fx_voice=used_voice if fx_base else None, fx_file=cache_file))
                 generated_files.append({
-                    "part_id": part_id, "filepath": filepath, "voice": used_voice,
+                    # громкость сборщик выравнивает по голосу: у всех образцов голоса она общая
+                    "part_id": part_id, "filepath": filepath, "voice": moods_mod.base_voice(used_voice),
                     "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
-                    "scene_start": scene_start,
+                    "scene_start": scene_start, "mood": mood,
                 })
             except Exception as e:
                 if isinstance(e, ESpeechUnavailable):
@@ -370,9 +389,9 @@ class TTSEngine:
                 silence = np.zeros(self.sample_rate, dtype=np.float32)
                 sf.write(filepath, silence, self.sample_rate)  # только в часть книги, НЕ в кэш
                 generated_files.append({
-                    "part_id": part_id, "filepath": filepath, "voice": voice,
+                    "part_id": part_id, "filepath": filepath, "voice": moods_mod.base_voice(voice),
                     "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
-                    "scene_start": scene_start,
+                    "scene_start": scene_start, "mood": mood,
                 })
 
         if guard:
@@ -689,24 +708,91 @@ class TTSEngine:
         какие односложные выделить, решает RUAccent на ноутбуке. Голос Qwen ноутбук отдаёт серверу Qwen (та же
         разметка, «+» там становится знаком ударения); attempt > 0 у переозвучки: Qwen берёт другое зерно."""
         self._espeech_voice(voice)
-        if self.voice_info(voice).get("qwen"):
+        qwen = bool(self.voice_info(voice).get("qwen"))
+        if qwen:
             # Правила только для Qwen (src/qwen_text.py): междометия, аббревиатуры, растянутые слова. Односложные
             # без знаков и «все/всё» как решил Silero: так Qwen звучит лучше гибрида ESpeech (ответы 14.12.2026)
             text = qwen_text.prepare(text)
             stressed = qwen_text.fix_stressed(text, self._get_accentor()(text, stress_single_vowel=False))
         else:
             stressed = self._get_accentor()(text, stress_single_vowel=False)
+        def _fmt_probs(probs):
+            return "; ".join(
+                f"{p} {v:.2f}" if any(w in p for w in ("тембр", "дрейф", "смена")) else f"{p} {v:+.1f}"
+                for p, v in probs
+            )
+
+        def _synth_checked(req_body: dict, label: str, base_seed: int, prev_f0=None, prev_wav=None):
+            x, eng = self._espeech_call(req_body, voice)
+            if eng == "qwen" and config.QWEN_CHECK_TRIES:
+                bad = self._qwen_problems(x, voice, prev_f0=prev_f0, prev_wav=prev_wav)
+                for k in range(1, config.QWEN_CHECK_TRIES + 1):
+                    if not bad:
+                        break
+                    y, eng2 = self._espeech_call(dict(req_body, seed=base_seed + k), voice)
+                    if eng2 != "qwen":
+                        break
+                    bad2 = self._qwen_problems(y, voice, prev_f0=prev_f0, prev_wav=prev_wav)
+                    print(f"  [Qwen] {voice}: {_fmt_probs(bad)}, дубль {k + 1}: {_fmt_probs(bad2) or 'чисто'} | {label[:60]}", flush=True)
+                    if self._badness(bad2) < self._badness(bad):
+                        x, bad = y, bad2
+            return x, eng
+
+        if qwen and len(text) > config.QWEN_WHOLE_MAX:
+            chunks = self._split_qwen_chunks(stressed, config.QWEN_LONG_CHUNK)
+            if len(chunks) > 1:
+                pieces, engines = [], []
+                anchor_f0, anchor_wav = None, None
+                gap = np.zeros(int(self.sample_rate * getattr(config, "QWEN_CHUNK_PAUSE_S", 0.35)), dtype=np.float32)
+                try:
+                    for ci, ch_stressed in enumerate(chunks):
+                        ch_plain = ch_stressed.replace("+", "")
+                        req = {"voice": voice, "text": ch_plain, "stressed": ch_stressed, "chunk": 0}
+                        if attempt or ci > 0:
+                            req["seed"] = attempt * 100 + ci
+                        cx, ceng = _synth_checked(
+                            req, ch_plain, 1000 * (attempt + 1) + ci * 10,
+                            prev_f0=anchor_f0, prev_wav=anchor_wav,
+                        )
+                        cx = self._trim_chunk_edges(cx, self.sample_rate)
+                        engines.append(ceng)
+                        if ci == 0 and ceng == "qwen":
+                            anchor_f0 = self._median_f0(cx, self.sample_rate, voice)
+                            fd, anchor_wav = tempfile.mkstemp(suffix=".wav")
+                            os.close(fd)
+                            sf.write(anchor_wav, np.asarray(cx, dtype=np.float32), self.sample_rate)
+                        if ci > 0:
+                            pieces.append(gap)
+                        pieces.append(cx)
+                finally:
+                    if anchor_wav and os.path.exists(anchor_wav):
+                        try:
+                            os.remove(anchor_wav)
+                        except OSError:
+                            pass
+                x = np.concatenate(pieces)
+                engine = "qwen" if all(e == "qwen" for e in engines) else engines[-1]
+                self.last_engine = engine
+                return self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, engine)
+
         body = {"voice": voice, "text": text, "stressed": stressed}
+        if qwen and len(text) > config.QWEN_SERVER_CHUNK:
+            body["chunk"] = 0
         if attempt:
             body["seed"] = attempt
+        x, engine = _synth_checked(body, text, 1000 * (attempt + 1))
+        self.last_engine = engine
+        return self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, engine)
+
+    def _espeech_call(self, body: dict, voice: str) -> Tuple[np.ndarray, str]:
+        """Запрос /tts к ноутбуку -> (звук 48 кГц, чем озвучено: espeech, qwen, espeech-fallback)."""
         for _ in range(3):
-            code, data, hdrs = self._espeech_request("POST", "/tts", body, timeout=120 + len(text) * 0.5)
+            code, data, hdrs = self._espeech_request("POST", "/tts", body, timeout=120 + len(body["text"]) * 0.5)
             if code == 200:
                 x, sr = sf.read(io.BytesIO(data), dtype="float32")
                 if sr != self.sample_rate:
                     raise RuntimeError(f"ESpeech вернул {sr} Гц вместо {self.sample_rate}")
-                self.last_engine = hdrs.get("X-Engine", "espeech")
-                return self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, self.last_engine)
+                return x, hdrs.get("X-Engine", "espeech")
             if code == 404:  # сервер перезапущен без образцов: передаём образец заново
                 self._espeech_voices.discard(voice)
                 self._espeech_server_voices.pop(voice, None)
@@ -715,12 +801,318 @@ class TTSEngine:
             raise RuntimeError(f"ESpeech: {code} {data[:300].decode('utf-8', 'replace')}")
         raise RuntimeError(f"ESpeech не принимает образец голоса {voice}")
 
+    # ─── Проверка дубля Qwen (16.12.2026) ──────────────────────────────
+
+    def _median_f0(self, x: np.ndarray, sr: int, voice: str) -> Optional[float]:
+        """Медиана высоты голоса (Praat). None, если звонкой речи меньше 0,4 с: по короткому «Да» высоту не судим."""
+        import parselmouth  # грузится только для голосов Qwen
+        lo, hi = (100, 600) if self.voice_info(voice).get("gender") == "female" else (60, 400)
+        p = parselmouth.Sound(np.asarray(x, dtype=np.float64), sampling_frequency=sr) \
+            .to_pitch(time_step=0.01, pitch_floor=lo, pitch_ceiling=hi).selected_array["frequency"]
+        v = p[p > 0]
+        return float(np.median(v)) if len(v) >= 40 else None
+
+    def _ref_f0(self, voice: str) -> Optional[float]:
+        known = self.__dict__.setdefault("_ref_f0s", {})
+        if voice not in known:
+            ref = self.voice_info(voice).get("ref_wav")
+            f0 = None
+            if ref and os.path.exists(ref):
+                x, sr = sf.read(ref, dtype="float32", always_2d=False)
+                f0 = self._median_f0(x.mean(axis=1) if x.ndim > 1 else x, sr, voice)
+            known[voice] = f0
+        return known[voice]
+
+    def _get_timbre_worker(self):
+        proc = self.__dict__.get("_timbre_proc")
+        if proc is not None and proc.poll() is None:
+            return proc
+        py = getattr(config, "TIMBRE_PYTHON", "")
+        mdir = getattr(config, "TIMBRE_MODEL_DIR", "")
+        worker = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "timbre_worker.py")
+        if not py or not mdir or not os.path.exists(py) or not os.path.exists(mdir) or not os.path.exists(worker):
+            return None
+        env = dict(os.environ, HF_HUB_OFFLINE="1", PYTHONIOENCODING="utf-8")
+        try:
+            proc = subprocess.Popen(
+                [py, worker, mdir, str(getattr(config, "TIMBRE_THREADS", 4))],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            line = proc.stdout.readline()
+            ready = json.loads(line) if line else {}
+            if not ready.get("ready"):
+                proc.kill()
+                return None
+            self._timbre_proc = proc
+            if not self.__dict__.get("_timbre_atexit"):
+                self._timbre_atexit = True
+                atexit.register(self._close_timbre_worker)
+            return proc
+        except Exception:
+            return None
+
+    def _close_timbre_worker(self) -> None:
+        proc = self.__dict__.pop("_timbre_proc", None)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _split_qwen_chunks(text: str, max_chars: int) -> List[str]:
+        """Режет длинный абзац по предложениям на сбалансированные куски <= max_chars (без коротких хвостов)."""
+        s = text.strip()
+        if len(s) <= max_chars:
+            return [s]
+        raw_sents = [p.strip() for p in re.split(r"(?<=[.!?…])\s+", s) if p.strip()]
+        units = []
+        for sent in raw_sents:
+            if len(sent) <= max_chars:
+                units.append(sent)
+                continue
+            cur = sent
+            while len(cur) > max_chars:
+                mid = min(max_chars, len(cur) // 2)
+                cands = [m.end() for m in re.finditer(r"[,;:]\s+|\s+[-–]\s+", cur) if m.end() <= max_chars and m.end() >= max_chars // 3]
+                cut = min(cands, key=lambda c: abs(c - mid)) if cands else max_chars
+                units.append(cur[:cut].strip())
+                cur = cur[cut:].strip()
+            if cur:
+                units.append(cur)
+        if len(units) <= 1:
+            return units
+        groups, cur = [], ""
+        for u in units:
+            nxt = (cur + " " + u) if cur else u
+            if cur and len(nxt) > max_chars:
+                groups.append(cur)
+                cur = u
+            else:
+                cur = nxt
+        if cur:
+            groups.append(cur)
+        n = len(groups)
+        if n <= 1:
+            return groups
+        target = len(s) / n
+        bal, i = [], 0
+        for g in range(n):
+            left_groups = n - g - 1
+            cur = units[i]
+            i += 1
+            while i < len(units) - left_groups:
+                nxt = cur + " " + units[i]
+                if len(nxt) > max_chars:
+                    break
+                if abs(len(nxt) - target) <= abs(len(cur) - target):
+                    cur = nxt
+                    i += 1
+                else:
+                    break
+            bal.append(cur)
+        while i < len(units):
+            bal[-1] = bal[-1] + " " + units[i]
+            i += 1
+        return bal
+
+    @staticmethod
+    def _trim_chunk_edges(x: np.ndarray, sr: int, max_pad_s: float = 0.04, thr: float = 0.015,
+                          min_run_ms: int = 40) -> np.ndarray:
+        """Подрезает тишину и короткие стартовые/финальные щелчки по краям куска, плавный Hann-фейд 25 мс."""
+        arr = np.asarray(x, dtype=np.float32)
+        if arr.size < sr * 0.2:
+            return arr
+        win = int(sr * 0.01)
+        n = arr.size // win
+        if n < 5:
+            return arr
+        rms = np.sqrt(np.mean(arr[:n * win].reshape(n, win) ** 2, axis=1))
+        min_run = max(1, min_run_ms // 10)
+        mask = rms > thr
+        hits, run = [], 0
+        for i, v in enumerate(mask):
+            if v:
+                run += 1
+                if run >= min_run:
+                    hits.append(i)
+            else:
+                run = 0
+        if hits:
+            first_idx = hits[0] - min_run + 1
+            last_idx = hits[-1]
+        else:
+            idx = np.where(rms > 0.005)[0]
+            if idx.size == 0:
+                return arr
+            first_idx, last_idx = int(idx[0]), int(idx[-1])
+        pad_lead = int(0.03 * sr)
+        pad_tail = int(max_pad_s * sr)
+        a = max(0, first_idx * win - pad_lead)
+        b = min(arr.size, (last_idx + 1) * win + pad_tail)
+        out = arr[a:b].copy()
+        fade = min(int(sr * 0.025), out.size // 4)
+        if fade > 0:
+            ramp = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, fade, dtype=np.float32))
+            out[:fade] *= ramp
+            out[-fade:] *= ramp[::-1]
+        return out
+
+    @staticmethod
+    def _clean_pause_clicks(x: np.ndarray, sr: int, max_blip_ms: int = 95, max_blip_rms: float = 0.022,
+                            sil_thr: float = 0.0015, min_sil_ms: int = 55) -> np.ndarray:
+        """Глушит короткие изолированные щелчки/призвуки (<=95 мс, тихие) внутри пауз Qwen."""
+        arr = np.asarray(x, dtype=np.float32).copy()
+        win = int(sr * 0.01)
+        n = arr.size // win
+        if n < 10:
+            return arr
+        rms = np.sqrt(np.mean(arr[:n * win].reshape(n, win) ** 2, axis=1))
+        active = rms > sil_thr
+        max_len = max(1, max_blip_ms // 10)
+        min_sil = max(1, min_sil_ms // 10)
+        fade = max(1, int(sr * 0.015))
+        i = 0
+        while i < n:
+            if not active[i]:
+                i += 1
+                continue
+            j = i
+            while j < n and active[j]:
+                j += 1
+            dur = j - i
+            peak_rms = float(np.max(rms[i:j]))
+            left_sil = (i == 0) or (not np.any(active[max(0, i - min_sil):i]))
+            right_sil = (j == n) or (not np.any(active[j:min(n, j + min_sil)]))
+            if dur <= max_len and peak_rms < max_blip_rms and left_sil and right_sil:
+                s0 = max(0, i * win)
+                s1 = min(arr.size, j * win)
+                if s1 > s0:
+                    f = min(fade, s0, arr.size - s1)
+                    if f > 0:
+                        ramp = 0.5 + 0.5 * np.cos(np.linspace(0.0, np.pi, f, dtype=np.float32))
+                        arr[s0 - f:s0] *= ramp
+                        arr[s1:s1 + f] *= ramp[::-1]
+                    arr[s0:s1] = 0.0
+            i = j
+        return arr
+
+    def _timbre_sims(self, x: np.ndarray, voice: str, prev_wav: Optional[str] = None) -> Tuple[Dict[str, float], Dict[str, float]]:
+        if len(x) < self.sample_rate * getattr(config, "QWEN_TIMBRE_MIN_SEC", 1.5):
+            return {}, {}
+        info = self.voice_info(voice)
+        ref_wav = info.get("ref_wav") or ""
+        base_id = info.get("mood_of")
+        base_wav = self.voice_info(base_id).get("ref_wav") if base_id else ""
+        refs = {}
+        if ref_wav and os.path.exists(ref_wav):
+            refs["ref"] = ref_wav
+        if base_wav and os.path.exists(base_wav) and base_wav != ref_wav:
+            refs["base"] = base_wav
+        if prev_wav and os.path.exists(prev_wav):
+            refs["prev"] = prev_wav
+        if not refs:
+            return {}, {}
+        proc = self._get_timbre_worker()
+        if proc is None:
+            return {}, {}
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(suffix=".wav")
+            os.close(fd)
+            sf.write(tmp_path, np.asarray(x, dtype=np.float32), self.sample_rate)
+            proc.stdin.write(json.dumps({
+                "wav": tmp_path, "refs": refs, "window_sec": 5.0, "step_sec": 3.0,
+            }, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            resp = json.loads(proc.stdout.readline() or "{}")
+            sims = resp.get("sims") if isinstance(resp.get("sims"), dict) else {}
+            min_sims = resp.get("min_sims") if isinstance(resp.get("min_sims"), dict) else {}
+            return sims, min_sims
+        except Exception:
+            self._close_timbre_worker()
+            return {}, {}
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    def _qwen_problems(self, x: np.ndarray, voice: str, prev_f0: Optional[float] = None,
+                       prev_wav: Optional[str] = None) -> List[Tuple[str, float]]:
+        """Беды дубля Qwen: обрыв, высота (образец/база/стык), тембр (общий/оконный/стык); пусто: чисто."""
+        sr, out = self.sample_rate, []
+        if len(x) > sr * 0.3:
+            tail = x[-int(sr * 0.05):]
+            db = 20 * np.log10(np.sqrt(np.mean(tail * tail)) + 1e-12)
+            if db > config.QWEN_TAIL_MAX_DB:
+                out.append(("обрыв конца", float(db)))
+        ref, f0 = self._ref_f0(voice), self._median_f0(x, sr, voice)
+        if ref and f0:
+            st = 12 * np.log2(f0 / ref)
+            if st > config.QWEN_F0_UP_ST or st < -config.QWEN_F0_DOWN_ST:
+                out.append(("высота", float(st)))
+        info = self.voice_info(voice)
+        base_id = info.get("mood_of")
+        if base_id and f0:
+            base_f0 = self._ref_f0(base_id)
+            if base_f0:
+                st_base = 12 * np.log2(f0 / base_f0)
+                if st_base > config.QWEN_BASE_F0_UP_ST or st_base < -config.QWEN_BASE_F0_DOWN_ST:
+                    out.append(("высота базы", float(st_base)))
+        if prev_f0 and f0:
+            st_prev = 12 * np.log2(f0 / prev_f0)
+            if abs(st_prev) > getattr(config, "QWEN_CHUNK_F0_MAX_ST", 2.5):
+                out.append(("стык высота", float(st_prev)))
+        sims, min_sims = self._timbre_sims(x, voice, prev_wav=prev_wav)
+        if "ref" in sims and sims["ref"] < getattr(config, "QWEN_TIMBRE_MIN_REF", 0.60):
+            out.append(("тембр", float(sims["ref"])))
+        if "base" in sims and sims["base"] < getattr(config, "QWEN_TIMBRE_MIN_BASE", 0.52):
+            out.append(("тембр базы", float(sims["base"])))
+        if "prev" in sims and sims["prev"] < getattr(config, "QWEN_CHUNK_TIMBRE_MIN", 0.70):
+            out.append(("стык тембр", float(sims["prev"])))
+        if "ref" in min_sims and min_sims["ref"] < getattr(config, "QWEN_TIMBRE_WIN_MIN_REF", 0.56):
+            out.append(("дрейф тембра", float(min_sims["ref"])))
+        if "base" in min_sims and min_sims["base"] < getattr(config, "QWEN_TIMBRE_WIN_MIN_BASE", 0.48):
+            out.append(("дрейф базы", float(min_sims["base"])))
+        if "head" in min_sims and min_sims["head"] < getattr(config, "QWEN_TIMBRE_WIN_MIN_HEAD", 0.65):
+            out.append(("смена голоса", float(min_sims["head"])))
+        return out
+
+    @staticmethod
+    def _badness(problems: List[Tuple[str, float]]) -> float:
+        """Чем больше, тем хуже: обрыв хуже любой высоты/тембра."""
+        total = 0.0
+        for p, v in problems:
+            if p == "обрыв конца":
+                total += 100.0
+            elif p == "стык тембр":
+                total += max(0.0, 0.80 - v) * 25.0
+            elif p in ("тембр", "тембр базы", "дрейф тембра", "дрейф базы", "смена голоса"):
+                total += max(0.0, 0.72 - v) * 20.0
+            else:
+                total += abs(v)
+        return total
+
     def _qwen_k(self, voice: str) -> float:
-        return float(getattr(config, "QWEN_TEMPO", {}).get(voice, 1.0))
+        info = self.voice_info(voice)
+        return float(getattr(config, "QWEN_TEMPO", {}).get(info.get("mood_of", voice), 1.0))
 
     def _post_ref(self, audio: torch.Tensor, voice: str, engine: str = "espeech") -> torch.Tensor:
-        """Реплика с ноутбука: хвост, темп голоса Qwen (только звук Qwen: ESpeech уже в темпе рассказчика),
-        эффект голоса, громкость голоса по записи."""
+        """Реплика с ноутбука: очистка щелчков в паузах Qwen, хвост, темп голоса Qwen, эффект, громкость."""
+        if engine == "qwen" and audio.numel() > self.sample_rate // 5:
+            cleaned = self._clean_pause_clicks(audio.detach().cpu().numpy(), self.sample_rate)
+            audio = torch.from_numpy(np.ascontiguousarray(cleaned, dtype=np.float32))
         audio = self._trim_trailing_noise(audio)
         if engine == "qwen":
             k = self._qwen_k(voice)

@@ -97,5 +97,65 @@ if os.path.exists(ch_real):
     check("real Chekhov file line 19 not narrator", not r_19_bad)
     check("real Chekhov file line 54 split ok", r_54_ok)
 
+
+# 9. Якорь тембра Qwen по книге
+check("config.QWEN_BOOK_F0_MAX_ST > 0", getattr(config, "QWEN_BOOK_F0_MAX_ST", 0) > 0)
+check("config.QWEN_BOOK_TIMBRE_MIN > 0", getattr(config, "QWEN_BOOK_TIMBRE_MIN", 0) > 0)
+
+import numpy as np
+from src.tts_engine import TTSEngine
+
+eng = TTSEngine.__new__(TTSEngine)
+eng.sample_rate = 48000
+eng.voice_info = lambda v: {"gender": "male", "ref_wav": ""}
+eng._ref_f0 = lambda v: 130.0
+eng._median_f0 = lambda x, sr, v: 170.0
+eng._timbre_sims = lambda x, v, prev_wav=None, book_wav=None: ({"book": 0.45}, {})
+zeros = np.zeros(48000 * 2, dtype=np.float32)
+probs = eng._qwen_problems(zeros, "wtc_foltest", book_f0=130.0, book_wav="dummy.wav")
+p_names = [p[0] for p in probs]
+check("_qwen_problems flags book F0 drift", "якорь высота" in p_names, str(probs))
+check("_qwen_problems flags book timbre drift", "якорь тембр" in p_names, str(probs))
+check("_badness scores book timbre > 0", eng._badness([("якорь тембр", 0.45)]) > 0)
+
+eng._median_f0 = lambda x, sr, v: 132.0
+eng._timbre_sims = lambda x, v, prev_wav=None, book_wav=None: ({"book": 0.80}, {})
+probs_ok = eng._qwen_problems(zeros, "wtc_foltest", book_f0=130.0, book_wav="dummy.wav")
+check("_qwen_problems clean when matching book anchor", not probs_ok, str(probs_ok))
+
+# 10. Пресеты категорий голосов в web.py (изолированно от data/web_state.json)
+import web
+orig_save = web.save_state
+orig_dis = set(web.state["disabled_subgroups"])
+orig_exc = set(web.state["excluded"])
+try:
+    web.save_state = lambda: None
+    client = web.app.test_client()
+    r_bad = client.post("/voice_preset/unknown_xyz").get_json()
+    check("invalid voice_preset rejected", not r_bad.get("ok"), str(r_bad))
+
+    r_live = client.post("/voice_preset/live_qwen").get_json()
+    check("live_qwen ok", bool(r_live.get("ok")), str(r_live))
+    dis = set(r_live.get("disabled_subgroups") or [])
+    check("live_qwen disables silero and silero_cis", {"silero", "silero_cis"}.issubset(dis), str(dis))
+    check("live_qwen enables witcher/narrators/custom",
+          not ({"witcher", "narrators", "custom"} & dis), str(dis))
+
+    r_all = client.post("/voice_preset/all_voices").get_json()
+    check("all_voices ok and clears disabled_subgroups",
+          r_all.get("ok") and not r_all.get("disabled_subgroups") and not r_all.get("excluded"),
+          str(r_all))
+
+    html = client.get("/").get_data(as_text=True)
+    check("HTML has btnPresetLiveQwen", "btnPresetLiveQwen" in html)
+    check("HTML has btnPresetAllVoices", "btnPresetAllVoices" in html)
+    check("HTML has applyVoicePreset", "applyVoicePreset" in html)
+finally:
+    web.state["disabled_subgroups"].clear()
+    web.state["disabled_subgroups"].update(orig_dis)
+    web.state["excluded"].clear()
+    web.state["excluded"].update(orig_exc)
+    web.save_state = orig_save
+
 print(f"\ncheck_quality_fixes: {'FAIL ' + str(failures) if failures else 'ALL OK'}")
 sys.exit(1 if failures else 0)

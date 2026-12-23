@@ -837,10 +837,18 @@ HTML_TEMPLATE = """
                 </div>
                 <span class="badge-engine {{ voices[narrator].engine }}">{{ voice_groups[voices[narrator].group].name }}</span>
             </div>
-            <p class="hint" style="margin-bottom: 14px;">
+            <p class="hint" style="margin-bottom: 10px;">
                 Галочка: голос участвует в автоматической раздаче персонажам. Главным героям достаются самые непохожие голоса.
                 Все голоса работают без интернета.
             </p>
+            <div class="row" style="gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+                <button type="button" class="btn-action-small" id="btnPresetLiveQwen"
+                        onclick="applyVoicePreset('live_qwen')"
+                        title="Отключить монотонные Silero и СНГ, оставить живые голоса Qwen">&#9733; Только живые (Qwen)</button>
+                <button type="button" class="btn-action-small" id="btnPresetAllVoices"
+                        onclick="applyVoicePreset('all_voices')"
+                        title="Включить обратно все категории голосов">&#8634; Включить все категории</button>
+            </div>
 
             {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
             <details class="engine-group {{ 'cat-disabled' if sgid in disabled_subgroups }}" data-subgroup="{{ sgid }}" {{ 'open' if sgid == 'silero' }}>
@@ -1922,6 +1930,45 @@ HTML_TEMPLATE = """
                 })
                 .catch(err => {
                     alert('Не удалось переключить категорию: ' + (err && err.message ? err.message : err));
+                });
+        }
+
+        function applyVoicePreset(presetId) {
+            fetch('/voice_preset/' + encodeURIComponent(presetId), { method: 'POST' })
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.ok) {
+                        alert(data.error || 'Не удалось применить пресет голосов');
+                        return;
+                    }
+                    const disabledSet = new Set(data.disabled_subgroups || []);
+                    const excludedSet = new Set(data.excluded || []);
+                    VOICE_CATALOG_GROUPS.forEach(sgObj => {
+                        const sgid = sgObj.id;
+                        const enabled = !disabledSet.has(sgid);
+                        const details = document.querySelector('details.engine-group[data-subgroup="' + sgid + '"]');
+                        const btn = document.getElementById('cat-toggle-' + sgid);
+                        const offBadge = document.getElementById('sg-off-' + sgid);
+                        if (btn) btn.classList.toggle('on', enabled);
+                        if (details) details.classList.toggle('cat-disabled', !enabled);
+                        if (offBadge) offBadge.style.display = enabled ? 'none' : '';
+                        if (Array.isArray(sgObj.voices)) {
+                            sgObj.voices.forEach(v => {
+                                const item = document.getElementById('voice-' + v.id);
+                                const vbtn = document.getElementById('toggle-' + v.id);
+                                const off = excludedSet.has(v.id);
+                                if (item) item.classList.toggle('disabled', off);
+                                if (vbtn) vbtn.classList.toggle('on', !off);
+                            });
+                        }
+                        sgState[sgid] = enabled;
+                    });
+                    saveCastingFilterState();
+                    syncFilterControlsUI();
+                    refreshCastingUI();
+                })
+                .catch(err => {
+                    alert('Не удалось применить пресет голосов: ' + (err && err.message ? err.message : err));
                 });
         }
 
@@ -3126,6 +3173,33 @@ def toggle_subgroup(sgid):
         ok=True,
         subgroup=sgid,
         enabled=enabled,
+        disabled_subgroups=sorted(state["disabled_subgroups"]),
+        excluded=sorted(state["excluded"]),
+    )
+
+
+@app.route('/voice_preset/<preset_id>', methods=['POST'])
+def voice_preset(preset_id):
+    if preset_id == "live_qwen":
+        if not any(info.get("qwen") for info in config.VOICE_CATALOG.values()):
+            return jsonify(ok=False, error="В каталоге нет голосов Qwen")
+        for sgid in ("silero", "silero_cis"):
+            if sgid in config.VOICE_SUBGROUPS:
+                state["disabled_subgroups"].add(sgid)
+                auto_vids = [v for v in config.voices_in_subgroup(sgid) if config.VOICE_CATALOG[v].get("auto_cast", True)]
+                state["excluded"].update(auto_vids)
+        for sgid in ("witcher", "narrators", "custom"):
+            if sgid in config.VOICE_SUBGROUPS:
+                state["disabled_subgroups"].discard(sgid)
+                state["excluded"].difference_update(config.voices_in_subgroup(sgid))
+    elif preset_id == "all_voices":
+        state["disabled_subgroups"].clear()
+        state["excluded"].clear()
+    else:
+        return jsonify(ok=False, error="Неизвестный пресет голосов")
+    return jsonify(
+        ok=True,
+        preset=preset_id,
         disabled_subgroups=sorted(state["disabled_subgroups"]),
         excluded=sorted(state["excluded"]),
     )

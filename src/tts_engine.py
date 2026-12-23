@@ -723,17 +723,23 @@ class TTSEngine:
                 for p, v in probs
             )
 
+        book_anchor = self.__dict__.get("_qwen_book_anchors", {}).get(voice)
+        book_f0 = book_anchor["f0"] if book_anchor else None
+        book_wav = book_anchor["wav"] if book_anchor else None
+
         def _synth_checked(req_body: dict, label: str, base_seed: int, prev_f0=None, prev_wav=None):
             x, eng = self._espeech_call(req_body, voice)
             if eng == "qwen" and config.QWEN_CHECK_TRIES:
-                bad = self._qwen_problems(x, voice, prev_f0=prev_f0, prev_wav=prev_wav)
+                bad = self._qwen_problems(x, voice, prev_f0=prev_f0, prev_wav=prev_wav,
+                                          book_f0=book_f0, book_wav=book_wav)
                 for k in range(1, config.QWEN_CHECK_TRIES + 1):
                     if not bad:
                         break
                     y, eng2 = self._espeech_call(dict(req_body, seed=base_seed + k), voice)
                     if eng2 != "qwen":
                         break
-                    bad2 = self._qwen_problems(y, voice, prev_f0=prev_f0, prev_wav=prev_wav)
+                    bad2 = self._qwen_problems(y, voice, prev_f0=prev_f0, prev_wav=prev_wav,
+                                               book_f0=book_f0, book_wav=book_wav)
                     print(f"  [Qwen] {voice}: {_fmt_probs(bad)}, дубль {k + 1}: {_fmt_probs(bad2) or 'чисто'} | {label[:60]}", flush=True)
                     if self._badness(bad2) < self._badness(bad):
                         x, bad = y, bad2
@@ -782,6 +788,8 @@ class TTSEngine:
         if attempt:
             body["seed"] = attempt
         x, engine = _synth_checked(body, text, 1000 * (attempt + 1))
+        if qwen and engine == "qwen":
+            self._save_book_anchor(voice, x)
         self.last_engine = engine
         return self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, engine)
 
@@ -857,7 +865,41 @@ class TTSEngine:
         except Exception:
             return None
 
+    def _cleanup_book_anchors(self) -> None:
+        anchors = self.__dict__.pop("_qwen_book_anchors", None) or {}
+        for info in anchors.values():
+            p = info.get("wav")
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    def _save_book_anchor(self, voice: str, x: np.ndarray) -> None:
+        anchors = self.__dict__.setdefault("_qwen_book_anchors", {})
+        if voice in anchors:
+            return
+        arr = np.asarray(x, dtype=np.float32)
+        if len(arr) < self.sample_rate * getattr(config, "QWEN_TIMBRE_MIN_SEC", 1.5):
+            return
+        f0 = self._median_f0(arr, self.sample_rate, voice)
+        fd, path = tempfile.mkstemp(prefix="lenin_book_anchor_", suffix=".wav")
+        os.close(fd)
+        try:
+            sf.write(path, arr, self.sample_rate)
+            anchors[voice] = {"f0": f0, "wav": path}
+            if not self.__dict__.get("_book_anchor_atexit"):
+                self._book_anchor_atexit = True
+                atexit.register(self._cleanup_book_anchors)
+        except Exception:
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
     def _close_timbre_worker(self) -> None:
+        self._cleanup_book_anchors()
         proc = self.__dict__.pop("_timbre_proc", None)
         if proc is not None and proc.poll() is None:
             try:
@@ -1007,7 +1049,8 @@ class TTSEngine:
             i = j
         return arr
 
-    def _timbre_sims(self, x: np.ndarray, voice: str, prev_wav: Optional[str] = None) -> Tuple[Dict[str, float], Dict[str, float]]:
+    def _timbre_sims(self, x: np.ndarray, voice: str, prev_wav: Optional[str] = None,
+                     book_wav: Optional[str] = None) -> Tuple[Dict[str, float], Dict[str, float]]:
         if len(x) < self.sample_rate * getattr(config, "QWEN_TIMBRE_MIN_SEC", 1.5):
             return {}, {}
         info = self.voice_info(voice)
@@ -1021,6 +1064,8 @@ class TTSEngine:
             refs["base"] = base_wav
         if prev_wav and os.path.exists(prev_wav):
             refs["prev"] = prev_wav
+        if book_wav and os.path.exists(book_wav) and book_wav != prev_wav:
+            refs["book"] = book_wav
         if not refs:
             return {}, {}
         proc = self._get_timbre_worker()
@@ -1050,7 +1095,8 @@ class TTSEngine:
                     pass
 
     def _qwen_problems(self, x: np.ndarray, voice: str, prev_f0: Optional[float] = None,
-                       prev_wav: Optional[str] = None) -> List[Tuple[str, float]]:
+                       prev_wav: Optional[str] = None, book_f0: Optional[float] = None,
+                       book_wav: Optional[str] = None) -> List[Tuple[str, float]]:
         """Беды дубля Qwen: обрыв, высота (образец/база/стык), тембр (общий/оконный/стык); пусто: чисто."""
         sr, out = self.sample_rate, []
         if len(x) > sr * 0.3:
@@ -1075,13 +1121,19 @@ class TTSEngine:
             st_prev = 12 * np.log2(f0 / prev_f0)
             if abs(st_prev) > getattr(config, "QWEN_CHUNK_F0_MAX_ST", 2.5):
                 out.append(("стык высота", float(st_prev)))
-        sims, min_sims = self._timbre_sims(x, voice, prev_wav=prev_wav)
+        if book_f0 and f0:
+            st_book = 12 * np.log2(f0 / book_f0)
+            if abs(st_book) > getattr(config, "QWEN_BOOK_F0_MAX_ST", 3.5):
+                out.append(("якорь высота", float(st_book)))
+        sims, min_sims = self._timbre_sims(x, voice, prev_wav=prev_wav, book_wav=book_wav)
         if "ref" in sims and sims["ref"] < getattr(config, "QWEN_TIMBRE_MIN_REF", 0.60):
             out.append(("тембр", float(sims["ref"])))
         if "base" in sims and sims["base"] < getattr(config, "QWEN_TIMBRE_MIN_BASE", 0.52):
             out.append(("тембр базы", float(sims["base"])))
         if "prev" in sims and sims["prev"] < getattr(config, "QWEN_CHUNK_TIMBRE_MIN", 0.70):
             out.append(("стык тембр", float(sims["prev"])))
+        if "book" in sims and sims["book"] < getattr(config, "QWEN_BOOK_TIMBRE_MIN", 0.62):
+            out.append(("якорь тембр", float(sims["book"])))
         if "ref" in min_sims and min_sims["ref"] < getattr(config, "QWEN_TIMBRE_WIN_MIN_REF", 0.56):
             out.append(("дрейф тембра", float(min_sims["ref"])))
         if "base" in min_sims and min_sims["base"] < getattr(config, "QWEN_TIMBRE_WIN_MIN_BASE", 0.48):
@@ -1099,7 +1151,7 @@ class TTSEngine:
                 total += 100.0
             elif p == "стык тембр":
                 total += max(0.0, 0.80 - v) * 25.0
-            elif p in ("тембр", "тембр базы", "дрейф тембра", "дрейф базы", "смена голоса"):
+            elif p in ("тембр", "тембр базы", "дрейф тембра", "дрейф базы", "смена голоса", "якорь тембр"):
                 total += max(0.0, 0.72 - v) * 20.0
             else:
                 total += abs(v)

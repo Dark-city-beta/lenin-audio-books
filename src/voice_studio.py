@@ -299,9 +299,32 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             m = analyze_clip_metrics(full_arr[i0:i1], 16000)
             rec = dict(c, **m)
             scored.append(rec)
-        # Отбираем до 80 лучших по чистоте
+        # Равномерный отбор клипов по всей длине записи: 150 для длинных книг, 80 для коротких окон
         scored.sort(key=lambda r: (r["quality_score"], 1 if r["text"].endswith((".", "!", "?", "…")) else 0), reverse=True)
-        scored = scored[:80]
+        clip_limit = 150 if (not max_min or max_min >= 30) else 80
+        if len(scored) > clip_limit:
+            max_end = max((r.get("end", 0.0) for r in scored), default=0.0) or 1.0
+            n_bins = 10
+            bins = [[] for _ in range(n_bins)]
+            for r in scored:
+                bi = min(n_bins - 1, int(max(0.0, r.get("start", 0.0)) / max_end * n_bins))
+                bins[bi].append(r)
+            picked = []
+            picked_ids = set()
+            per_bin = max(1, clip_limit // n_bins)
+            for b in bins:
+                for r in b[:per_bin]:
+                    picked.append(r)
+                    picked_ids.add(id(r))
+            if len(picked) < clip_limit:
+                for r in scored:
+                    if id(r) not in picked_ids:
+                        picked.append(r)
+                        if len(picked) >= clip_limit:
+                            break
+            scored = picked[:clip_limit]
+        else:
+            scored = scored[:clip_limit]
 
         manifest = []
         clip_map = {}
@@ -336,7 +359,10 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             )
             if r_ec.returncode == 0 and os.path.exists(ec_out):
                 ec_data = _read_json(ec_out, {})
-                for cl in (ec_data.get("clusters") or [])[:max_clusters]:
+                ec_list = ec_data.get("clusters") or []
+                if max_clusters and max_clusters > 0:
+                    ec_list = ec_list[:max_clusters]
+                for cl in ec_list:
                     members = []
                     for mem in cl.get("members") or []:
                         if mem["id"] in clip_map:
@@ -355,7 +381,10 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             for rec in clip_map.values():
                 b = int(rec["f0_hz"] // 25) * 25
                 buckets.setdefault(b, []).append(rec)
-            for b in sorted(buckets.keys())[:max_clusters]:
+            b_keys = sorted(buckets.keys())
+            if max_clusters and max_clusters > 0:
+                b_keys = b_keys[:max_clusters]
+            for b in b_keys:
                 ms = sorted(buckets[b], key=lambda m: m["quality_score"], reverse=True)[:5]
                 clusters.append(ms)
 
@@ -407,7 +436,7 @@ def start_parse_job(
     source_path: str,
     start_min: float = 0.0,
     max_min: float = 15.0,
-    max_clusters: int = 12,
+    max_clusters: int = 0,
     precreated_sid: Optional[str] = None,
 ) -> str:
     if not os.path.exists(source_path):
@@ -434,7 +463,7 @@ def start_parse_job(
     })
     t = threading.Thread(
         target=_run_parse_session,
-        args=(sid, source_path, float(start_min or 0), float(max_min or 0), int(max_clusters or 12)),
+        args=(sid, source_path, float(start_min or 0), float(max_min or 0), int(max_clusters or 0)),
         daemon=True,
     )
     t.start()
@@ -574,6 +603,26 @@ def test_clone_clip(sid: str, clip_id: str, ref_text: str, test_text: str, engin
     }
 
 
+def rename_cluster(sid: str, cluster_id: int, label: str) -> Dict:
+    """Сохраняет пользовательскую подпись кластера (например: Граф Девиль, весёлый алкаш) в session.json."""
+    sdir = _session_dir(sid)
+    sess_path = os.path.join(sdir, "session.json")
+    if not os.path.exists(sess_path):
+        return {"ok": False, "error": "Сессия не найдена"}
+    sess = _read_json(sess_path, {})
+    clean = str(label or "").strip()[:80]
+    found = False
+    for cl in sess.get("clusters") or []:
+        if int(cl.get("id", -1)) == int(cluster_id):
+            cl["custom_label"] = clean
+            found = True
+            break
+    if not found:
+        return {"ok": False, "error": "Кластер не найден"}
+    _write_json(sess_path, sess)
+    return {"ok": True, "session_id": sid, "cluster_id": int(cluster_id), "custom_label": clean}
+
+
 def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
     """Сохраняет клип в assets/voices_ref/custom_<id>.wav, регистрирует в custom_voices.json и делает сэмпл."""
     sdir = _session_dir(sid)
@@ -608,13 +657,14 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
         "gender": payload.get("gender", "male"),
         "f0": payload.get("f0", 120),
         "subgroup": payload.get("subgroup", "custom"),
-        "engine_mode": payload.get("engine_mode", "espeech"),
+        "engine_mode": payload.get("engine_mode") or "qwen",
         "ref_wav": dest_name,
         "ref_text": payload.get("ref_text"),
         "fallback": payload.get("fallback"),
         "desc": payload.get("desc") or "Пользовательский голос из аудиокниги",
         "sample_text": payload.get("sample_text") or payload.get("ref_text") or "",
         "roles": payload.get("roles") or [],
+        "tags": config.normalize_tags(payload.get("tags")),
     }
     try:
         reg = config.register_custom_voice(spec)

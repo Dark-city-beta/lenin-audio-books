@@ -207,21 +207,25 @@ def run_pipeline(
             except Exception as e:
                 report("roles", f"  [LLM] Не удалось уточнить разметку: {e}")
 
-        # Типажи персонажей для автокастинга (правила + 1 запрос к LLM в hybrid)
+        # Типажи и теги характера персонажей для автокастинга (правила + 1 запрос к LLM в hybrid)
         char_roles = {}
+        char_traits = {}
         try:
-            from src.archetypes import classify_characters
-            char_roles = classify_characters(
+            from src.archetypes import profile_characters
+            char_roles, char_traits = profile_characters(
                 script, roster=roster, use_llm=(analysis_mode == "hybrid"), progress_callback=report
             )
-            if roster and char_roles:
+            if roster:
                 for _spk, _role in char_roles.items():
                     if _spk in roster:
                         roster[_spk]["role"] = _role
+                for _spk, _tr in char_traits.items():
+                    if _spk in roster and _tr:
+                        roster[_spk]["traits"] = _tr
         except Exception as e:
             report("roles", f"  [Типажи] Не удалось определить роли персонажей: {e}")
 
-        # Голоса: персонажи серии со своими прежними голосами, новым свободные с учётом допусков ролей
+        # Голоса: персонажи серии со своими прежними голосами, новым по ролям, тегам и LLM-режиссёру
         from src.casting import cast_voices
         cast_voices(
             script, narrator_voice, excluded_voices,
@@ -229,6 +233,9 @@ def run_pipeline(
             char_roles=char_roles,
             disabled_subgroups=disabled_subgroups,
             prefer_qwen=(synth == "espeech" and bool(moods)),
+            char_traits=char_traits,
+            use_llm_director=(analysis_mode == "hybrid"),
+            roster=roster,
         )
         if series_name:
             new = series_db.update(series_name, input_file, script, roster)

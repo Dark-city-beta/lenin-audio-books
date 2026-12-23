@@ -171,7 +171,15 @@ STUDIO_HTML = """<!DOCTYPE html>
                     <option value="0">Весь файл</option>
                 </select>
             </label>
-            <label class="hint">Макс. голосов: <input type="number" id="maxClusters" class="field" value="12" min="1" max="30" style="width:66px;"></label>
+            <label class="hint">Кол-во голосов:
+                <select id="maxClusters" class="field">
+                    <option value="0" selected>Авто (все)</option>
+                    <option value="10">до 10</option>
+                    <option value="20">до 20</option>
+                    <option value="30">до 30</option>
+                    <option value="50">до 50</option>
+                </select>
+            </label>
             <button type="button" class="btn btn-primary" id="btnStartParse" onclick="startParse()">▶ Разобрать аудиокнигу</button>
             <span id="parseMsg" class="hint"></span>
         </div>
@@ -203,6 +211,10 @@ STUDIO_HTML = """<!DOCTYPE html>
                     <span class="badge">{{ 'Муж' if info.gender == 'male' else 'Жен' }} · {{ info.f0 }} Гц</span>
                     <span class="badge">{{ voice_subgroups.get(info.subgroup, {}).get('short', info.subgroup) }}</span>
                     <span class="badge">{{ 'Qwen' if info.get('qwen') else 'ESpeech' }}</span>
+                    {% set vtags = voice_tags_map.get(vid, []) %}
+                    {% if vtags %}
+                    <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
+                    {% endif %}
                     <div class="hint mt8">{{ info.desc }}</div>
                     <audio controls src="/sample/{{ vid }}" style="max-width:340px;"></audio>
                 </div>
@@ -244,6 +256,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 <script>
 const SUBGROUPS = {{ subgroups_js|tojson }};
 const ROLES = {{ roles_js|tojson }};
+const TAG_GROUPS = {{ tag_groups_js|tojson }};
 const FALLBACK_VOICES = {{ fallbacks_js|tojson }};
 let curSrcMode = 'server';
 let curParentDir = '';
@@ -390,6 +403,54 @@ function qualityBadgeClass(label) {
     return 'badge bad';
 }
 
+function slugifyVoiceId(name) {
+    const map = {
+        а:'a',б:'b',в:'v',г:'g',д:'d',е:'e',ё:'e',ж:'zh',з:'z',и:'i',й:'y',к:'k',л:'l',м:'m',
+        н:'n',о:'o',п:'p',р:'r',с:'s',т:'t',у:'u',ф:'f',х:'h',ц:'ts',ч:'ch',ш:'sh',щ:'sch',
+        ъ:'',ы:'y',ь:'',э:'e',ю:'yu',я:'ya'
+    };
+    const low = String(name || '').toLowerCase();
+    let out = '';
+    for (let i = 0; i < low.length; i++) {
+        const ch = low[i];
+        if (map[ch] !== undefined) out += map[ch];
+        else if (/[a-z0-9]/.test(ch)) out += ch;
+        else out += '_';
+    }
+    out = out.replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 26);
+    return out ? ('usr_' + out) : '';
+}
+
+function onVoiceNameInput(key, val) {
+    const idEl = document.getElementById('vid-' + key);
+    if (!idEl || idEl.dataset.manual === '1') return;
+    const slug = slugifyVoiceId(val);
+    if (slug) idEl.value = slug;
+}
+
+function saveClusterLabel(sid, clusterId, label, clipKeys) {
+    fetch('/voice_studio/rename_cluster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, cluster_id: clusterId, label: label })
+    }).then(r => r.json()).then(d => {
+        const msg = document.getElementById('cl-msg-' + sid + '-' + clusterId);
+        if (msg) {
+            msg.textContent = d.ok ? 'Сохранено' : (d.error || 'Ошибка');
+            msg.style.color = d.ok ? 'var(--green)' : 'var(--red)';
+        }
+        if (d.ok && label && Array.isArray(clipKeys)) {
+            clipKeys.forEach(k => {
+                const nameEl = document.getElementById('vname-' + k);
+                if (nameEl) {
+                    nameEl.value = label;
+                    onVoiceNameInput(k, label);
+                }
+            });
+        }
+    }).catch(() => {});
+}
+
 function renderClusters(sess) {
     const card = document.getElementById('clustersCard');
     card.style.display = '';
@@ -397,16 +458,26 @@ function renderClusters(sess) {
     const box = document.getElementById('clustersBox');
     let html = '';
     sess.clusters.forEach(cl => {
+        const clipKeys = (cl.clips || []).map(c => sess.id + '_' + c.id);
+        const clLabel = cl.custom_label || '';
+        const clKeysJson = JSON.stringify(clipKeys).replace(/"/g, '&quot;');
         html += '<div class="cluster-card">';
-        html += '<div class="cluster-head"><div><b style="color:#fff;font-size:15px;">' + esc(cl.label) + '</b> '
+        html += '<div class="cluster-head" style="flex-wrap:wrap;gap:8px;"><div><b style="color:#fff;font-size:15px;">' + esc(cl.label) + '</b> '
             + '<span class="badge cyan">' + (cl.gender === 'male' ? 'Мужской' : 'Женский') + ' · ~' + cl.f0_hz + ' Гц</span> '
             + '<span class="' + qualityBadgeClass(cl.quality_label) + '">' + esc(cl.quality_label) + '</span> '
-            + '<span class="badge">клипов: ' + cl.count + '</span></div></div>';
+            + '<span class="badge">клипов: ' + cl.count + '</span></div>'
+            + '<div class="row" style="gap:6px;flex:1;min-width:240px;justify-content:flex-end;">'
+            + '<input class="field" style="flex:1;max-width:300px;" id="cl-note-' + esc(sess.id) + '-' + cl.id + '" value="' + esc(clLabel) + '" placeholder="Подпись для себя: Граф Девиль, Вицин, бабка..." onchange="saveClusterLabel(\\'' + esc(sess.id) + '\\', ' + cl.id + ', this.value, ' + clKeysJson + ')">'
+            + '<span class="hint" id="cl-msg-' + esc(sess.id) + '-' + cl.id + '"></span></div></div>';
         cl.clips.forEach(c => {
             const key = sess.id + '_' + c.id;
+            const defaultName = clLabel || ('Голос из ' + (sess.source_name || '').slice(0, 18));
             const sgOpts = SUBGROUPS.map(g => '<option value="' + esc(g.id) + '"' + (g.id === 'custom' ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('');
             const fbOpts = FALLBACK_VOICES.filter(f => f.gender === c.gender).map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
-            const roleChips = ROLES.map(r => '<button type="button" class="role-chip" data-role="' + esc(r.id) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(r.short) + '</button>').join('');
+            const roleChips = ROLES.map(r => '<button type="button" class="role-chip' + (r.id === 'human' ? ' on' : '') + '" data-role="' + esc(r.id) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(r.short) + '</button>').join('');
+            const tagGroupsHtml = TAG_GROUPS.map(tg => '<div class="row mt8" style="gap:4px;"><span class="hint" style="min-width:128px;">' + esc(tg.name) + ':</span>'
+                + tg.tags.map(t => '<button type="button" class="role-chip tag-chip" data-tag="' + esc(t) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(t) + '</button>').join('')
+                + '</div>').join('');
             html += '<div class="clip-card" id="clip-' + esc(key) + '">';
             html += '<div class="row" style="justify-content:space-between;">'
                 + '<div><span class="badge">' + esc(c.id) + '</span> '
@@ -423,14 +494,16 @@ function renderClusters(sess) {
                 + '</div><div id="clonebox-' + esc(key) + '" class="mt8"></div>';
             html += '<div class="add-form" id="addform-' + esc(key) + '">'
                 + '<div class="form-grid">'
-                + '<label class="hint">ID (латиница):<br><input class="field" style="width:100%;" id="vid-' + esc(key) + '" value="usr_' + esc((sess.id || '').slice(-4)) + '_' + esc((c.id || '').replace('cand_', '')) + '"></label>'
-                + '<label class="hint">Название:<br><input class="field" style="width:100%;" id="vname-' + esc(key) + '" value="Голос из ' + esc((sess.source_name || '').slice(0, 18)) + '"></label>'
+                + '<label class="hint">Название (например, Граф Девиль):<br><input class="field" style="width:100%;" id="vname-' + esc(key) + '" value="' + esc(defaultName) + '" oninput="onVoiceNameInput(\\'' + esc(key) + '\\', this.value)"></label>'
+                + '<label class="hint">ID (авто из названия):<br><input class="field" style="width:100%;" id="vid-' + esc(key) + '" value="' + esc(clLabel ? slugifyVoiceId(clLabel) : ('usr_' + (sess.id || '').slice(-4) + '_' + (c.id || '').replace('cand_', ''))) + '" oninput="this.dataset.manual=\\'1\\'"></label>'
                 + '<label class="hint">Пол:<br><select class="field" style="width:100%;" id="vgender-' + esc(key) + '"><option value="male"' + (c.gender === 'male' ? ' selected' : '') + '>Мужской</option><option value="female"' + (c.gender === 'female' ? ' selected' : '') + '>Женский</option></select></label>'
                 + '<label class="hint">Подгруппа:<br><select class="field" style="width:100%;" id="vsg-' + esc(key) + '">' + sgOpts + '</select></label>'
-                + '<label class="hint">Движок:<br><select class="field" style="width:100%;" id="veng-' + esc(key) + '"><option value="espeech">ESpeech</option><option value="qwen">Qwen (ru-stress)</option></select></label>'
+                + '<label class="hint">Движок:<br><select class="field" style="width:100%;" id="veng-' + esc(key) + '"><option value="qwen" selected>Qwen (ru-stress)</option><option value="espeech">ESpeech</option></select></label>'
                 + '<label class="hint">Запасной Silero:<br><select class="field" style="width:100%;" id="vfb-' + esc(key) + '">' + fbOpts + '</select></label>'
                 + '</div>'
-                + '<div class="mt8"><label class="hint">Описание:<br><input class="field" style="width:100%;" id="vdesc-' + esc(key) + '" value="Пользовательский голос (' + esc(sess.source_name) + ')"></label></div>'
+                + '<div class="mt8"><label class="hint">Описание для режиссёра кастинга:<br><input class="field" style="width:100%;" id="vdesc-' + esc(key) + '" value="Пользовательский голос (' + esc(sess.source_name) + ')" placeholder="Например: высокомерный аристократ, надменный чиновник"></label></div>'
+                + '<div class="mt8"><div class="hint" style="margin-bottom:4px;">Теги характера и амплуа:</div>' + tagGroupsHtml
+                + '<div class="mt8"><input class="field" style="width:100%;" id="vtags-custom-' + esc(key) + '" placeholder="Свои теги через запятую: графиня, вредная соседка, пожарный, весёлый алкаш"></div></div>'
                 + '<div class="row mt8"><span class="hint">Допуск автокастинга:</span>' + roleChips + '</div>'
                 + '<div class="row mt8"><button type="button" class="btn btn-primary" onclick="addVoiceToComplex(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', ' + c.f0_hz + ')">✓ Сохранить голос в комплекс</button>'
                 + '<span id="addmsg-' + esc(key) + '" class="hint"></span></div></div>';
@@ -469,7 +542,11 @@ function testClone(sid, clipId, mode) {
 function addVoiceToComplex(sid, clipId, f0) {
     const key = sid + '_' + clipId;
     const form = document.getElementById('addform-' + key);
-    const roles = Array.from(form.querySelectorAll('.role-chip.on')).map(b => b.dataset.role);
+    const roles = Array.from(form.querySelectorAll('.role-chip:not(.tag-chip).on')).map(b => b.dataset.role);
+    const presetTags = Array.from(form.querySelectorAll('.tag-chip.on')).map(b => b.dataset.tag);
+    const customTagsEl = document.getElementById('vtags-custom-' + key);
+    const customTags = customTagsEl ? customTagsEl.value.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const tags = presetTags.concat(customTags);
     const msg = document.getElementById('addmsg-' + key);
     msg.textContent = 'Сохраняю...';
     msg.style.color = 'var(--cyan)';
@@ -489,7 +566,8 @@ function addVoiceToComplex(sid, clipId, f0) {
             desc: document.getElementById('vdesc-' + key).value,
             ref_text: document.getElementById('ref-' + key).value,
             sample_text: document.getElementById('testtxt-' + key).value,
-            roles: roles
+            roles: roles,
+            tags: tags
         })
     }).then(r => r.json()).then(d => {
         if (!d.ok) { msg.textContent = d.error; msg.style.color = 'var(--red)'; return; }
@@ -548,6 +626,8 @@ def register_studio_routes(app, on_voice_deleted=None):
         custom = {vid: info for vid, info in config.VOICE_CATALOG.items() if info.get("custom")}
         subgroups_js = [{"id": k, "name": v["name"]} for k, v in config.VOICE_SUBGROUPS.items()]
         roles_js = [{"id": k, "short": v["short"]} for k, v in config.VOICE_ROLES.items()]
+        tag_groups_js = [{"id": k, "name": v["name"], "tags": list(v["tags"])} for k, v in config.VOICE_TAG_GROUPS.items()]
+        voice_tags_map = config.all_voice_tags()
         fallbacks_js = [
             {"id": vid, "name": info["name"], "gender": info["gender"]}
             for vid, info in config.VOICE_CATALOG.items()
@@ -561,6 +641,8 @@ def register_studio_routes(app, on_voice_deleted=None):
             sessions=voice_studio.list_sessions(),
             subgroups_js=subgroups_js,
             roles_js=roles_js,
+            tag_groups_js=tag_groups_js,
+            voice_tags_map=voice_tags_map,
             fallbacks_js=fallbacks_js,
         )
 
@@ -580,7 +662,7 @@ def register_studio_routes(app, on_voice_deleted=None):
                 path,
                 start_min=float(data.get("start_min") or 0),
                 max_min=float(data.get("max_min") or 15),
-                max_clusters=int(data.get("max_clusters") or 12),
+                max_clusters=int(data.get("max_clusters") or 0),
             )
             return jsonify(ok=True, session_id=sid)
         except Exception as e:
@@ -603,7 +685,7 @@ def register_studio_routes(app, on_voice_deleted=None):
                 dest,
                 start_min=float(request.form.get("start_min") or 0),
                 max_min=float(request.form.get("max_min") or 15),
-                max_clusters=int(request.form.get("max_clusters") or 12),
+                max_clusters=int(request.form.get("max_clusters") or 0),
                 precreated_sid=sid,
             )
             return jsonify(ok=True, session_id=sid)
@@ -656,6 +738,18 @@ def register_studio_routes(app, on_voice_deleted=None):
                 str(data.get("session_id") or ""),
                 str(data.get("clip_id") or ""),
                 data,
+            ))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/rename_cluster", methods=["POST"])
+    def vs_rename_cluster():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.rename_cluster(
+                str(data.get("session_id") or ""),
+                int(data.get("cluster_id") or 0),
+                str(data.get("label") or ""),
             ))
         except Exception as e:
             return jsonify(ok=False, error=str(e))

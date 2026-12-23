@@ -118,6 +118,45 @@ VOICE_ROLES = {
     "demon": {"name": "Демон / нежить / злодей / чудовище", "short": "Демон/монстр"},
 }
 VOICE_ROLES_FILE = os.path.join(DATA_DIR, "voice_roles.json")
+
+# --- Теги характера, возраста и амплуа голосов (для умного автокастинга и Студии голосов) ---
+VOICE_TAG_GROUPS = {
+    "age_timbre": {
+        "name": "Возраст и тембр",
+        "tags": ["молодой", "зрелый", "пожилой", "низкий", "высокий", "хриплый"],
+    },
+    "archetype": {
+        "name": "Социальный типаж",
+        "tags": ["аристократ", "чиновник", "военный", "простолюдин", "алкоголик", "бандит", "хитрец", "учёный", "соседка"],
+    },
+    "manner": {
+        "name": "Характер и подача",
+        "tags": ["высокомерный", "сварливый", "весёлый", "добрый", "грубый", "слащавый", "нервный", "спокойный"],
+    },
+}
+VOICE_TAGS = [t for g in VOICE_TAG_GROUPS.values() for t in g["tags"]]
+VOICE_META_FILE = os.path.join(DATA_DIR, "voice_meta.json")
+
+
+def normalize_tags(raw) -> list:
+    """Нормализует теги голоса (список или строка через запятую): lowercase, без дублей, до 20 шт."""
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        items = raw.split(",")
+    elif isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    else:
+        return []
+    out, seen = [], set()
+    for it in items:
+        t = str(it or "").strip().lower()[:40]
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+            if len(out) >= 20:
+                break
+    return out
 CUSTOM_VOICES_FILE = os.path.join(DATA_DIR, "custom_voices.json")
 VOICE_STUDIO_DIR = os.path.join(DATA_DIR, "voice_studio")
 
@@ -742,6 +781,197 @@ def save_voice_roles(vid: str, roles: list) -> list:
     return clean
 
 
+# --- Стартовые теги для всех 74 встроенных голосов (проверены на слух по эталонам) ---
+_DEFAULT_VOICE_TAGS = {
+    # Базовые Silero (5)
+    "eugene": ["зрелый", "низкий", "спокойный", "учёный"],
+    "aidar": ["молодой", "весёлый", "простолюдин"],
+    "baya": ["молодой", "добрый", "спокойный"],
+    "kseniya": ["молодой", "высокий", "спокойный", "учёный"],
+    "xenia": ["молодой", "спокойный", "добрый"],
+    # Базовые СНГ (29)
+    "ru_alexandr": ["зрелый", "спокойный", "учёный"],
+    "ru_bogdan": ["зрелый", "спокойный", "простолюдин"],
+    "ru_dmitriy": ["зрелый", "спокойный", "чиновник"],
+    "ru_eduard": ["зрелый", "спокойный", "военный"],
+    "ru_roman": ["зрелый", "низкий", "спокойный"],
+    "ru_marat": ["молодой", "высокий", "нервный", "простолюдин"],
+    "ru_safarhuja": ["зрелый", "низкий", "спокойный", "простолюдин"],
+    "ru_gamat": ["молодой", "высокий", "весёлый"],
+    "ru_sibday": ["молодой", "высокий", "простолюдин"],
+    "ru_kejilgan": ["зрелый", "спокойный", "добрый"],
+    "ru_miyau": ["молодой", "простолюдин", "весёлый"],
+    "ru_igor": ["молодой", "высокий", "хитрец", "нервный"],
+    "ru_aigul": ["зрелый", "низкий", "спокойный"],
+    "ru_albina": ["зрелый", "низкий", "военный", "спокойный"],
+    "ru_alfia": ["молодой", "добрый", "спокойный"],
+    "ru_alfia2": ["зрелый", "спокойный", "учёный"],
+    "ru_ekaterina": ["молодой", "высокий", "аристократ"],
+    "ru_vika": ["молодой", "весёлый", "добрый"],
+    "ru_karina": ["молодой", "высокий", "слащавый"],
+    "ru_kermen": ["зрелый", "спокойный", "чиновник"],
+    "ru_nurgul": ["зрелый", "низкий", "сварливый", "соседка"],
+    "ru_oksana": ["зрелый", "спокойный", "добрый"],
+    "ru_onaoy": ["молодой", "добрый", "спокойный"],
+    "ru_ramilia": ["зрелый", "низкий", "спокойный"],
+    "ru_saida": ["зрелый", "добрый", "спокойный"],
+    "ru_zara": ["зрелый", "высокомерный", "аристократ"],
+    "ru_zhadyra": ["зрелый", "низкий", "спокойный"],
+    "ru_zhazira": ["молодой", "высокий", "весёлый"],
+    "ru_zinaida": ["пожилой", "низкий", "соседка", "сварливый"],
+    # Рассказчики (2)
+    "wtc_narrator": ["зрелый", "низкий", "спокойный", "добрый"],
+    "pub_stanley": ["зрелый", "низкий", "аристократ", "спокойный", "весёлый"],
+    # Ведьмак и фэнтези-люди (6)
+    "wtc_geralt": ["зрелый", "низкий", "хриплый", "военный", "спокойный"],
+    "wtc_foltest": ["зрелый", "аристократ", "чиновник", "высокомерный", "весёлый"],
+    "wtc_krepp": ["зрелый", "учёный", "чиновник", "высокомерный", "нервный"],
+    "wtc_tchoon": ["пожилой", "простолюдин", "грубый", "весёлый", "сварливый"],
+    "wtc_soltys": ["пожилой", "простолюдин", "хитрец", "алкоголик", "хриплый"],
+    "pub_braum": ["зрелый", "низкий", "добрый", "весёлый", "военный"],
+    # Ведьмы, бабки, деды, гномы (5)
+    "wtc_mousesack": ["пожилой", "высокий", "учёный", "добрый", "весёлый"],
+    "wtc_babka": ["пожилой", "высокий", "соседка", "простолюдин", "сварливый"],
+    "pub_hazel": ["пожилой", "высокий", "соседка", "сварливый"],
+    "pub_sher": ["пожилой", "низкий", "добрый", "спокойный"],
+    "pub_grumpy": ["пожилой", "низкий", "сварливый", "грубый", "простолюдин"],
+    # Орки, гретчины, гоблины (9)
+    "grt_makari": ["высокий", "хитрец", "слащавый", "нервный"],
+    "grt_sluga": ["молодой", "высокий", "простолюдин", "нервный"],
+    "grt_makari2": ["высокий", "хитрец", "сварливый", "нервный"],
+    "ork_boy": ["низкий", "хриплый", "грубый", "сварливый", "бандит"],
+    "ork_goff": ["зрелый", "низкий", "грубый", "военный", "бандит"],
+    "ork_nozgrot": ["зрелый", "низкий", "грубый", "хитрец", "бандит"],
+    "pub_kuzya": ["весёлый", "простолюдин", "добрый"],
+    "pub_mutant": ["зрелый", "низкий", "грубый", "бандит"],
+    "pub_shrek": ["зрелый", "низкий", "сварливый", "грубый", "добрый"],
+    # Роботы, сервиторы, железяки (4)
+    "pub_jarvis": ["зрелый", "низкий", "учёный", "спокойный", "слащавый"],
+    "wh_magos": ["зрелый", "низкий", "учёный", "спокойный"],
+    "wh_titan": ["зрелый", "низкий", "военный", "спокойный"],
+    "wh_necron": ["низкий", "высокомерный", "спокойный"],
+    # Демоны, нежить и чудовища (4)
+    "wtc_nivellen": ["зрелый", "низкий", "хриплый", "грубый", "бандит"],
+    "pub_archaon": ["зрелый", "низкий", "высокомерный", "грубый"],
+    "pub_grim": ["зрелый", "низкий", "спокойный", "высокомерный"],
+    "wh_demon": ["низкий", "хриплый", "грубый", "высокомерный"],
+    # WH40k: Империум и Хаос (10)
+    "wh_astartes": ["зрелый", "низкий", "военный", "спокойный"],
+    "wh_officer": ["зрелый", "низкий", "военный", "чиновник", "спокойный"],
+    "wh_sergeant": ["зрелый", "высокий", "военный", "грубый", "нервный"],
+    "wh_commissar": ["зрелый", "хриплый", "военный", "чиновник", "грубый", "высокомерный"],
+    "wh_guard": ["молодой", "высокий", "военный", "нервный"],
+    "wh_guard_rough": ["зрелый", "хриплый", "военный", "простолюдин", "грубый"],
+    "wh_cultist": ["молодой", "высокий", "нервный", "слащавый"],
+    "wh_darkeldar": ["зрелый", "низкий", "аристократ", "слащавый", "высокомерный"],
+    "wh_sister": ["зрелый", "военный", "спокойный", "грубый"],
+    "wh_psyker": ["зрелый", "учёный", "нервный", "слащавый"],
+}
+for _vid, _info in VOICE_CATALOG.items():
+    _info["default_tags"] = list(_DEFAULT_VOICE_TAGS.get(_vid, []))
+
+_VOICE_META_CACHE = {"path": None, "mtime": None, "data": {}}
+
+
+def load_voice_meta_overrides() -> dict:
+    """Читает пользовательские теги/описания голосов из VOICE_META_FILE (кэш по mtime)."""
+    import json as _json
+    p = VOICE_META_FILE
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        _VOICE_META_CACHE.update(path=p, mtime=None, data={})
+        return {}
+    if _VOICE_META_CACHE["path"] == p and _VOICE_META_CACHE["mtime"] == mt:
+        return _VOICE_META_CACHE["data"]
+    out = {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            raw = _json.load(f)
+        if isinstance(raw, dict):
+            for vid, entry in raw.items():
+                if vid in VOICE_CATALOG and isinstance(entry, dict):
+                    rec = {}
+                    if "tags" in entry:
+                        rec["tags"] = normalize_tags(entry.get("tags"))
+                    if "desc" in entry and entry.get("desc") is not None:
+                        rec["desc"] = str(entry.get("desc")).strip()
+                    if "name" in entry and str(entry.get("name") or "").strip():
+                        rec["name"] = str(entry.get("name")).strip()
+                    out[vid] = rec
+    except Exception:
+        out = {}
+    _VOICE_META_CACHE.update(path=p, mtime=mt, data=out)
+    return out
+
+
+def get_voice_tags(vid: str) -> list:
+    """Возвращает активный список тегов голоса."""
+    ov = load_voice_meta_overrides()
+    if vid in ov and "tags" in ov[vid]:
+        return list(ov[vid]["tags"])
+    return list(VOICE_CATALOG.get(vid, {}).get("default_tags", []))
+
+
+def all_voice_tags() -> dict:
+    """Карта {voice_id: [tags...]} для всего каталога."""
+    ov = load_voice_meta_overrides()
+    return {
+        vid: (list(ov[vid]["tags"]) if vid in ov and "tags" in ov[vid] else list(info.get("default_tags", [])))
+        for vid, info in VOICE_CATALOG.items()
+    }
+
+
+def get_voice_desc(vid: str) -> str:
+    """Возвращает активное описание голоса (с учётом пользовательского переопределения)."""
+    ov = load_voice_meta_overrides()
+    if vid in ov and "desc" in ov[vid]:
+        return ov[vid]["desc"]
+    return str(VOICE_CATALOG.get(vid, {}).get("desc") or "")
+
+
+def save_voice_meta(vid: str, tags=None, desc=None, name=None) -> dict:
+    """Атомарно сохраняет теги, описание и (опционально) имя голоса в VOICE_META_FILE."""
+    import json as _json
+    if vid not in VOICE_CATALOG:
+        raise ValueError(f"Неизвестный голос: {vid}")
+    data = dict(load_voice_meta_overrides())
+    rec = dict(data.get(vid) or {})
+    if tags is not None:
+        rec["tags"] = normalize_tags(tags)
+    if desc is not None:
+        rec["desc"] = str(desc).strip()[:400]
+        VOICE_CATALOG[vid]["desc"] = rec["desc"]
+    if name is not None and str(name).strip():
+        rec["name"] = str(name).strip()[:80]
+        VOICE_CATALOG[vid]["name"] = rec["name"]
+    data[vid] = rec
+    os.makedirs(os.path.dirname(VOICE_META_FILE), exist_ok=True)
+    tmp = VOICE_META_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        _json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp, VOICE_META_FILE)
+    _VOICE_META_CACHE.update(path=None, mtime=None, data={})
+    # Синхронизация пользовательского голоса с CUSTOM_VOICES_FILE
+    if VOICE_CATALOG[vid].get("custom"):
+        cdata = _read_custom_voices_raw()
+        if vid in cdata and isinstance(cdata[vid], dict):
+            if tags is not None:
+                cdata[vid]["tags"] = rec["tags"]
+                VOICE_CATALOG[vid]["default_tags"] = list(rec["tags"])
+            if desc is not None:
+                cdata[vid]["desc"] = rec["desc"]
+            if name is not None and str(name).strip():
+                cdata[vid]["name"] = rec["name"]
+            _write_custom_voices_raw(cdata)
+    return {
+        "voice": vid,
+        "tags": get_voice_tags(vid),
+        "desc": get_voice_desc(vid),
+        "name": VOICE_CATALOG[vid]["name"],
+    }
+
+
 # --- Динамический реестр пользовательских голосов (из аудиокниг, /voice_studio) ---
 _BUILTIN_VOICE_IDS = frozenset(VOICE_CATALOG.keys())
 _CUSTOM_VOICES_CACHE = {"path": None, "mtime": None}
@@ -810,6 +1040,7 @@ def load_custom_voices(force: bool = False) -> dict:
         )
         v_entry["subgroup"] = sg
         v_entry["default_roles"] = [r for r in (entry.get("default_roles") or []) if r in VOICE_ROLES]
+        v_entry["default_tags"] = normalize_tags(entry.get("tags"))
         VOICE_CATALOG[vid] = v_entry
         valid_ids.add(vid)
 
@@ -856,6 +1087,7 @@ def register_custom_voice(spec: dict) -> dict:
         "desc": str(spec.get("desc") or "Пользовательский голос из аудиокниги").strip(),
         "sample_text": str(spec.get("sample_text") or ref_text[:160]).strip(),
         "default_roles": roles,
+        "tags": normalize_tags(spec.get("tags")),
     }
     data = _read_custom_voices_raw()
     data[vid] = rec

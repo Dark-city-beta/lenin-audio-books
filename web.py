@@ -391,6 +391,7 @@ HTML_TEMPLATE = """
             border: 1px solid rgba(255, 210, 63, 0.4); background: rgba(255, 210, 63, 0.08);
             padding: 1px 5px;
         }
+        .badge-tag { display: inline-block; padding: 1px 6px; font-size: 10.5px; border-radius: 3px; border: 1px solid rgba(94, 234, 212, 0.35); color: #99f6e4; background: rgba(20, 184, 166, 0.10); }
         .voice-toggle.manual { cursor: default; border-color: var(--line-dim); }
         .voice-toggle.manual::after { content: "\\270B"; font-size: 12px; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
         summary.engine-group-header::-webkit-details-marker { display: none; }
@@ -671,7 +672,7 @@ HTML_TEMPLATE = """
                 <tbody>
                     {% for c in characters %}
                     <tr>
-                        <td class="who">{{ 'Рассказчик' if c.name == 'narrator' else c.name }}{% if c.role and c.role != 'human' and c.role in voice_roles %}<span class="badge-role" title="Определённый типаж персонажа">{{ voice_roles[c.role].short }}</span>{% endif %}</td>
+                        <td class="who">{{ 'Рассказчик' if c.name == 'narrator' else c.name }}{% if c.role and c.role != 'human' and c.role in voice_roles %}<span class="badge-role" title="Определённый типаж персонажа">{{ voice_roles[c.role].short }}</span>{% endif %}{% if c.traits %}<div class="hint" style="font-weight:400;font-size:11px;margin-top:2px;">{{ c.traits|join(', ') }}</div>{% endif %}{% if c.cast_reason %}<div class="hint" style="font-weight:400;font-size:10.5px;color:var(--cyan);margin-top:1px;">{{ c.cast_reason }}</div>{% endif %}</td>
                         <td><span class="badge-gender {{ c.gender }}">{{ '👨 Мужской' if c.gender == 'male' else '👩 Женский' }}</span></td>
                         <td class="num">{{ c.count }}</td>
                         <td>
@@ -886,7 +887,28 @@ HTML_TEMPLATE = """
                             <span class="voice-id-tag">{{ vid }} · {{ info.f0 }} Гц</span>
                             <span class="badge-used-in-book" id="used-badge-{{ vid }}" style="display:none;"></span>
                         </div>
-                        <div class="voice-desc">{{ info.desc }}</div>
+                        <div class="voice-desc" id="voice-desc-{{ vid }}">{{ info.desc }}</div>
+                        <div class="voice-roles-row" id="voice-tags-view-{{ vid }}" style="margin-top:4px;gap:4px;flex-wrap:wrap;align-items:center;">
+                            {% set cur_tags = voice_tags_map.get(vid, []) %}
+                            {% for tg in cur_tags %}<span class="badge-tag">{{ tg }}</span>{% endfor %}
+                            <button type="button" class="btn-action-small" style="font-size:10.5px;padding:1px 7px;" onclick="toggleVoiceMetaEdit('{{ vid }}')">&#127991; Теги / описание</button>
+                        </div>
+                        <div class="voice-meta-edit" id="meta-edit-{{ vid }}" style="display:none;margin-top:6px;padding:8px;border:1px solid var(--line-dim);border-radius:4px;background:rgba(0,0,0,0.22);">
+                            <input type="text" class="field" style="width:100%;font-size:11.5px;margin-bottom:6px;" id="meta-desc-{{ vid }}" value="{{ info.desc }}" placeholder="Описание для режиссёра кастинга">
+                            {% for tgid, tginfo in voice_tag_groups.items() %}
+                            <div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px;">
+                                <span class="roles-label" style="min-width:110px;">{{ tginfo.name }}:</span>
+                                {% for tg in tginfo.tags %}
+                                <button type="button" class="role-chip meta-tag-chip {{ 'on' if tg in cur_tags }}" data-vid="{{ vid }}" data-tag="{{ tg }}" onclick="this.classList.toggle('on')">{{ tg }}</button>
+                                {% endfor %}
+                            </div>
+                            {% endfor %}
+                            <div class="row" style="gap:6px;margin-top:6px;">
+                                <input type="text" class="field" style="flex:1;font-size:11.5px;" id="meta-custom-tags-{{ vid }}" value="{{ cur_tags|reject('in', all_preset_tags)|join(', ') }}" placeholder="Свои теги через запятую">
+                                <button type="button" class="btn-action-small" onclick="saveVoiceMeta('{{ vid }}')">Сохранить</button>
+                                <span class="hint" id="meta-msg-{{ vid }}"></span>
+                            </div>
+                        </div>
                         <div class="voice-roles-row" id="roles-{{ vid }}">
                             <span class="roles-label">Допуск автокастинга:</span>
                             {% set cur_roles = voice_roles_map.get(vid, []) %}
@@ -2145,6 +2167,42 @@ HTML_TEMPLATE = """
             });
         }
 
+        function toggleVoiceMetaEdit(vid) {
+            const box = document.getElementById('meta-edit-' + vid);
+            if (!box) return;
+            box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+        }
+
+        function saveVoiceMeta(vid) {
+            const box = document.getElementById('meta-edit-' + vid);
+            const msg = document.getElementById('meta-msg-' + vid);
+            if (!box) return;
+            const preset = Array.from(box.querySelectorAll('.meta-tag-chip.on')).map(b => b.dataset.tag);
+            const customEl = document.getElementById('meta-custom-tags-' + vid);
+            const custom = customEl ? customEl.value.split(',').map(s => s.trim()).filter(Boolean) : [];
+            const descEl = document.getElementById('meta-desc-' + vid);
+            const desc = descEl ? descEl.value.trim() : '';
+            if (msg) { msg.textContent = 'Сохраняю...'; msg.style.color = 'var(--cyan)'; }
+            fetch('/set_voice_meta', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ voice: vid, tags: preset.concat(custom), desc: desc })
+            }).then(r => r.json()).then(d => {
+                if (!d.ok) throw new Error(d.error || 'Не удалось сохранить');
+                const descView = document.getElementById('voice-desc-' + vid);
+                if (descView && d.desc !== undefined) descView.textContent = d.desc;
+                const tagsView = document.getElementById('voice-tags-view-' + vid);
+                if (tagsView) {
+                    const escHtml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const pills = (d.tags || []).map(t => '<span class="badge-tag">' + escHtml(t) + '</span>').join('');
+                    tagsView.innerHTML = pills + '<button type="button" class="btn-action-small" style="font-size:10.5px;padding:1px 7px;" onclick="toggleVoiceMetaEdit(\\'' + vid + '\\')">&#127991; Теги / описание</button>';
+                }
+                if (msg) { msg.textContent = 'Сохранено'; msg.style.color = 'var(--green)'; }
+            }).catch(err => {
+                if (msg) { msg.textContent = err && err.message ? err.message : String(err); msg.style.color = 'var(--red)'; }
+            });
+        }
+
         function playJingle(style) {
             const container = document.getElementById('jingle-player-' + style);
             if (container.innerHTML) {
@@ -2311,7 +2369,8 @@ def _load_script_into_state(script_path: str) -> None:
             rc = role_counts.get(spk)
             best_role = max(rc, key=rc.get) if rc else "human"
             char_list.append({"name": spk, "gender": item.get("gender", "male"), "count": counts[spk],
-                              "voice": item.get("voice", state["narrator"]), "role": best_role})
+                              "voice": item.get("voice", state["narrator"]), "role": best_role,
+                              "traits": item.get("traits") or [], "cast_reason": item.get("cast_reason") or ""})
     char_list.sort(key=lambda x: x["count"], reverse=True)
     state["characters"] = char_list
 
@@ -2473,6 +2532,9 @@ def index():
         voice_catalog_js=voice_catalog_js,
         voice_roles=config.VOICE_ROLES,
         voice_roles_map=config.all_voice_roles(),
+        voice_tag_groups=config.VOICE_TAG_GROUPS,
+        all_preset_tags=config.VOICE_TAGS,
+        voice_tags_map=config.all_voice_tags(),
         char_preview_lines=_build_preview_lines(state.get("script") or []),
         project_name=config.PROJECT_NAME,
         project_title=config.PROJECT_TITLE,
@@ -3059,6 +3121,24 @@ def _prepare_preview_text(text: str, synth: str) -> str:
     t = stress_dict.mark_vse(t)
     t = homographs.mark_context(homographs.mark_compounds(t))
     return clean_for_tts(t, keep_ellipsis=(synth == "espeech"))
+
+
+@app.route('/set_voice_meta', methods=['POST'])
+def set_voice_meta():
+    data = _json_body()
+    vid = data.get("voice")
+    if not vid or vid not in config.VOICE_CATALOG:
+        return jsonify(ok=False, error="Неизвестный голос")
+    try:
+        saved = config.save_voice_meta(
+            vid,
+            tags=data.get("tags") if "tags" in data else None,
+            desc=data.get("desc") if "desc" in data else None,
+            name=data.get("name") if "name" in data else None,
+        )
+        return jsonify(ok=True, **saved)
+    except Exception as e:
+        return jsonify(ok=False, error=str(e))
 
 
 @app.route('/set_voice_roles', methods=['POST'])

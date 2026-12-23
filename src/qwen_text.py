@@ -15,7 +15,7 @@ try:
 except ImportError:  # запуск из src/
     from text_normalizer import _morph
 
-RULES_TAG = "qr3-20261214"  # в ключе кэша голосов Qwen: сменить при любой правке правил ниже
+RULES_TAG = "qr4-20261223"  # в ключе кэша голосов Qwen: сменить при любой правке правил ниже
 
 _VOW = set("аеёиоуыэюя")
 _B = r"(?<![А-Яа-яЁё+\-])"

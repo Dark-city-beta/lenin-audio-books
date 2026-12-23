@@ -200,7 +200,8 @@ class AudioAssembler:
 
         jingle = None
         if jingle_style and jingle_style != "none":
-            jpath = os.path.join(config.PROJECT_ROOT, "assets", "jingles", f"jingle_{jingle_style}.wav")
+            config.load_custom_jingles()
+            jpath = config.jingle_wav_path(jingle_style)
             if os.path.exists(jpath):
                 jingle = self._read_mono(jpath)
                 fade = min(int(self.sample_rate * 0.4), len(jingle))

@@ -790,6 +790,17 @@ def unknown_words(texts: List[str], min_count: int = 2) -> Dict[str, int]:
     return out
 
 
+_SURNAME_ENDINGS = (
+    "ова", "ева", "ёва", "ина", "ына", "ская", "цкая",
+    "ов", "ев", "ёв", "ин", "ын", "ский", "цкий",
+)
+
+
+def _is_russian_surname(word: str) -> bool:
+    """Похоже ли слово на русскую фамилию (Silero без контекста часто ошибается в Елдырин/Жигалова)."""
+    return len(word) >= 5 and word[0].isupper() and word.lower().endswith(_SURNAME_ENDINGS)
+
+
 def auto_terms(input_file: str, texts: List[str], names: List[str], title: str = "", series_name: str = "",
                universe: Optional[str] = None) -> Tuple[str, int]:
     """
@@ -835,7 +846,10 @@ def auto_terms(input_file: str, texts: List[str], names: List[str], title: str =
     for w, n in sorted(groups, key=lambda g: -g[1]):
         stressed = accentor(w)
         if valid(w, stressed):
-            lines.append(f"{w} = {stressed}    # авто, {n} раз")
+            if _is_russian_surname(w):
+                lines.append(f"# {w} = {stressed}    # авто-фамилия, проверьте, {n} раз")
+            else:
+                lines.append(f"{w} = {stressed}    # авто, {n} раз")
     if not lines:
         return "", 0
     block = [f"\n# Авто ({datetime.now():%d.%m.%Y}{', ' + title if title else ''}): имена и термины, которых нет в словаре."

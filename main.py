@@ -112,6 +112,7 @@ def run_pipeline(
     if excluded_voices is None:
         excluded_voices = []
     config.load_custom_voices()
+    config.load_custom_jingles()
     if export_format is None:
         export_format = getattr(config, "DEFAULT_EXPORT_FORMAT", "both")
     speed = config.normalize_speed(speed)
@@ -227,6 +228,7 @@ def run_pipeline(
             fixed=series_db.fixed_voices(series_name),
             char_roles=char_roles,
             disabled_subgroups=disabled_subgroups,
+            prefer_qwen=(synth == "espeech" and bool(moods)),
         )
         if series_name:
             new = series_db.update(series_name, input_file, script, roster)
@@ -460,6 +462,7 @@ def run_pipeline(
 
 
 def main():
+    config.load_custom_jingles()
     parser = argparse.ArgumentParser(
         description=f"{config.PROJECT_NAME} — генератор многоголосых аудиокниг"
     )

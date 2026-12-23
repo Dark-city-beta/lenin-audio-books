@@ -240,6 +240,7 @@ def format_keyboard(current_fmt: str):
 
 
 def jingle_keyboard(current_style: str):
+    config.load_custom_jingles()
     buttons = []
     jstyles = getattr(config, "JINGLE_STYLES", {})
     for j_id, j_info in jstyles.items():
@@ -501,6 +502,7 @@ async def fmt_done_callback(callback: types.CallbackQuery):
 
 @dp.message(F.text == "🎵 Джинглы глав")
 async def choose_jingles(message: types.Message):
+    config.load_custom_jingles()
     state = get_state(message.from_user.id)
     current_jingle = state.get("jingle_style", "none")
     jstyles = getattr(config, "JINGLE_STYLES", {})
@@ -516,6 +518,7 @@ async def choose_jingles(message: types.Message):
 
 @dp.callback_query(F.data.startswith("set_jingle_"))
 async def set_jingle_callback(callback: types.CallbackQuery):
+    config.load_custom_jingles()
     state = get_state(callback.from_user.id)
     j_id = callback.data.replace("set_jingle_", "")
     jstyles = getattr(config, "JINGLE_STYLES", {})
@@ -530,6 +533,7 @@ async def set_jingle_callback(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "jingle_done")
 async def jingle_done_callback(callback: types.CallbackQuery):
+    config.load_custom_jingles()
     state = get_state(callback.from_user.id)
     j_id = state.get("jingle_style", "none")
     jstyles = getattr(config, "JINGLE_STYLES", {})

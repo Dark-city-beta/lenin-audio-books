@@ -180,6 +180,13 @@ def clean_for_tts(text: str, apply_normalizer: bool = True, keep_ellipsis: bool 
     # Очищаем одинокие плюсы, которые НЕ стоят перед русскими гласными
     text = re.sub(r"\+(?![аеёиоуыэюяАЕЁИОУЫЭЮЯ])", "", text)
 
+    # Протяжные междометия через многоточие ("А... а!" -> "Аа!"), чтобы синтез не рвал их паузой
+    text = re.sub(
+        r"(?<![А-Яа-яЁё])([АаОоУуЭэИи])(?:\u2026|\.{2,3})\s*([аоуэи])(?![А-Яа-яЁё])",
+        lambda m: (m.group(1) + m.group(2)) if m.group(1).lower() == m.group(2).lower() else m.group(0),
+        text,
+    )
+
     # Пунктуация
     text = re.sub(r"([.!?])\s*[,;]", r"\1", text)
     text = re.sub(r",\s*[,;]", ",", text)

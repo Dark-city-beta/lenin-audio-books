@@ -491,8 +491,8 @@ _QWEN_EXTRA = {"wh_demon": {"fx": "demonl1"}}  # эффект поверх го�
 _QWEN_VOICES.append(
     ("wtc_narrator", 'Рассказчик Кузнецов (живое чтение)', 'male', 108,
      'Чтец «Ведьмака»: живая интонация, читает по настроению сцены (Qwen, только ESpeech, вместе с «Живым чтением»)',
-     "wtc_narr_calm.wav", 'Вторая туфелька валялась под столом на небрежно брошенном чёрном платье с белыми оборками '
-                          'и шитьём на тему растительных мотивов.',
+     "wtc_narr_quiet.wav", 'Преклонили колени и остальные эльфы. Медленно, как бы с нежеланием, один '
+                           'за другим, низко и почтительно склоняя головы.',
      'ru_alexandr', 'Дорога шла через лес. Солнце уже садилось, и между стволами легли длинные синие тени.'))
 for _vid, _name, _gender, _f0, _desc, _wav, _ref_text, _fallback, _sample in _QWEN_VOICES:
     VOICE_CATALOG[_vid] = _voice(_name, _gender, "espeech_ref", _f0, _desc, auto_cast=False, group="fantasy",
@@ -578,6 +578,12 @@ for _vid, _name, _gender, _f0, _desc, _base, _fx, _sample in _FX_VOICES:
     VOICE_CATALOG[_vid] = _voice(_name, _gender, "fx", _f0, _desc, auto_cast=False, group="fantasy",
                                  fallback=_base, sample_text=_sample, fx_base=_base, fx=_fx)
 
+# Живые актёрские голоса (Ведьмак / люди): включаем Qwen3-TTS для живой интонации и эмоций.
+for _qid in ("wtc_geralt", "wtc_foltest", "wtc_krepp", "wtc_tchoon", "wtc_soltys",
+             "wtc_mousesack", "wtc_babka", "wtc_nivellen", "pub_braum", "pub_stanley"):
+    if _qid in VOICE_CATALOG:
+        VOICE_CATALOG[_qid]["qwen"] = "ru-stress"
+
 _VOICE_SUBGROUP_OVERRIDES = {
     # Рассказчики
     "wtc_narrator": "narrators",
@@ -642,12 +648,14 @@ _DEFAULT_NARRATOR_ROLES = {"eugene", "ru_alexandr", "ru_dmitriy", "ru_eduard", "
 _VOICE_ROLE_OVERRIDES = {
     "wh_cultist": ["demon", "warrior"],
     "wh_darkeldar": ["demon"],
-    "wtc_geralt": ["warrior"],
-    "wtc_foltest": ["warrior"],
+    "wtc_geralt": ["human", "warrior"],
+    "wtc_foltest": ["human", "warrior"],
     "pub_braum": ["warrior"],
-    "wtc_krepp": [],
-    "wtc_tchoon": [],
-    "wtc_soltys": [],
+    "wtc_krepp": ["human"],
+    "wtc_tchoon": ["human"],
+    "wtc_soltys": ["human"],
+    "wtc_mousesack": ["elder_witch", "human"],
+    "wtc_babka": ["elder_witch", "human"],
 }
 for _vid, _info in VOICE_CATALOG.items():
     _sg = _info.get("subgroup")
@@ -828,7 +836,7 @@ def register_custom_voice(spec: dict) -> dict:
         raise ValueError("Нужны файл образца и его точный текст")
     gender = spec.get("gender") if spec.get("gender") in ("male", "female") else "male"
     subgroup = spec.get("subgroup") if spec.get("subgroup") in VOICE_SUBGROUPS else "custom"
-    engine_mode = "qwen" if spec.get("engine_mode") == "qwen" else "espeech"
+    engine_mode = "espeech" if spec.get("engine_mode") == "espeech" else "qwen"
     roles = [r for r in VOICE_ROLES if r in set(spec.get("roles") or [])]
     fallback = str(spec.get("fallback") or ("ru_alexandr" if gender == "male" else "baya"))
     if fallback not in _BUILTIN_VOICE_IDS:
@@ -985,6 +993,137 @@ JINGLE_STYLES = {
     "darkfantasy": {"name": "Дарк фэнтези (Хор)", "desc": "Мужской хор, низкие струнные, литавры и погребальный колокол", "file": "assets/jingles/jingle_darkfantasy.wav"},
 }
 
+# --- Пользовательские джинглы (хранятся только в data/, не в git) ---
+CUSTOM_JINGLES_FILE = os.path.join(DATA_DIR, "custom_jingles.json")
+CUSTOM_JINGLES_DIR = os.path.join(DATA_DIR, "custom_jingles")
+_BUILTIN_JINGLE_IDS = frozenset(JINGLE_STYLES.keys())
+_CUSTOM_JINGLES_CACHE = {"path": None, "mtime": None}
+
+
+def _read_custom_jingles_raw() -> dict:
+    import json as _json
+    if not os.path.exists(CUSTOM_JINGLES_FILE):
+        return {}
+    try:
+        with open(CUSTOM_JINGLES_FILE, "r", encoding="utf-8") as f:
+            raw = _json.load(f)
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_custom_jingles_raw(data: dict) -> None:
+    import json as _json
+    os.makedirs(os.path.dirname(CUSTOM_JINGLES_FILE), exist_ok=True)
+    tmp = CUSTOM_JINGLES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        _json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp, CUSTOM_JINGLES_FILE)
+
+
+def jingle_wav_path(j_id: str) -> str:
+    """Путь к WAV-файлу джингла (встроенного в assets/jingles или своего в data/custom_jingles)."""
+    safe = os.path.basename(str(j_id or ""))
+    if safe in JINGLE_STYLES and JINGLE_STYLES[safe].get("custom"):
+        return os.path.join(CUSTOM_JINGLES_DIR, f"jingle_{safe}.wav")
+    return os.path.join(PROJECT_ROOT, "assets", "jingles", f"jingle_{safe}.wav")
+
+
+def load_custom_jingles(force: bool = False) -> dict:
+    """Подгружает пользовательские джинглы из CUSTOM_JINGLES_FILE в JINGLE_STYLES (кэш по mtime)."""
+    p = CUSTOM_JINGLES_FILE
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        mt = None
+    if not force and _CUSTOM_JINGLES_CACHE["path"] == p and _CUSTOM_JINGLES_CACHE["mtime"] == mt:
+        return {k: v for k, v in JINGLE_STYLES.items() if v.get("custom")}
+
+    raw = _read_custom_jingles_raw() if mt is not None else {}
+    valid = set()
+    for j_id, entry in raw.items():
+        if j_id in _BUILTIN_JINGLE_IDS or not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or j_id).strip()[:60]
+        if not name:
+            continue
+        desc = str(entry.get("desc") or "Свой джингл").strip()[:160]
+        wav_p = os.path.join(CUSTOM_JINGLES_DIR, f"jingle_{os.path.basename(j_id)}.wav")
+        JINGLE_STYLES[j_id] = {
+            "name": name,
+            "desc": desc,
+            "file": wav_p,
+            "custom": True,
+            "duration": float(entry.get("duration") or 0.0),
+        }
+        valid.add(j_id)
+
+    for j_id in list(JINGLE_STYLES.keys()):
+        if j_id not in _BUILTIN_JINGLE_IDS and j_id not in valid:
+            del JINGLE_STYLES[j_id]
+
+    _CUSTOM_JINGLES_CACHE.update(path=p, mtime=mt)
+    return {k: JINGLE_STYLES[k] for k in sorted(valid)}
+
+
+def register_custom_jingle(j_id: str, name: str, desc: str = "", duration_s: float = 0.0) -> dict:
+    """Регистрирует пользовательский джингл в CUSTOM_JINGLES_FILE и JINGLE_STYLES."""
+    import re as _re
+    j_id = str(j_id or "").strip().lower()
+    if not _re.match(r"^[a-z][a-z0-9_]{2,31}$", j_id):
+        raise ValueError("Некорректный ID джингла")
+    if j_id in _BUILTIN_JINGLE_IDS:
+        raise ValueError("ID занят встроенным джинглом")
+    name = str(name or "").strip()[:60]
+    if not name:
+        raise ValueError("Укажи название джингла")
+    desc = str(desc or "Свой джингл").strip()[:160]
+    data = _read_custom_jingles_raw()
+    data[j_id] = {"name": name, "desc": desc, "duration": round(float(duration_s or 0.0), 2)}
+    _write_custom_jingles_raw(data)
+    load_custom_jingles(force=True)
+    return {"ok": True, "id": j_id, "jingle": JINGLE_STYLES[j_id]}
+
+
+def rename_custom_jingle(j_id: str, new_name: str, new_desc=None) -> dict:
+    """Переименовывает пользовательский джингл."""
+    j_id = str(j_id or "").strip()
+    if j_id in _BUILTIN_JINGLE_IDS:
+        return {"ok": False, "error": "Встроенный джингл нельзя переименовать"}
+    name = str(new_name or "").strip()[:60]
+    if not name:
+        return {"ok": False, "error": "Название не может быть пустым"}
+    data = _read_custom_jingles_raw()
+    if j_id not in data:
+        return {"ok": False, "error": "Джингл не найден"}
+    data[j_id]["name"] = name
+    if new_desc is not None:
+        data[j_id]["desc"] = str(new_desc).strip()[:160]
+    _write_custom_jingles_raw(data)
+    load_custom_jingles(force=True)
+    return {"ok": True, "id": j_id, "jingle": JINGLE_STYLES[j_id]}
+
+
+def delete_custom_jingle(j_id: str) -> dict:
+    """Удаляет пользовательский джингл и его WAV-файл из CUSTOM_JINGLES_DIR."""
+    j_id = str(j_id or "").strip()
+    if j_id in _BUILTIN_JINGLE_IDS:
+        return {"ok": False, "error": "Встроенный джингл нельзя удалить"}
+    data = _read_custom_jingles_raw()
+    if j_id not in data:
+        return {"ok": False, "error": "Джингл не найден"}
+    data.pop(j_id, None)
+    _write_custom_jingles_raw(data)
+    base_dir = os.path.abspath(CUSTOM_JINGLES_DIR)
+    wav_p = os.path.abspath(os.path.join(base_dir, f"jingle_{os.path.basename(j_id)}.wav"))
+    if os.path.dirname(wav_p) == base_dir and os.path.exists(wav_p):
+        try:
+            os.remove(wav_p)
+        except OSError:
+            pass
+    load_custom_jingles(force=True)
+    return {"ok": True, "id": j_id}
+
 # --- Режим разметки текста ---
 DEFAULT_ANALYSIS_MODE = "hybrid"  # "heuristic" (только парсер) или "hybrid" (парсер + Qwen на этом сервере)
 
@@ -1000,6 +1139,8 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 os.makedirs(VOICES_DIR, exist_ok=True)
 os.makedirs(INPUT_DIR, exist_ok=True)
 os.makedirs(os.path.join(os.path.dirname(__file__), "assets", "jingles"), exist_ok=True)
+os.makedirs(CUSTOM_JINGLES_DIR, exist_ok=True)
+load_custom_jingles()
 os.makedirs(VOICE_SAMPLES_DIR, exist_ok=True)
 os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)
 os.makedirs(VOICE_STUDIO_DIR, exist_ok=True)

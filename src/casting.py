@@ -29,21 +29,31 @@ ATYPICAL_MALE_F0 = 145
 ATYPICAL_FEMALE_F0 = 175
 
 
-def _tier(vid: str):
+def _tier(vid: str, prefer_qwen: bool = False):
     info = config.VOICE_CATALOG[vid]
     f0 = info.get("f0", 0)
     atypical = (info["gender"] == "male" and f0 > ATYPICAL_MALE_F0) or \
                (info["gender"] == "female" and f0 < ATYPICAL_FEMALE_F0)
+    if prefer_qwen:
+        if info.get("qwen"):
+            prio = 0
+        elif info["engine"] == "silero":
+            prio = 1
+        elif info["engine"] == "silero_cis":
+            prio = 2
+        else:
+            prio = 3
+        return (int(atypical), prio)
     return (int(atypical), ENGINE_PRIORITY.get(info["engine"], 9))
 
 
-def _distinct_order(candidates: List[str], reference_f0: List[int]) -> List[str]:
+def _distinct_order(candidates: List[str], reference_f0: List[int], prefer_qwen: bool = False) -> List[str]:
     """Порядок раздачи: типичные голоса раньше, затем по приоритету движка, внутри «самый непохожий на уже выбранные»."""
     catalog = config.VOICE_CATALOG
     ordered: List[str] = []
     refs = list(reference_f0)
-    for tier in sorted({_tier(v) for v in candidates}):
-        left = [v for v in candidates if _tier(v) == tier]
+    for tier in sorted({_tier(v, prefer_qwen=prefer_qwen) for v in candidates}):
+        left = [v for v in candidates if _tier(v, prefer_qwen=prefer_qwen) == tier]
         while left:
             if refs:
                 best = max(left, key=lambda v: (min(abs(catalog[v]["f0"] - r) for r in refs), -catalog[v]["f0"]))
@@ -102,6 +112,7 @@ def _role_voice_pool(
     excluded: set,
     disabled_subgroups: set,
     voice_roles_map: Dict[str, List[str]],
+    prefer_qwen: bool = False,
 ) -> List[str]:
     """Голоса, допущенные на роль и пол, с приоритетом профильных голосов для спецролей."""
     catalog = config.VOICE_CATALOG
@@ -118,14 +129,14 @@ def _role_voice_pool(
     if not cands:
         return []
     if role == "human":
-        return _distinct_order(cands, refs)
+        return _distinct_order(cands, refs, prefer_qwen=prefer_qwen)
     # Для спецроли сначала профильные голоса (фэнтези или без роли human), затем универсальные
     special = [
         v for v in cands
         if catalog[v].get("group") == "fantasy" or "human" not in voice_roles_map.get(v, [])
     ]
     general = [v for v in cands if v not in special]
-    return _distinct_order(special, refs) + _distinct_order(general, refs)
+    return _distinct_order(special, refs, prefer_qwen=prefer_qwen) + _distinct_order(general, refs, prefer_qwen=prefer_qwen)
 
 
 def cast_voices(
@@ -136,6 +147,7 @@ def cast_voices(
     fixed: Optional[Dict[str, str]] = None,
     char_roles: Optional[Dict[str, str]] = None,
     disabled_subgroups: Optional[List[str]] = None,
+    prefer_qwen: bool = False,
 ) -> Dict[str, str]:
     """
     Назначает голоса всем персонажам сценария (меняет script на месте). Возвращает {персонаж: голос}.
@@ -166,7 +178,7 @@ def cast_voices(
                 roles_map[spk] = (char_roles or {}).get(spk) or e.get("role") or "human"
     pools = {}
     for g in ("male", "female"):
-        hp = _role_voice_pool("human", g, narrator_voice, excluded, disabled_sg, v_roles)
+        hp = _role_voice_pool("human", g, narrator_voice, excluded, disabled_sg, v_roles, prefer_qwen=prefer_qwen)
         pools[g] = hp or voice_pool(g, narrator_voice, excluded_voices)
     # Главные герои этой книги: их голос не делим ни с кем, даже если так записано в серии
     top = {s for s, _n in counts.most_common(3)}
@@ -196,7 +208,7 @@ def cast_voices(
         role = roles_map.get(spk, "human")
         chosen = None
         if role != "human":
-            spec_pool = _role_voice_pool(role, g, narrator_voice, excluded, disabled_sg, v_roles)
+            spec_pool = _role_voice_pool(role, g, narrator_voice, excluded, disabled_sg, v_roles, prefer_qwen=prefer_qwen)
             spec_free = [v for v in spec_pool if v not in series_taken and v not in in_book] or [v for v in spec_pool if v not in in_book]
             if spec_free:
                 chosen = spec_free[0]

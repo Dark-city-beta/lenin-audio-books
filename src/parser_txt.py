@@ -327,12 +327,13 @@ def _parse_dash_dialogue(text: str) -> List[Dict]:
     Поддерживает двоеточия перед тире прямой речи.
     """
     clean_speech = re.sub(r"^[-—–]\s*", "", text).strip()
-    tokens = re.split(r"(?<=[.!?…,:])\s+[-—–]\s+", clean_speech)
+    tokens = re.split(r"(?<=[.!?\u2026,:])(?:\s+[-\u2014\u2013]|\s*[\u2014\u2013])\s+", clean_speech)
 
     if len(tokens) == 1:
         return [{"type": "dialogue", "text": "- " + tokens[0].strip(), "attribution_hint": None}]
 
     tokens = _repair_missing_dash(tokens)
+    tokens = _collapse_false_remarks(tokens)
     # «— Что? — спросил Ариман. Демон дрожал. «Он распадается», — прошептал он»: после ремарки
     # речь идёт в кавычках, и чередование по тире ломается. С первой такой ремарки разбираем по кавычкам
     # Так же, если в ремарке кавычки открылись и закрываются дальше: «— Мы готовы? — сказал Сильван.
@@ -376,12 +377,35 @@ def _parse_dash_dialogue(text: str) -> List[Dict]:
 
 
 def _remark_then_speech(text: str):
-    toks = re.split(r"(?<=[.!?…,:])\s+[-—–]\s+", text.strip().lstrip(",—–- ").strip())
+    toks = re.split(r"(?<=[.!?\u2026,:])(?:\s+[-\u2014\u2013]|\s*[\u2014\u2013])\s+", text.strip().lstrip(",\u2014\u2013- ").strip())
     if len(toks) < 2 or not _SPEECH_VERB_RE.search(toks[0][:80]):
         return None
     return [{"type": "dialogue", "text": "- " + t.strip(), "attribution_hint": toks[i - 1].strip()} if i % 2
             else {"type": "narrator", "text": t.strip(), "attribution_hint": None}
             for i, t in enumerate(toks) if t.strip()]
+
+
+def _looks_like_remark(tok: str) -> bool:
+    t = tok.strip()
+    if not t or len(t) > 180 or any(ch in t for ch in ("?", "!", "\u2026")):
+        return False
+    return bool(_SPEECH_VERB_RE.search(t[:100]) or _ACTION_REMARK.match(t))
+
+
+def _collapse_false_remarks(tokens: List[str]) -> List[str]:
+    """Склеивает ложную ремарку внутри речи (после запятой и тире без глагола речи/действия)."""
+    out = list(tokens)
+    i = 3
+    while i < len(out):
+        if not _looks_like_remark(out[i]):
+            out[i - 1] = out[i - 1].rstrip() + " - " + out[i].lstrip()
+            out.pop(i)
+            if i < len(out) and not _looks_like_remark(out[i]):
+                out[i - 1] = out[i - 1].rstrip() + " - " + out[i].lstrip()
+                out.pop(i)
+                continue
+        i += 2
+    return out
 
 
 def _repair_missing_dash(tokens: List[str]) -> List[str]:

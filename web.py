@@ -421,6 +421,16 @@ HTML_TEMPLATE = """
         .jingle-item .j-name { color: #fff; font-weight: 600; }
         .jingle-menu > summary b { color: var(--amber); font-weight: 600; }
         .jingle-menu .jingle-item:last-of-type { margin-bottom: 4px; }
+        .jingle-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+        .badge-custom-jingle {
+            font-family: var(--mono); font-size: 10px; color: var(--cyan);
+            border: 1px solid rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08);
+            padding: 1px 5px; margin-left: 6px; font-weight: 500; vertical-align: middle;
+        }
+        .jingle-add-box {
+            margin-top: 12px; padding: 10px 12px; background: rgba(0, 0, 0, 0.42);
+            border: 1px dashed var(--line-dim);
+        }
         .format-radio-label {
             display: flex; align-items: center; gap: 12px; padding: 10px 14px; cursor: pointer;
             background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-dim); transition: border-color 0.2s;
@@ -779,21 +789,41 @@ HTML_TEMPLATE = """
             <details class="fold jingle-menu" id="jingleMenu">
                 <summary>Отбивка: <b id="jingleCurrent">{{ jingles[jingle_style].name if jingle_style in jingles else 'Без музыки' }}</b> (нажмите, чтобы выбрать)</summary>
             <p class="hint" style="margin: 10px 0 12px;">Короткие инструментальные интерлюдии с мягким затуханием (fade out) на границах глав:</p>
+            <div id="jingleList">
             {% for j_id, j_info in jingles.items() %}
-            <div class="jingle-item">
+            <div class="jingle-item" data-jingle-id="{{ j_id }}">
                 <label>
                     <input type="radio" name="jingleRadio" value="{{ j_id }}" {{ 'checked' if jingle_style == j_id }} onchange="setJingle('{{ j_id }}')">
                     <div>
-                        <div class="j-name">{{ j_info.name }}</div>
+                        <div class="j-name">{{ j_info.name }}{% if j_info.custom %}<span class="badge-custom-jingle">свой</span>{% endif %}</div>
                         <div class="hint">{{ j_info.desc }}</div>
                     </div>
                 </label>
+                <div class="jingle-actions">
                 {% if j_id != 'none' %}
-                <button class="btn-play" onclick="playJingle('{{ j_id }}')">▶ Послушать / Play</button>
+                <button type="button" class="btn-play" onclick="playJingle('{{ j_id }}')">▶ Послушать / Play</button>
                 {% endif %}
+                {% if j_info.custom %}
+                <button type="button" class="btn-action-small" onclick="renameJingle('{{ j_id }}')" title="Переименовать джингл">✎</button>
+                <button type="button" class="btn-danger-small" onclick="deleteJingle('{{ j_id }}')" title="Удалить джингл">✕</button>
+                {% endif %}
+                </div>
             </div>
             <div id="jingle-player-{{ j_id }}" style="padding: 0 8px;"></div>
             {% endfor %}
+            </div>
+            <div class="jingle-add-box">
+                <div class="hint" style="margin-bottom: 6px;"><b style="color: var(--green);">+ Добавить свой джингл</b> (MP3, WAV, OGG, M4A, FLAC; до 30 с):</div>
+                <div class="row">
+                    <input type="text" id="newJingleName" class="field" placeholder="Название джингла" maxlength="60" style="flex: 1; min-width: 170px;">
+                    <input type="text" id="newJingleDesc" class="field" placeholder="Описание (необязательно)" maxlength="120" style="flex: 1; min-width: 170px;">
+                </div>
+                <div class="row mt8">
+                    <input type="file" id="newJingleFile" class="field" accept=".mp3,.wav,.ogg,.m4a,.flac,.opus,.aac" style="flex: 1; min-width: 200px;">
+                    <button type="button" class="btn-action-small" id="btnUploadJingle" onclick="uploadJingle()">+ Загрузить джингл</button>
+                    <span id="jingleUploadMsg" class="hint"></span>
+                </div>
+            </div>
             </details>
         </div>
 
@@ -1178,16 +1208,137 @@ HTML_TEMPLATE = """
             });
         }
 
+        function _jingleTitleOnly(itemEl) {
+            if (!itemEl) return '';
+            const n = itemEl.querySelector('.j-name');
+            if (!n) return '';
+            const clone = n.cloneNode(true);
+            clone.querySelectorAll('.badge-custom-jingle').forEach(b => b.remove());
+            return clone.textContent.trim();
+        }
+
         function setJingle(style) {
             const radio = document.querySelector('input[name="jingleRadio"][value="' + style + '"]');
-            const label = radio && radio.closest('.jingle-item').querySelector('.j-name');
             const cur = document.getElementById('jingleCurrent');
-            if (label && cur) cur.textContent = label.textContent;
+            if (radio && cur) cur.textContent = _jingleTitleOnly(radio.closest('.jingle-item'));
             fetch('/set_jingle', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ jingle: style })
             });
+        }
+
+        function uploadJingle() {
+            const nameInp = document.getElementById('newJingleName');
+            const descInp = document.getElementById('newJingleDesc');
+            const fileInp = document.getElementById('newJingleFile');
+            const btn = document.getElementById('btnUploadJingle');
+            const msg = document.getElementById('jingleUploadMsg');
+            const name = (nameInp.value || '').trim();
+            if (!name) {
+                msg.style.color = 'var(--amber)';
+                msg.textContent = 'Укажи название джингла';
+                nameInp.focus();
+                return;
+            }
+            if (!fileInp.files || !fileInp.files[0]) {
+                msg.style.color = 'var(--amber)';
+                msg.textContent = 'Выбери аудиофайл';
+                return;
+            }
+            const fd = new FormData();
+            fd.append('name', name);
+            fd.append('desc', (descInp.value || '').trim());
+            fd.append('file', fileInp.files[0]);
+            btn.disabled = true;
+            msg.style.color = 'var(--cyan)';
+            msg.textContent = 'Загружаю и конвертирую...';
+            fetch('/upload_jingle', { method: 'POST', body: fd })
+                .then(r => r.json())
+                .then(d => {
+                    btn.disabled = false;
+                    if (!d.ok) {
+                        msg.style.color = 'var(--red)';
+                        msg.textContent = d.error || 'Не удалось загрузить джингл';
+                        return;
+                    }
+                    const list = document.getElementById('jingleList');
+                    if (list) {
+                        const item = document.createElement('div');
+                        item.className = 'jingle-item';
+                        item.dataset.jingleId = d.id;
+                        item.innerHTML = '<label>'
+                            + '<input type="radio" name="jingleRadio" value="' + escapeHtml(d.id) + '" onchange="setJingle(\\'' + escapeHtml(d.id) + '\\')">'
+                            + '<div><div class="j-name">' + escapeHtml(d.jingle.name) + '<span class="badge-custom-jingle">свой</span></div>'
+                            + '<div class="hint">' + escapeHtml(d.jingle.desc) + '</div></div>'
+                            + '</label>'
+                            + '<div class="jingle-actions">'
+                            + '<button type="button" class="btn-play" onclick="playJingle(\\'' + escapeHtml(d.id) + '\\')">▶ Послушать / Play</button>'
+                            + '<button type="button" class="btn-action-small" onclick="renameJingle(\\'' + escapeHtml(d.id) + '\\')" title="Переименовать джингл">✎</button>'
+                            + '<button type="button" class="btn-danger-small" onclick="deleteJingle(\\'' + escapeHtml(d.id) + '\\')" title="Удалить джингл">✕</button>'
+                            + '</div>';
+                        const player = document.createElement('div');
+                        player.id = 'jingle-player-' + d.id;
+                        player.style.padding = '0 8px';
+                        list.appendChild(item);
+                        list.appendChild(player);
+                    }
+                    nameInp.value = '';
+                    descInp.value = '';
+                    fileInp.value = '';
+                    msg.style.color = 'var(--green)';
+                    msg.textContent = 'Джингл «' + d.jingle.name + '» добавлен!';
+                })
+                .catch(err => {
+                    btn.disabled = false;
+                    msg.style.color = 'var(--red)';
+                    msg.textContent = 'Ошибка сети: ' + String(err);
+                });
+        }
+
+        function renameJingle(jId) {
+            const item = document.querySelector('.jingle-item[data-jingle-id="' + jId + '"]');
+            const oldName = _jingleTitleOnly(item);
+            const newName = prompt('Новое название джингла:', oldName);
+            if (newName === null) return;
+            const trimmed = newName.trim();
+            if (!trimmed) { alert('Название не может быть пустым'); return; }
+            fetch('/rename_jingle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: jId, name: trimmed })
+            }).then(r => r.json()).then(d => {
+                if (!d.ok) { alert(d.error || 'Не удалось переименовать'); return; }
+                if (item) {
+                    const n = item.querySelector('.j-name');
+                    if (n) n.innerHTML = escapeHtml(d.jingle.name) + '<span class="badge-custom-jingle">свой</span>';
+                    const radio = item.querySelector('input[name="jingleRadio"]');
+                    const cur = document.getElementById('jingleCurrent');
+                    if (radio && radio.checked && cur) cur.textContent = d.jingle.name;
+                }
+            }).catch(err => alert('Ошибка: ' + String(err)));
+        }
+
+        function deleteJingle(jId) {
+            const item = document.querySelector('.jingle-item[data-jingle-id="' + jId + '"]');
+            const name = _jingleTitleOnly(item) || jId;
+            if (!confirm('Удалить пользовательский джингл «' + name + '»?')) return;
+            fetch('/delete_jingle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: jId })
+            }).then(r => r.json()).then(d => {
+                if (!d.ok) { alert(d.error || 'Не удалось удалить джингл'); return; }
+                if (item) item.remove();
+                const pl = document.getElementById('jingle-player-' + jId);
+                if (pl) pl.remove();
+                if (d.reset_to_none) {
+                    const noneRadio = document.querySelector('input[name="jingleRadio"][value="none"]');
+                    if (noneRadio) noneRadio.checked = true;
+                    const cur = document.getElementById('jingleCurrent');
+                    if (cur) cur.textContent = 'Без музыки';
+                }
+            }).catch(err => alert('Ошибка: ' + String(err)));
         }
 
         function speedText(v) {
@@ -2237,6 +2388,9 @@ def _common_stress_text() -> str:
 @app.route('/')
 def index():
     config.load_custom_voices()
+    config.load_custom_jingles()
+    if state.get("jingle_style") not in config.JINGLE_STYLES:
+        state["jingle_style"] = config.DEFAULT_JINGLE_STYLE
     if state.get("narrator") not in config.VOICE_CATALOG:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
     state["excluded"] = {v for v in state["excluded"] if v in config.VOICE_CATALOG}
@@ -2376,6 +2530,7 @@ def set_format():
 
 @app.route('/set_jingle', methods=['POST'])
 def set_jingle():
+    config.load_custom_jingles()
     j = _json_body().get("jingle", "none")
     if j in getattr(config, "JINGLE_STYLES", {}):
         state["jingle_style"] = j
@@ -2707,10 +2862,97 @@ def favicon():
 
 @app.route('/sample_jingle/<style>')
 def sample_jingle(style):
-    p = os.path.join(config.PROJECT_ROOT, "assets", "jingles", f"jingle_{os.path.basename(style)}.wav")
+    config.load_custom_jingles()
+    if style not in config.JINGLE_STYLES:
+        return "Not found", 404
+    p = config.jingle_wav_path(style)
     if os.path.exists(p):
-        return send_file(p, mimetype="audio/wav")
+        return send_file(p, mimetype="audio/wav", max_age=0)
     return "Not found", 404
+
+
+_JINGLE_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".flac", ".opus", ".aac")
+
+
+@app.route('/upload_jingle', methods=['POST'])
+def upload_jingle():
+    import secrets as _secrets
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+    import soundfile as _sf
+
+    config.load_custom_jingles()
+    f = request.files.get("file")
+    name = str(request.form.get("name") or "").strip()[:60]
+    user_desc = str(request.form.get("desc") or "").strip()[:120]
+    if not name:
+        return jsonify(ok=False, error="Укажи название джингла")
+    if not f or not f.filename:
+        return jsonify(ok=False, error="Файл не выбран")
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in _JINGLE_EXTS:
+        return jsonify(ok=False, error=f"Неподдерживаемый формат: {ext}")
+
+    j_id = "cj_" + _secrets.token_hex(3)
+    while j_id in config.JINGLE_STYLES:
+        j_id = "cj_" + _secrets.token_hex(3)
+
+    os.makedirs(config.CUSTOM_JINGLES_DIR, exist_ok=True)
+    dest_wav = os.path.join(config.CUSTOM_JINGLES_DIR, f"jingle_{j_id}.wav")
+    fd, tmp_in = _tempfile.mkstemp(prefix="lb_jingle_", suffix=ext)
+    os.close(fd)
+    try:
+        f.save(tmp_in)
+        if os.path.getsize(tmp_in) > 20 * 1024 * 1024:
+            return jsonify(ok=False, error="Файл слишком большой (максимум 20 МБ)")
+        r = _subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", tmp_in, "-t", "30", "-ac", "1", "-ar", "48000", dest_wav],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0 or not os.path.exists(dest_wav):
+            return jsonify(ok=False, error="Не удалось сконвертировать аудиофайл")
+        dur = float(_sf.info(dest_wav).duration)
+        if dur < 0.2:
+            os.remove(dest_wav)
+            return jsonify(ok=False, error="Файл слишком короткий или повреждён")
+        desc = f"{user_desc} ({dur:.1f} с)" if user_desc else f"Свой джингл ({dur:.1f} с)"
+        res = config.register_custom_jingle(j_id, name, desc, duration_s=dur)
+        return jsonify(res)
+    except Exception as e:
+        if os.path.exists(dest_wav):
+            try:
+                os.remove(dest_wav)
+            except OSError:
+                pass
+        return jsonify(ok=False, error=f"Ошибка загрузки: {e}")
+    finally:
+        if os.path.exists(tmp_in):
+            try:
+                os.remove(tmp_in)
+            except OSError:
+                pass
+
+
+@app.route('/rename_jingle', methods=['POST'])
+def rename_jingle():
+    data = _json_body()
+    j_id = str(data.get("id") or "").strip()
+    new_name = str(data.get("name") or "").strip()
+    new_desc = data.get("desc") if "desc" in data else None
+    return jsonify(config.rename_custom_jingle(j_id, new_name, new_desc))
+
+
+@app.route('/delete_jingle', methods=['POST'])
+def delete_jingle():
+    data = _json_body()
+    j_id = str(data.get("id") or "").strip()
+    res = config.delete_custom_jingle(j_id)
+    reset_to_none = False
+    if res.get("ok") and state.get("jingle_style") == j_id:
+        state["jingle_style"] = config.DEFAULT_JINGLE_STYLE
+        reset_to_none = True
+    res["reset_to_none"] = reset_to_none
+    return jsonify(res)
 
 
 import threading as _threading

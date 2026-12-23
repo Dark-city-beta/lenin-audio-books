@@ -77,6 +77,7 @@ class TTSEngine:
     qwen_fallback = 0  # реплик голосов Qwen, прочитанных запасным ESpeech-клоном
 
     def __init__(self, synth: str = "silero"):
+        config.load_custom_voices()
         self.synth = synth if synth in ("silero", "espeech") else "silero"
         self.cpu_threads = getattr(config, "CPU_THREADS", 4)
         torch.set_num_threads(self.cpu_threads)

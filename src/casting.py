@@ -95,9 +95,48 @@ def _talks_with(script: List[Dict]) -> Dict[str, Counter]:
     return co
 
 
-def cast_voices(script: List[Dict], narrator_voice: str,
-                excluded_voices: Optional[List[str]] = None, verbose: bool = True,
-                fixed: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def _role_voice_pool(
+    role: str,
+    gender: str,
+    narrator_voice: str,
+    excluded: set,
+    disabled_subgroups: set,
+    voice_roles_map: Dict[str, List[str]],
+) -> List[str]:
+    """Голоса, допущенные на роль и пол, с приоритетом профильных голосов для спецролей."""
+    catalog = config.VOICE_CATALOG
+    narrator = catalog.get(narrator_voice, {})
+    refs = [narrator["f0"]] if narrator.get("gender") == gender and "f0" in narrator else []
+    cands = [
+        v for v, i in catalog.items()
+        if i["gender"] == gender
+        and v not in excluded
+        and v != narrator_voice
+        and i.get("subgroup") not in disabled_subgroups
+        and role in voice_roles_map.get(v, [])
+    ]
+    if not cands:
+        return []
+    if role == "human":
+        return _distinct_order(cands, refs)
+    # Для спецроли сначала профильные голоса (фэнтези или без роли human), затем универсальные
+    special = [
+        v for v in cands
+        if catalog[v].get("group") == "fantasy" or "human" not in voice_roles_map.get(v, [])
+    ]
+    general = [v for v in cands if v not in special]
+    return _distinct_order(special, refs) + _distinct_order(general, refs)
+
+
+def cast_voices(
+    script: List[Dict],
+    narrator_voice: str,
+    excluded_voices: Optional[List[str]] = None,
+    verbose: bool = True,
+    fixed: Optional[Dict[str, str]] = None,
+    char_roles: Optional[Dict[str, str]] = None,
+    disabled_subgroups: Optional[List[str]] = None,
+) -> Dict[str, str]:
     """
     Назначает голоса всем персонажам сценария (меняет script на месте). Возвращает {персонаж: голос}.
     fixed: голоса персонажей серии {имя: голос}. Они сохраняются, если голос включён, не занят
@@ -111,13 +150,24 @@ def cast_voices(script: List[Dict], narrator_voice: str,
             counts[spk] += 1
             genders.setdefault(spk, Counter())[e.get("gender") or "male"] += 1
 
-    pools = {g: voice_pool(g, narrator_voice, excluded_voices) for g in ("male", "female")}
     fixed = fixed or {}
     series_taken = {v for v in fixed.values() if v}
     mapping: Dict[str, str] = {}
     kept = []
     reserved = {narrator_voice}
     excluded = set(excluded_voices or [])
+    disabled_sg = set(disabled_subgroups or [])
+    v_roles = config.all_voice_roles()
+    roles_map: Dict[str, str] = {}
+    for e in script:
+        if e.get("type") == "dialogue":
+            spk = e.get("speaker") or "Персонаж"
+            if spk not in roles_map:
+                roles_map[spk] = (char_roles or {}).get(spk) or e.get("role") or "human"
+    pools = {}
+    for g in ("male", "female"):
+        hp = _role_voice_pool("human", g, narrator_voice, excluded, disabled_sg, v_roles)
+        pools[g] = hp or voice_pool(g, narrator_voice, excluded_voices)
     # Главные герои этой книги: их голос не делим ни с кем, даже если так записано в серии
     top = {s for s, _n in counts.most_common(3)}
     holder: Dict[str, str] = {}
@@ -143,6 +193,16 @@ def cast_voices(script: List[Dict], narrator_voice: str,
         g = g if g in pools else "male"
         pool = pools[g]
         in_book = set(mapping.values())
+        role = roles_map.get(spk, "human")
+        chosen = None
+        if role != "human":
+            spec_pool = _role_voice_pool(role, g, narrator_voice, excluded, disabled_sg, v_roles)
+            spec_free = [v for v in spec_pool if v not in series_taken and v not in in_book] or [v for v in spec_pool if v not in in_book]
+            if spec_free:
+                chosen = spec_free[0]
+        if chosen:
+            mapping[spk] = chosen
+            continue
         # Сначала голоса, не занятые ни серией, ни этой книгой; потом не занятые книгой
         free = [v for v in pool if v not in series_taken and v not in in_book] or [v for v in pool if v not in in_book]
         if free:
@@ -160,7 +220,9 @@ def cast_voices(script: List[Dict], narrator_voice: str,
     thought_to_narrator = getattr(config, "THOUGHT_VOICE", "character") == "narrator"
     for e in script:
         if e.get("type") == "dialogue":
-            e["voice"] = mapping.get(e.get("speaker") or "Персонаж", e.get("voice"))
+            spk_name = e.get("speaker") or "Персонаж"
+            e["voice"] = mapping.get(spk_name, e.get("voice"))
+            e["role"] = roles_map.get(spk_name, "human")
             if thought_to_narrator and e.get("is_thought"):
                 e["voice"] = narrator_voice
         else:
@@ -174,7 +236,9 @@ def cast_voices(script: List[Dict], narrator_voice: str,
             vid = mapping[spk]
             info = config.VOICE_CATALOG.get(vid, {})
             mark = " (серия)" if spk in kept else ""
-            print(f"    {spk} ({counts[spk]} репл.) -> {info.get('name', vid)} [{vid}, {info.get('pitch', '')}]{mark}", flush=True)
+            r = roles_map.get(spk, "human")
+            rmark = f" [роль: {r}]" if r != "human" else ""
+            print(f"    {spk} ({counts[spk]} репл.) -> {info.get('name', vid)} [{vid}, {info.get('pitch', '')}]{rmark}{mark}", flush=True)
         for g in ("male", "female"):
             n = sum(1 for s in counts if genders[s].most_common(1)[0][0] == g)
             if n > len(pools[g]):

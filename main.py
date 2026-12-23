@@ -91,6 +91,7 @@ def run_pipeline(
     input_file: str,
     narrator_voice: str = None,
     excluded_voices: list = None,
+    disabled_subgroups: list = None,
     review_mode: bool = False,
     from_script: str = None,
     export_format: str = None,
@@ -110,6 +111,7 @@ def run_pipeline(
         narrator_voice = config.DEFAULT_NARRATOR_VOICE
     if excluded_voices is None:
         excluded_voices = []
+    config.load_custom_voices()
     if export_format is None:
         export_format = getattr(config, "DEFAULT_EXPORT_FORMAT", "both")
     speed = config.normalize_speed(speed)
@@ -204,9 +206,28 @@ def run_pipeline(
             except Exception as e:
                 report("roles", f"  [LLM] Не удалось уточнить разметку: {e}")
 
-        # Голоса: персонажи серии со своими прежними голосами, новым свободные
+        # Типажи персонажей для автокастинга (правила + 1 запрос к LLM в hybrid)
+        char_roles = {}
+        try:
+            from src.archetypes import classify_characters
+            char_roles = classify_characters(
+                script, roster=roster, use_llm=(analysis_mode == "hybrid"), progress_callback=report
+            )
+            if roster and char_roles:
+                for _spk, _role in char_roles.items():
+                    if _spk in roster:
+                        roster[_spk]["role"] = _role
+        except Exception as e:
+            report("roles", f"  [Типажи] Не удалось определить роли персонажей: {e}")
+
+        # Голоса: персонажи серии со своими прежними голосами, новым свободные с учётом допусков ролей
         from src.casting import cast_voices
-        cast_voices(script, narrator_voice, excluded_voices, fixed=series_db.fixed_voices(series_name))
+        cast_voices(
+            script, narrator_voice, excluded_voices,
+            fixed=series_db.fixed_voices(series_name),
+            char_roles=char_roles,
+            disabled_subgroups=disabled_subgroups,
+        )
         if series_name:
             new = series_db.update(series_name, input_file, script, roster)
             report("roles", f"  Серия «{series_name}»: новых персонажей {new}, файл {series_db.path(series_name)}")
@@ -460,6 +481,11 @@ def main():
         help="Исключить голоса (через запятую, напр.: baya,xenia)",
     )
     parser.add_argument(
+        "--exclude-subgroups",
+        default="",
+        help="Отключённые подгруппы голосов (через запятую)",
+    )
+    parser.add_argument(
         "--review",
         action="store_true",
         help="Остановиться после создания script.json для ручной правки",
@@ -540,6 +566,7 @@ def main():
         os.makedirs(config.CACHE_DIR, exist_ok=True)
 
     excluded = [v.strip() for v in args.exclude.split(",") if v.strip()]
+    excluded_subgroups = [s.strip() for s in args.exclude_subgroups.split(",") if s.strip()]
 
     # Отмена задачи в боте/вебе: worker шлёт SIGTERM. По умолчанию процесс умирает сразу и папка частей
     # (сотни МБ) остаётся навсегда; через SystemExit срабатывает finally ниже
@@ -549,6 +576,7 @@ def main():
             input_file=args.input_file,
             narrator_voice=args.narrator,
             excluded_voices=excluded,
+            disabled_subgroups=excluded_subgroups,
             review_mode=args.review,
             from_script=args.from_script,
             export_format=args.format,

@@ -1,0 +1,678 @@
+"""
+Веб-интерфейс Студии голосов из аудиокниг (/voice_studio).
+Подключается к Flask-приложению web.py через register_studio_routes(app).
+"""
+import os
+import re
+import secrets
+from flask import jsonify, render_template_string, request, send_file
+
+import config
+from src import espeech_link, voice_studio
+
+STUDIO_HTML = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Студия голосов из аудиокниг - {{ project_title }}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <style>
+        :root {
+            --bg: #020804; --inset: rgba(0, 14, 6, 0.72); --line: #1f8a4c; --line-dim: rgba(88, 245, 138, 0.25);
+            --line-faint: rgba(88, 245, 138, 0.14); --text: #d6f5df; --muted: #7aa889;
+            --green: #58f58a; --green-dim: #2fb861; --amber: #ffd23f; --cyan: #4fd8ff;
+            --red: #ff5c5c; --orange: #ff9b3d; --ink: #031208;
+            --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; background: var(--bg); color: var(--text);
+            font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+            min-height: 100vh;
+            background-image: radial-gradient(circle at 20% 0%, rgba(31, 138, 76, 0.16), transparent 45%);
+        }
+        .container { max-width: 1120px; margin: 0 auto; padding: 20px 16px 60px; }
+        .top {
+            display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+            border: 1px solid var(--line); background: rgba(0, 10, 4, 0.85); padding: 14px 18px; margin-bottom: 18px;
+        }
+        .top h1 { margin: 0; font-family: var(--mono); font-size: 20px; color: var(--green); }
+        .top .sub { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+        .card {
+            border: 1px solid var(--line); background: rgba(0, 10, 4, 0.82); padding: 16px 18px; margin-bottom: 16px;
+        }
+        .card h2 {
+            margin: 0 0 12px; font-family: var(--mono); font-size: 15px; color: var(--green);
+            text-transform: uppercase; letter-spacing: 0.6px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+        }
+        .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; }
+        .hint { font-size: 12px; color: var(--muted); }
+        .field, select, textarea {
+            background: rgba(0, 0, 0, 0.55); color: var(--text); border: 1px solid var(--line-dim);
+            padding: 6px 9px; font-family: var(--mono); font-size: 12.5px;
+        }
+        .field:focus, select:focus, textarea:focus { outline: none; border-color: var(--green); }
+        .btn {
+            font-family: var(--mono); font-size: 12.5px; color: var(--text); text-decoration: none;
+            padding: 6px 11px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); cursor: pointer;
+            display: inline-block;
+        }
+        .btn:hover:not(:disabled) { border-color: var(--amber); color: #fff; }
+        .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn-primary {
+            border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.1); font-weight: 600;
+        }
+        .btn-primary:hover:not(:disabled) { background: var(--green); color: var(--ink); }
+        .btn-danger {
+            border-color: rgba(255, 92, 92, 0.5); color: var(--red); background: rgba(255, 92, 92, 0.06);
+        }
+        .btn-danger:hover:not(:disabled) { border-color: var(--red); background: rgba(255, 92, 92, 0.18); }
+        .badge {
+            font-family: var(--mono); font-size: 11px; padding: 2px 7px; border: 1px solid var(--line-dim);
+            color: var(--muted); white-space: nowrap;
+        }
+        .badge.ok { color: var(--green); border-color: rgba(88, 245, 138, 0.45); background: rgba(88, 245, 138, 0.08); }
+        .badge.warn { color: var(--amber); border-color: rgba(255, 210, 63, 0.45); background: rgba(255, 210, 63, 0.08); }
+        .badge.bad { color: var(--red); border-color: rgba(255, 92, 92, 0.45); background: rgba(255, 92, 92, 0.08); }
+        .badge.cyan { color: var(--cyan); border-color: rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08); }
+        .browse-box {
+            max-height: 240px; overflow-y: auto; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.45);
+            padding: 6px; margin-top: 8px;
+        }
+        .b-item {
+            display: flex; justify-content: space-between; align-items: center; padding: 5px 8px;
+            border-bottom: 1px solid var(--line-faint); cursor: pointer; font-family: var(--mono); font-size: 12.5px;
+        }
+        .b-item:hover { background: rgba(88, 245, 138, 0.08); }
+        .b-item.selected { background: rgba(88, 245, 138, 0.16); border-left: 3px solid var(--green); }
+        .progress-outer { border: 1px solid var(--line); height: 18px; padding: 2px; background: rgba(0,0,0,0.5); margin: 10px 0; }
+        .progress-inner { height: 100%; width: 0%; background: var(--green); transition: width 0.3s; }
+        .log-box {
+            max-height: 180px; overflow-y: auto; background: rgba(0,0,0,0.55); border: 1px solid var(--line-dim);
+            padding: 8px 10px; font-family: var(--mono); font-size: 11.5px; color: var(--green-dim);
+        }
+        .cluster-card {
+            border: 1px solid var(--line-dim); background: var(--inset); padding: 12px 14px; margin-bottom: 12px;
+        }
+        .cluster-head {
+            display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+            border-bottom: 1px solid var(--line-faint); padding-bottom: 8px; margin-bottom: 10px;
+        }
+        .clip-card {
+            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.35); padding: 10px 12px; margin-bottom: 8px;
+        }
+        audio { width: 100%; margin-top: 6px; filter: hue-rotate(80deg) saturate(0.9); }
+        .add-form {
+            border-top: 1px dashed var(--line-dim); margin-top: 10px; padding-top: 10px; display: none;
+        }
+        .add-form.open { display: block; }
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+        .role-chip {
+            font-family: var(--mono); font-size: 11px; padding: 2px 7px; cursor: pointer;
+            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.45); color: var(--muted);
+        }
+        .role-chip.on { border-color: var(--cyan); color: var(--cyan); background: rgba(79, 216, 255, 0.14); }
+        .list-row {
+            display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+            padding: 8px 10px; border: 1px solid var(--line-faint); background: rgba(0,0,0,0.35); margin-top: 6px;
+        }
+        .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+        .tab.on { border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.12); }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="top">
+        <div>
+            <h1>🎙 Студия голосов из аудиокниг</h1>
+            <div class="sub">Whisper сегментация · замер музыки/шума и F0 · ECAPA кластеризация · клон ESpeech / Qwen</div>
+        </div>
+        <div class="row">
+            <span class="badge warn" id="espeechBadge">ESpeech ноутбук: проверяю...</span>
+            <a href="/" class="btn">← Назад к книгам</a>
+        </div>
+    </div>
+
+    <!-- 1. Источник -->
+    <div class="card">
+        <h2><span>1. Источник аудиокниги</span></h2>
+        <div class="tabs">
+            <button type="button" class="btn tab on" id="tabServer" onclick="switchSrcTab('server')">Выбрать на сервере</button>
+            <button type="button" class="btn tab" id="tabUpload" onclick="switchSrcTab('upload')">Загрузить файл</button>
+        </div>
+
+        <div id="srcServer">
+            <div class="row">
+                <button type="button" class="btn" onclick="browseServer('/mnt/city17')">/mnt/city17</button>
+                <button type="button" class="btn" onclick="browseServer('/mnt/city17/voice_lab')">voice_lab</button>
+                <button type="button" class="btn" onclick="browseServer('/home/dark')">/home/dark</button>
+                <button type="button" class="btn" id="btnUpDir" onclick="browseParent()">↑ Вверх</button>
+                <span class="hint" id="curDirPath">...</span>
+            </div>
+            <div class="browse-box" id="browseBox"></div>
+            <div class="mt8 hint">Выбранный файл: <b id="selectedServerFile" style="color: var(--amber);">не выбран</b></div>
+        </div>
+
+        <div id="srcUpload" style="display:none;">
+            <input type="file" id="uploadAudioInput" accept=".mp3,.m4b,.m4a,.wav,.ogg,.flac,.opus" class="field">
+            <div class="hint mt8">Файл сохранится в рабочей папке сессии на сервере Freeman.</div>
+        </div>
+
+        <div class="row mt12">
+            <label class="hint">Старт (мин): <input type="number" id="startMin" class="field" value="0" min="0" step="1" style="width:76px;"></label>
+            <label class="hint">Окно анализа:
+                <select id="maxMin" class="field">
+                    <option value="5">5 мин (быстро)</option>
+                    <option value="15" selected>15 мин (рекомендуется)</option>
+                    <option value="30">30 мин</option>
+                    <option value="60">60 мин</option>
+                    <option value="0">Весь файл</option>
+                </select>
+            </label>
+            <label class="hint">Макс. голосов: <input type="number" id="maxClusters" class="field" value="12" min="1" max="30" style="width:66px;"></label>
+            <button type="button" class="btn btn-primary" id="btnStartParse" onclick="startParse()">▶ Разобрать аудиокнигу</button>
+            <span id="parseMsg" class="hint"></span>
+        </div>
+    </div>
+
+    <!-- 2. Прогресс -->
+    <div class="card" id="progressCard" style="display:none;">
+        <h2><span>2. Разбор аудиокниги</span><span class="badge cyan" id="progStage">Ожидание</span></h2>
+        <div class="progress-outer"><div class="progress-inner" id="progBar"></div></div>
+        <div class="log-box" id="progLog"></div>
+    </div>
+
+    <!-- 3. Найденные голоса -->
+    <div class="card" id="clustersCard" style="display:none;">
+        <h2><span>3. Найденные голоса (кластеры)</span><span class="hint" id="clustersMeta"></span></h2>
+        <div id="clustersBox"></div>
+    </div>
+
+    <!-- 4. Добавленные пользовательские голоса -->
+    <div class="card">
+        <h2><span>4. Добавленные в комплекс голоса ({{ custom_voices|length }})</span></h2>
+        <div id="customVoicesBox">
+            {% if custom_voices %}
+            {% for vid, info in custom_voices.items() %}
+            <div class="list-row" id="cv-{{ vid }}">
+                <div>
+                    <b style="color:#fff;">{{ info.name }}</b>
+                    <span class="badge cyan">{{ vid }}</span>
+                    <span class="badge">{{ 'Муж' if info.gender == 'male' else 'Жен' }} · {{ info.f0 }} Гц</span>
+                    <span class="badge">{{ voice_subgroups.get(info.subgroup, {}).get('short', info.subgroup) }}</span>
+                    <span class="badge">{{ 'Qwen' if info.get('qwen') else 'ESpeech' }}</span>
+                    <div class="hint mt8">{{ info.desc }}</div>
+                    <audio controls src="/sample/{{ vid }}" style="max-width:340px;"></audio>
+                </div>
+                <button type="button" class="btn btn-danger" onclick="deleteCustomVoice('{{ vid }}')">✕ Удалить</button>
+            </div>
+            {% endfor %}
+            {% else %}
+            <div class="hint">Пользовательских голосов пока нет. Разбери аудиокнигу выше и нажми «Добавить в комплекс» у понравившегося голоса.</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- 5. Прошлые сессии -->
+    <div class="card">
+        <h2><span>5. Прошлые сессии парсинга ({{ sessions|length }})</span></h2>
+        <div id="sessionsBox">
+            {% if sessions %}
+            {% for s in sessions %}
+            <div class="list-row" id="sess-{{ s.id }}">
+                <div>
+                    <b style="color:#fff;">{{ s.source_name }}</b>
+                    <span class="badge {{ 'ok' if s.status == 'done' else ('bad' if s.status == 'error' else 'warn') }}">{{ s.status }} {{ s.progress }}%</span>
+                    <span class="badge">голосов: {{ s.clusters }}</span>
+                    <span class="hint">{{ s.created }}</span>
+                </div>
+                <div class="row">
+                    <button type="button" class="btn" onclick="openSession('{{ s.id }}')">Открыть</button>
+                    <button type="button" class="btn btn-danger" onclick="deleteSession('{{ s.id }}')">✕ Удалить</button>
+                </div>
+            </div>
+            {% endfor %}
+            {% else %}
+            <div class="hint">Сохранённых сессий пока нет.</div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<script>
+const SUBGROUPS = {{ subgroups_js|tojson }};
+const ROLES = {{ roles_js|tojson }};
+const FALLBACK_VOICES = {{ fallbacks_js|tojson }};
+let curSrcMode = 'server';
+let curParentDir = '';
+let selectedFile = '';
+let currentSessionId = '';
+let pollTimer = null;
+
+function esc(s) {
+    const d = document.createElement('div');
+    d.textContent = String(s == null ? '' : s);
+    return d.innerHTML;
+}
+
+function switchSrcTab(mode) {
+    curSrcMode = mode;
+    document.getElementById('tabServer').classList.toggle('on', mode === 'server');
+    document.getElementById('tabUpload').classList.toggle('on', mode === 'upload');
+    document.getElementById('srcServer').style.display = mode === 'server' ? '' : 'none';
+    document.getElementById('srcUpload').style.display = mode === 'upload' ? '' : 'none';
+}
+
+function browseServer(path) {
+    fetch('/voice_studio/browse?path=' + encodeURIComponent(path || '/mnt/city17'))
+        .then(r => r.json())
+        .then(d => {
+            if (!d.ok) {
+                document.getElementById('browseBox').innerHTML = '<div class="hint" style="color:var(--red);">' + esc(d.error) + '</div>';
+                return;
+            }
+            curParentDir = d.parent || '';
+            document.getElementById('curDirPath').textContent = d.path;
+            document.getElementById('btnUpDir').disabled = !curParentDir;
+            const box = document.getElementById('browseBox');
+            let html = '';
+            (d.dirs || []).forEach(dir => {
+                html += '<div class="b-item" data-dir="' + esc(dir.path) + '"><span>📁 ' + esc(dir.name) + '</span><span class="hint">папка</span></div>';
+            });
+            (d.files || []).forEach(f => {
+                const cls = (f.path === selectedFile) ? 'b-item selected' : 'b-item';
+                html += '<div class="' + cls + '" data-file="' + esc(f.path) + '"><span>🎵 ' + esc(f.name) + '</span><span class="hint">' + f.size_mb + ' МБ</span></div>';
+            });
+            if (!html) html = '<div class="hint" style="padding:8px;">Нет подпапок или аудиофайлов.</div>';
+            box.innerHTML = html;
+            box.querySelectorAll('[data-dir]').forEach(el => {
+                el.addEventListener('click', () => browseServer(el.dataset.dir));
+            });
+            box.querySelectorAll('[data-file]').forEach(el => {
+                el.addEventListener('click', () => {
+                    selectedFile = el.dataset.file;
+                    document.getElementById('selectedServerFile').textContent = selectedFile;
+                    box.querySelectorAll('.b-item').forEach(x => x.classList.remove('selected'));
+                    el.classList.add('selected');
+                });
+            });
+        });
+}
+
+function browseParent() {
+    if (curParentDir) browseServer(curParentDir);
+}
+
+function startParse() {
+    const msg = document.getElementById('parseMsg');
+    const btn = document.getElementById('btnStartParse');
+    const startMin = parseFloat(document.getElementById('startMin').value || '0') || 0;
+    const maxMin = parseFloat(document.getElementById('maxMin').value || '15') || 0;
+    const maxClusters = parseInt(document.getElementById('maxClusters').value || '12', 10) || 12;
+
+    if (curSrcMode === 'server') {
+        if (!selectedFile) {
+            msg.textContent = 'Сначала выбери аудиофайл выше';
+            msg.style.color = 'var(--amber)';
+            return;
+        }
+        btn.disabled = true;
+        msg.textContent = 'Запускаю...';
+        msg.style.color = 'var(--cyan)';
+        fetch('/voice_studio/parse_server_file', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: selectedFile, start_min: startMin, max_min: maxMin, max_clusters: maxClusters })
+        }).then(r => r.json()).then(d => {
+            btn.disabled = false;
+            if (!d.ok) { msg.textContent = d.error; msg.style.color = 'var(--red)'; return; }
+            msg.textContent = 'Запущена сессия ' + d.session_id;
+            msg.style.color = 'var(--green)';
+            openSession(d.session_id);
+        }).catch(e => { btn.disabled = false; msg.textContent = String(e); msg.style.color = 'var(--red)'; });
+    } else {
+        const inp = document.getElementById('uploadAudioInput');
+        if (!inp.files || !inp.files[0]) {
+            msg.textContent = 'Выбери аудиофайл для загрузки';
+            msg.style.color = 'var(--amber)';
+            return;
+        }
+        const fd = new FormData();
+        fd.append('file', inp.files[0]);
+        fd.append('start_min', String(startMin));
+        fd.append('max_min', String(maxMin));
+        fd.append('max_clusters', String(maxClusters));
+        btn.disabled = true;
+        msg.textContent = 'Загружаю файл...';
+        msg.style.color = 'var(--cyan)';
+        fetch('/voice_studio/upload_and_parse', { method: 'POST', body: fd })
+            .then(r => r.json()).then(d => {
+                btn.disabled = false;
+                if (!d.ok) { msg.textContent = d.error; msg.style.color = 'var(--red)'; return; }
+                msg.textContent = 'Загружено, сессия ' + d.session_id;
+                msg.style.color = 'var(--green)';
+                openSession(d.session_id);
+            }).catch(e => { btn.disabled = false; msg.textContent = String(e); msg.style.color = 'var(--red)'; });
+    }
+}
+
+function openSession(sid) {
+    currentSessionId = sid;
+    if (pollTimer) clearTimeout(pollTimer);
+    document.getElementById('progressCard').style.display = '';
+    pollSession();
+}
+
+function pollSession() {
+    if (!currentSessionId) return;
+    fetch('/voice_studio/session/' + encodeURIComponent(currentSessionId))
+        .then(r => r.json())
+        .then(d => {
+            if (!d.ok) return;
+            const st = d.status || {};
+            document.getElementById('progStage').textContent = (st.stage || '') + ' (' + (st.progress || 0) + '%)';
+            document.getElementById('progBar').style.width = (st.progress || 0) + '%';
+            document.getElementById('progLog').innerHTML = (st.log || []).map(l => '<div>' + esc(l) + '</div>').join('');
+            if (d.session && Array.isArray(d.session.clusters)) {
+                renderClusters(d.session);
+            }
+            if (st.status === 'running') {
+                pollTimer = setTimeout(pollSession, 2000);
+            }
+        });
+}
+
+function qualityBadgeClass(label) {
+    if (label === 'Чистый') return 'badge ok';
+    if (label === 'Средний') return 'badge warn';
+    return 'badge bad';
+}
+
+function renderClusters(sess) {
+    const card = document.getElementById('clustersCard');
+    card.style.display = '';
+    document.getElementById('clustersMeta').textContent = sess.source_name + ' · кластеров: ' + sess.clusters.length + ' · клипов: ' + sess.total_clips;
+    const box = document.getElementById('clustersBox');
+    let html = '';
+    sess.clusters.forEach(cl => {
+        html += '<div class="cluster-card">';
+        html += '<div class="cluster-head"><div><b style="color:#fff;font-size:15px;">' + esc(cl.label) + '</b> '
+            + '<span class="badge cyan">' + (cl.gender === 'male' ? 'Мужской' : 'Женский') + ' · ~' + cl.f0_hz + ' Гц</span> '
+            + '<span class="' + qualityBadgeClass(cl.quality_label) + '">' + esc(cl.quality_label) + '</span> '
+            + '<span class="badge">клипов: ' + cl.count + '</span></div></div>';
+        cl.clips.forEach(c => {
+            const key = sess.id + '_' + c.id;
+            const sgOpts = SUBGROUPS.map(g => '<option value="' + esc(g.id) + '"' + (g.id === 'custom' ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('');
+            const fbOpts = FALLBACK_VOICES.filter(f => f.gender === c.gender).map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
+            const roleChips = ROLES.map(r => '<button type="button" class="role-chip" data-role="' + esc(r.id) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(r.short) + '</button>').join('');
+            html += '<div class="clip-card" id="clip-' + esc(key) + '">';
+            html += '<div class="row" style="justify-content:space-between;">'
+                + '<div><span class="badge">' + esc(c.id) + '</span> '
+                + '<span class="' + qualityBadgeClass(c.quality_label) + '">' + esc(c.quality_label) + '</span> '
+                + '<span class="hint">' + c.dur + ' с · пол ' + c.noise_floor_db + ' дБ · тон ' + c.tonal_ratio + ' · F0 ' + c.f0_hz + ' Гц</span></div>'
+                + '<button type="button" class="btn btn-primary" onclick="toggleAddForm(\\'' + esc(key) + '\\')">➕ Добавить в комплекс</button></div>';
+            html += '<audio controls src="' + encodeURI(c.audio_url) + '"></audio>';
+            html += '<div class="mt8"><div class="hint">Текст образца (отредактируй при ошибке Whisper):</div>'
+                + '<textarea id="ref-' + esc(key) + '" style="width:100%;min-height:48px;">' + esc(c.text) + '</textarea></div>';
+            html += '<div class="row mt8">'
+                + '<input type="text" id="testtxt-' + esc(key) + '" class="field" style="flex:1;min-width:220px;" value="Проверка нового голоса. Дорога уходила в тёмный лес, и ветер шелестел в листве.">'
+                + '<button type="button" class="btn" onclick="testClone(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', \\'espeech\\')">🧪 Тест ESpeech</button>'
+                + '<button type="button" class="btn" onclick="testClone(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', \\'qwen\\')">🧪 Тест Qwen</button>'
+                + '</div><div id="clonebox-' + esc(key) + '" class="mt8"></div>';
+            html += '<div class="add-form" id="addform-' + esc(key) + '">'
+                + '<div class="form-grid">'
+                + '<label class="hint">ID (латиница):<br><input class="field" style="width:100%;" id="vid-' + esc(key) + '" value="usr_' + esc((sess.id || '').slice(-4)) + '_' + esc((c.id || '').replace('cand_', '')) + '"></label>'
+                + '<label class="hint">Название:<br><input class="field" style="width:100%;" id="vname-' + esc(key) + '" value="Голос из ' + esc((sess.source_name || '').slice(0, 18)) + '"></label>'
+                + '<label class="hint">Пол:<br><select class="field" style="width:100%;" id="vgender-' + esc(key) + '"><option value="male"' + (c.gender === 'male' ? ' selected' : '') + '>Мужской</option><option value="female"' + (c.gender === 'female' ? ' selected' : '') + '>Женский</option></select></label>'
+                + '<label class="hint">Подгруппа:<br><select class="field" style="width:100%;" id="vsg-' + esc(key) + '">' + sgOpts + '</select></label>'
+                + '<label class="hint">Движок:<br><select class="field" style="width:100%;" id="veng-' + esc(key) + '"><option value="espeech">ESpeech</option><option value="qwen">Qwen (ru-stress)</option></select></label>'
+                + '<label class="hint">Запасной Silero:<br><select class="field" style="width:100%;" id="vfb-' + esc(key) + '">' + fbOpts + '</select></label>'
+                + '</div>'
+                + '<div class="mt8"><label class="hint">Описание:<br><input class="field" style="width:100%;" id="vdesc-' + esc(key) + '" value="Пользовательский голос (' + esc(sess.source_name) + ')"></label></div>'
+                + '<div class="row mt8"><span class="hint">Допуск автокастинга:</span>' + roleChips + '</div>'
+                + '<div class="row mt8"><button type="button" class="btn btn-primary" onclick="addVoiceToComplex(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', ' + c.f0_hz + ')">✓ Сохранить голос в комплекс</button>'
+                + '<span id="addmsg-' + esc(key) + '" class="hint"></span></div></div>';
+            html += '</div>';
+        });
+        html += '</div>';
+    });
+    box.innerHTML = html;
+}
+
+function toggleAddForm(key) {
+    const el = document.getElementById('addform-' + key);
+    if (el) el.classList.toggle('open');
+}
+
+function testClone(sid, clipId, mode) {
+    const key = sid + '_' + clipId;
+    const refText = document.getElementById('ref-' + key).value;
+    const testText = document.getElementById('testtxt-' + key).value;
+    const box = document.getElementById('clonebox-' + key);
+    box.innerHTML = '<div class="hint" style="color:var(--cyan);">Синтезирую тестовый клон (' + esc(mode) + ')...</div>';
+    fetch('/voice_studio/test_clone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, clip_id: clipId, ref_text: refText, test_text: testText, engine_mode: mode })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) {
+            box.innerHTML = '<div class="hint" style="color:var(--amber);">' + esc(d.error) + '</div>';
+            return;
+        }
+        box.innerHTML = '<div class="hint" style="color:var(--green);">Тестовый клон (' + esc(d.engine) + '):</div>'
+            + '<audio controls autoplay src="' + encodeURI(d.audio_url) + '"></audio>';
+    }).catch(e => { box.innerHTML = '<div class="hint" style="color:var(--red);">' + esc(String(e)) + '</div>'; });
+}
+
+function addVoiceToComplex(sid, clipId, f0) {
+    const key = sid + '_' + clipId;
+    const form = document.getElementById('addform-' + key);
+    const roles = Array.from(form.querySelectorAll('.role-chip.on')).map(b => b.dataset.role);
+    const msg = document.getElementById('addmsg-' + key);
+    msg.textContent = 'Сохраняю...';
+    msg.style.color = 'var(--cyan)';
+    fetch('/voice_studio/add_voice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            session_id: sid,
+            clip_id: clipId,
+            id: document.getElementById('vid-' + key).value,
+            name: document.getElementById('vname-' + key).value,
+            gender: document.getElementById('vgender-' + key).value,
+            f0: f0,
+            subgroup: document.getElementById('vsg-' + key).value,
+            engine_mode: document.getElementById('veng-' + key).value,
+            fallback: document.getElementById('vfb-' + key).value,
+            desc: document.getElementById('vdesc-' + key).value,
+            ref_text: document.getElementById('ref-' + key).value,
+            sample_text: document.getElementById('testtxt-' + key).value,
+            roles: roles
+        })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) { msg.textContent = d.error; msg.style.color = 'var(--red)'; return; }
+        msg.textContent = 'Голос добавлен! Обновляю список...';
+        msg.style.color = 'var(--green)';
+        setTimeout(() => location.reload(), 900);
+    }).catch(e => { msg.textContent = String(e); msg.style.color = 'var(--red)'; });
+}
+
+function deleteCustomVoice(vid) {
+    if (!confirm('Удалить пользовательский голос «' + vid + '» из комплекса?')) return;
+    fetch('/voice_studio/delete_voice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice_id: vid })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) { alert(d.error || 'Не удалось удалить'); return; }
+        const row = document.getElementById('cv-' + vid);
+        if (row) row.remove();
+    });
+}
+
+function deleteSession(sid) {
+    if (!confirm('Удалить сессию парсинга и её временные клипы?')) return;
+    fetch('/voice_studio/delete_session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) { alert(d.error || 'Не удалось удалить'); return; }
+        const row = document.getElementById('sess-' + sid);
+        if (row) row.remove();
+    });
+}
+
+function refreshEspeechBadge() {
+    fetch('/espeech_status').then(r => r.json()).then(d => {
+        const b = document.getElementById('espeechBadge');
+        if (!b) return;
+        b.className = d.ok ? 'badge ok' : 'badge warn';
+        b.textContent = d.ok ? 'ESpeech ноутбук: ОНЛАЙН' : 'ESpeech ноутбук: ОФЛАЙН';
+    }).catch(() => {});
+}
+refreshEspeechBadge();
+browseServer('/mnt/city17');
+</script>
+</body>
+</html>
+"""
+
+
+def register_studio_routes(app, on_voice_deleted=None):
+    @app.route("/voice_studio")
+    def voice_studio_page():
+        config.load_custom_voices()
+        custom = {vid: info for vid, info in config.VOICE_CATALOG.items() if info.get("custom")}
+        subgroups_js = [{"id": k, "name": v["name"]} for k, v in config.VOICE_SUBGROUPS.items()]
+        roles_js = [{"id": k, "short": v["short"]} for k, v in config.VOICE_ROLES.items()]
+        fallbacks_js = [
+            {"id": vid, "name": info["name"], "gender": info["gender"]}
+            for vid, info in config.VOICE_CATALOG.items()
+            if info.get("group") in ("silero", "silero_cis")
+        ]
+        return render_template_string(
+            STUDIO_HTML,
+            project_title=config.PROJECT_TITLE,
+            custom_voices=custom,
+            voice_subgroups=config.VOICE_SUBGROUPS,
+            sessions=voice_studio.list_sessions(),
+            subgroups_js=subgroups_js,
+            roles_js=roles_js,
+            fallbacks_js=fallbacks_js,
+        )
+
+    @app.route("/voice_studio/browse")
+    def vs_browse():
+        path = request.args.get("path", "/mnt/city17")
+        return jsonify(voice_studio.browse_server_dir(path))
+
+    @app.route("/voice_studio/parse_server_file", methods=["POST"])
+    def vs_parse_server():
+        data = request.get_json(silent=True) or {}
+        path = str(data.get("path") or "").strip()
+        if not any(os.path.abspath(path).startswith(r + os.sep) for r in voice_studio.ALLOWED_ROOTS):
+            return jsonify(ok=False, error="Доступ разрешён только внутри /mnt/city17 и /home/dark")
+        try:
+            sid = voice_studio.start_parse_job(
+                path,
+                start_min=float(data.get("start_min") or 0),
+                max_min=float(data.get("max_min") or 15),
+                max_clusters=int(data.get("max_clusters") or 12),
+            )
+            return jsonify(ok=True, session_id=sid)
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/upload_and_parse", methods=["POST"])
+    def vs_upload_and_parse():
+        f = request.files.get("file")
+        if not f or not f.filename:
+            return jsonify(ok=False, error="Файл не выбран")
+        ext = os.path.splitext(f.filename)[1].lower()
+        if ext not in voice_studio.AUDIO_EXTS:
+            return jsonify(ok=False, error=f"Неподдерживаемый формат: {ext}")
+        sid, sdir = voice_studio.create_session_dir()
+        safe = re.sub(r"[^0-9A-Za-zА-Яа-яЁё._-]", "_", os.path.basename(f.filename))[:80]
+        dest = os.path.join(sdir, "source", safe)
+        f.save(dest)
+        try:
+            voice_studio.start_parse_job(
+                dest,
+                start_min=float(request.form.get("start_min") or 0),
+                max_min=float(request.form.get("max_min") or 15),
+                max_clusters=int(request.form.get("max_clusters") or 12),
+                precreated_sid=sid,
+            )
+            return jsonify(ok=True, session_id=sid)
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/session/<sid>")
+    def vs_session(sid):
+        try:
+            return jsonify(voice_studio.get_session(sid))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/audio/<sid>/<kind>/<filename>")
+    def vs_audio(sid, kind, filename):
+        if kind not in ("clips", "clones"):
+            return "Not found", 404
+        safe = os.path.basename(filename)
+        if safe != filename or not re.match(r"^[0-9A-Za-z._-]+\.wav$", safe):
+            return "Not found", 404
+        try:
+            sdir = voice_studio._session_dir(sid)
+        except ValueError:
+            return "Not found", 404
+        base = os.path.abspath(os.path.join(sdir, kind))
+        full = os.path.abspath(os.path.join(base, safe))
+        if os.path.dirname(full) != base or not os.path.exists(full):
+            return "Not found", 404
+        return send_file(full, mimetype="audio/wav")
+
+    @app.route("/voice_studio/test_clone", methods=["POST"])
+    def vs_test_clone():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.test_clone_clip(
+                str(data.get("session_id") or ""),
+                str(data.get("clip_id") or ""),
+                str(data.get("ref_text") or ""),
+                str(data.get("test_text") or ""),
+                str(data.get("engine_mode") or "espeech"),
+            ))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/add_voice", methods=["POST"])
+    def vs_add_voice():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.add_voice_from_clip(
+                str(data.get("session_id") or ""),
+                str(data.get("clip_id") or ""),
+                data,
+            ))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/delete_voice", methods=["POST"])
+    def vs_delete_voice():
+        data = request.get_json(silent=True) or {}
+        vid = str(data.get("voice_id") or "").strip()
+        res = config.delete_custom_voice(vid)
+        if res.get("ok") and callable(on_voice_deleted):
+            on_voice_deleted(vid)
+        return jsonify(res)
+
+    @app.route("/voice_studio/delete_session", methods=["POST"])
+    def vs_delete_session():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.delete_session(str(data.get("session_id") or "")))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))

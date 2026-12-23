@@ -1,0 +1,642 @@
+"""
+Студия голосов из аудиокниг (Lenin Audio Books, Этап 3).
+Парсит аудиокнигу: извлечение окна -> Whisper (сегменты + текст) -> оценка чистоты (пол шума/музыки, F0)
+-> нарезка 5-11.5 с (48 kHz mono) -> ECAPA-кластеризация -> тест клонирования ESpeech/Qwen ->
+добавление в комплекс (assets/voices_ref + data/custom_voices.json + assets/voice_samples).
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Dict, List, Optional
+
+import numpy as np
+
+import config
+
+ALLOWED_ROOTS = ("/mnt/city17", "/home/dark")
+AUDIO_EXTS = (".mp3", ".m4b", ".m4a", ".wav", ".ogg", ".flac", ".opus")
+_SESSION_LOCK = threading.Lock()
+_ACTIVE_SESSIONS = set()
+_ACCENTOR = None
+_ACCENTOR_LOCK = threading.Lock()
+_SID_RE = re.compile(r"^st_[0-9_]+_[0-9a-f]{4}$")
+
+
+def create_session_dir():
+    """Создаёт папку новой сессии (включая подпапку source) и возвращает (sid, sdir)."""
+    sid = time.strftime("st_%Y%m%d_%H%M%S_") + secrets.token_hex(2)
+    sdir = _session_dir(sid)
+    os.makedirs(os.path.join(sdir, "source"), exist_ok=True)
+    return sid, sdir
+
+
+def _session_dir(sid: str) -> str:
+    if not sid or not _SID_RE.match(sid):
+        raise ValueError("Некорректный ID сессии")
+    base = os.path.abspath(config.VOICE_STUDIO_DIR)
+    p = os.path.abspath(os.path.join(base, sid))
+    if os.path.dirname(p) != base:
+        raise ValueError("Недопустимый путь сессии")
+    return p
+
+
+def _write_json(path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _read_json(path: str, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def browse_server_dir(path: str = "/mnt/city17") -> Dict:
+    """Безопасный просмотр папок и аудиофайлов внутри ALLOWED_ROOTS."""
+    target = os.path.abspath(path or "/mnt/city17")
+    if not any(target == r or target.startswith(r + os.sep) for r in ALLOWED_ROOTS):
+        return {"ok": False, "error": "Доступ разрешён только внутри /mnt/city17 и /home/dark"}
+    if not os.path.isdir(target):
+        return {"ok": False, "error": "Папка не найдена"}
+    dirs = []
+    files = []
+    try:
+        for name in sorted(os.listdir(target), key=lambda x: x.lower()):
+            if name.startswith("."):
+                continue
+            full = os.path.join(target, name)
+            try:
+                if os.path.isdir(full):
+                    dirs.append({"name": name, "path": full})
+                elif name.lower().endswith(AUDIO_EXTS):
+                    sz_mb = round(os.path.getsize(full) / 1048576.0, 2)
+                    files.append({"name": name, "path": full, "size_mb": sz_mb})
+            except OSError:
+                continue
+    except OSError as e:
+        return {"ok": False, "error": f"Не удалось прочитать папку: {e}"}
+    parent = os.path.dirname(target)
+    if not any(parent == r or parent.startswith(r + os.sep) for r in ALLOWED_ROOTS):
+        parent = ""
+    return {
+        "ok": True,
+        "path": target,
+        "parent": parent,
+        "roots": list(ALLOWED_ROOTS),
+        "dirs": dirs[:200],
+        "files": files[:200],
+    }
+
+
+def _estimate_f0_autocorr(x: np.ndarray, sr: int = 16000) -> float:
+    """Быстрая оценка медианного F0 (65-320 Гц) без обязательного parselmouth."""
+    win = int(sr * 0.04)
+    hop = int(sr * 0.02)
+    min_lag = int(sr / 320.0)
+    max_lag = int(sr / 65.0)
+    vals = []
+    if len(x) < win + max_lag:
+        return 120.0
+    rms_all = float(np.sqrt(np.mean(x ** 2)) + 1e-9)
+    for start in range(0, len(x) - win, hop):
+        fr = x[start:start + win]
+        if float(np.sqrt(np.mean(fr ** 2))) < rms_all * 0.55:
+            continue
+        fr = fr - np.mean(fr)
+        ac = np.correlate(fr, fr, mode="full")[win - 1:]
+        if ac[0] <= 1e-9:
+            continue
+        seg = ac[min_lag:max_lag]
+        if seg.size == 0:
+            continue
+        idx = int(np.argmax(seg))
+        if seg[idx] / ac[0] > 0.32:
+            vals.append(sr / float(min_lag + idx))
+    return float(np.median(vals)) if vals else 120.0
+
+
+def analyze_clip_metrics(x_16k: np.ndarray, sr: int = 16000) -> Dict:
+    """Оценка качества клипа: пол шума/музыки (как в music_check.py), тональность тишины, F0, пол."""
+    if x_16k.size < sr // 2:
+        return {
+            "noise_floor_db": -10.0,
+            "tonal_ratio": 1.0,
+            "f0_hz": 120,
+            "gender": "male",
+            "quality_score": 0,
+            "quality_label": "Шум/музыка",
+        }
+    hop = max(1, int(sr * 0.02))
+    n = len(x_16k) // hop
+    fr = x_16k[:n * hop].reshape(n, hop)
+    db = 20.0 * np.log10(np.sqrt(np.mean(fr ** 2, axis=1)) + 1e-9)
+    p95 = float(np.percentile(db, 95))
+    p10 = float(np.percentile(db, 10))
+    floor_db = round(p10 - p95, 1)
+    quiet = fr[db <= np.percentile(db, 20)]
+    ton = 0
+    hann = np.hanning(hop)
+    for f in quiet:
+        s = np.abs(np.fft.rfft(f * hann)) + 1e-9
+        flat = float(np.exp(np.mean(np.log(s))) / np.mean(s))
+        if flat < 0.15:
+            ton += 1
+    tonal_ratio = round(ton / float(max(1, len(quiet))), 2)
+
+    f0 = _estimate_f0_autocorr(x_16k, sr)
+    try:
+        import parselmouth
+        snd = parselmouth.Sound(x_16k.astype(np.float64), sampling_frequency=sr)
+        pitch = snd.to_pitch(pitch_floor=60, pitch_ceiling=380)
+        v = pitch.selected_array["frequency"]
+        v = v[v > 0]
+        if v.size >= 10:
+            f0 = float(np.median(v))
+    except Exception:
+        pass
+
+    gender = "male" if f0 < 165.0 else "female"
+    # Балл чистоты 0..100
+    score_floor = max(0.0, min(60.0, (-floor_db - 10.0) * 2.0))
+    score_ton = max(0.0, min(40.0, (1.0 - tonal_ratio) * 40.0))
+    score = int(round(score_floor + score_ton))
+    if floor_db <= -30.0 and tonal_ratio < 0.35:
+        label = "Чистый"
+    elif floor_db <= -22.0 and tonal_ratio < 0.55:
+        label = "Средний"
+    else:
+        label = "Шум/музыка"
+    return {
+        "noise_floor_db": floor_db,
+        "tonal_ratio": tonal_ratio,
+        "f0_hz": int(round(f0)),
+        "gender": gender,
+        "quality_score": score,
+        "quality_label": label,
+    }
+
+
+def build_candidates(segments: List[Dict], min_dur: float = 5.0, max_dur: float = 11.5) -> List[Dict]:
+    """Склеивает соседние сегменты Whisper в кандидаты длиной min_dur..max_dur секунд."""
+    cands = []
+    cur = None
+    for seg in segments or []:
+        t0 = float(seg.get("start", 0.0))
+        t1 = float(seg.get("end", t0))
+        txt = (seg.get("text") or "").strip()
+        if not txt or t1 <= t0:
+            continue
+        if cur is None:
+            cur = {"start": t0, "end": t1, "text": txt}
+            continue
+        gap = t0 - cur["end"]
+        new_dur = t1 - cur["start"]
+        if gap <= 0.85 and new_dur <= max_dur:
+            cur["end"] = t1
+            cur["text"] = (cur["text"] + " " + txt).strip()
+            if new_dur >= min_dur and txt.endswith((".", "!", "?", "…")):
+                cands.append(cur)
+                cur = None
+        else:
+            dur = cur["end"] - cur["start"]
+            if min_dur <= dur <= max_dur:
+                cands.append(cur)
+            cur = {"start": t0, "end": t1, "text": txt} if (t1 - t0) <= max_dur else None
+    if cur is not None:
+        dur = cur["end"] - cur["start"]
+        if min_dur <= dur <= max_dur:
+            cands.append(cur)
+    # Отсеиваем слишком короткие по словам
+    out = []
+    for c in cands:
+        if len(c["text"].split()) >= 5:
+            c["dur"] = round(c["end"] - c["start"], 2)
+            out.append(c)
+    return out
+
+
+def _update_status(sid: str, pct: int, stage: str, msg: str = "", status: str = "running", error: str = "") -> None:
+    sdir = _session_dir(sid)
+    st_path = os.path.join(sdir, "status.json")
+    cur = _read_json(st_path, {"id": sid, "log": []})
+    log = list(cur.get("log") or [])
+    if msg:
+        ts = time.strftime("%H:%M:%S")
+        log.append(f"[{ts}] {msg}")
+        log = log[-80:]
+    cur.update({
+        "id": sid,
+        "status": status,
+        "progress": pct,
+        "stage": stage,
+        "error": error,
+        "log": log,
+        "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    _write_json(st_path, cur)
+
+
+def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: float, max_clusters: int) -> None:
+    sdir = _session_dir(sid)
+    clips_dir = os.path.join(sdir, "clips")
+    os.makedirs(clips_dir, exist_ok=True)
+    os.makedirs(os.path.join(sdir, "clones"), exist_ok=True)
+    wav_16k = os.path.join(sdir, "window_16k.wav")
+    asr_json = os.path.join(sdir, "asr.json")
+    try:
+        # 1. Извлечение окна 16 kHz mono
+        _update_status(sid, 10, "Извлечение аудио", f"Читаю {os.path.basename(source_path)}...")
+        cmd = ["ffmpeg", "-y", "-v", "error"]
+        if start_min and start_min > 0:
+            cmd += ["-ss", str(start_min * 60.0)]
+        cmd += ["-i", source_path]
+        if max_min and max_min > 0:
+            cmd += ["-t", str(max_min * 60.0)]
+        cmd += ["-ac", "1", "-ar", "16000", wav_16k]
+        subprocess.run(cmd, check=True)
+
+        # 2. Whisper сегментация и текст
+        _update_status(sid, 30, "Распознавание речи (Whisper)", "Запускаю faster-whisper на CPU...")
+        asr_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_asr.py")
+        r = subprocess.run(
+            [config.ASR_PYTHON, asr_script, wav_16k, asr_json, config.ASR_MODEL, str(config.ASR_THREADS)],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"Whisper error: {(r.stderr or r.stdout)[-400:]}")
+        segments = _read_json(asr_json, [])
+        _update_status(sid, 55, "Оценка чистоты и нарезка", f"Найдено сегментов: {len(segments)}")
+
+        # 3. Сборка кандидатов и метрики качества
+        cands = build_candidates(segments, min_dur=5.0, max_dur=11.5)
+        if not cands:
+            raise RuntimeError("Не найдено подходящих фраз длиной 5-11.5 с (попробуй увеличить окно анализа)")
+
+        raw_pcm = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", wav_16k, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+            capture_output=True, check=True,
+        ).stdout
+        full_arr = np.frombuffer(raw_pcm, dtype=np.float32)
+
+        scored = []
+        for c in cands:
+            i0 = max(0, int(c["start"] * 16000))
+            i1 = min(len(full_arr), int(c["end"] * 16000))
+            m = analyze_clip_metrics(full_arr[i0:i1], 16000)
+            rec = dict(c, **m)
+            scored.append(rec)
+        # Отбираем до 80 лучших по чистоте
+        scored.sort(key=lambda r: (r["quality_score"], 1 if r["text"].endswith((".", "!", "?", "…")) else 0), reverse=True)
+        scored = scored[:80]
+
+        manifest = []
+        clip_map = {}
+        for idx, rec in enumerate(scored, 1):
+            cid = f"cand_{idx:03d}"
+            out_wav = os.path.join(clips_dir, f"{cid}.wav")
+            t0 = max(0.0, start_min * 60.0 + rec["start"])
+            dur = rec["end"] - rec["start"]
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
+                 "-i", source_path, "-ac", "1", "-ar", "48000", out_wav],
+                check=True,
+            )
+            rec["id"] = cid
+            rec["wav_name"] = f"{cid}.wav"
+            rec["audio_url"] = f"/voice_studio/audio/{sid}/clips/{cid}.wav"
+            rec["abs_start_s"] = round(t0, 2)
+            manifest.append({"id": cid, "wav": out_wav})
+            clip_map[cid] = rec
+
+        # 4. ECAPA-кластеризация (с мягким откатом по F0)
+        _update_status(sid, 80, "Кластеризация голосов", f"Нарезано клипов: {len(manifest)}. Группирую по тембру...")
+        clusters = []
+        ecapa_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_ecapa.py")
+        man_path = os.path.join(sdir, "manifest.json")
+        ec_out = os.path.join(sdir, "clusters.json")
+        _write_json(man_path, manifest)
+        try:
+            r_ec = subprocess.run(
+                [config.TIMBRE_PYTHON, ecapa_script, man_path, ec_out, config.TIMBRE_MODEL_DIR, str(config.TIMBRE_THREADS)],
+                capture_output=True, text=True, timeout=600,
+            )
+            if r_ec.returncode == 0 and os.path.exists(ec_out):
+                ec_data = _read_json(ec_out, {})
+                for cl in (ec_data.get("clusters") or [])[:max_clusters]:
+                    members = []
+                    for mem in cl.get("members") or []:
+                        if mem["id"] in clip_map:
+                            cobj = dict(clip_map[mem["id"]])
+                            cobj["cluster_sim"] = mem.get("sim", 1.0)
+                            members.append(cobj)
+                    if members:
+                        members.sort(key=lambda m: (m["quality_score"], m.get("cluster_sim", 0)), reverse=True)
+                        clusters.append(members[:5])
+        except Exception as e:
+            _update_status(sid, 85, "Кластеризация голосов", f"ECAPA недоступна, группирую по F0: {e}")
+
+        if not clusters:
+            # Откат: простые корзины по F0
+            buckets = {}
+            for rec in clip_map.values():
+                b = int(rec["f0_hz"] // 25) * 25
+                buckets.setdefault(b, []).append(rec)
+            for b in sorted(buckets.keys())[:max_clusters]:
+                ms = sorted(buckets[b], key=lambda m: m["quality_score"], reverse=True)[:5]
+                clusters.append(ms)
+
+        out_clusters = []
+        for idx, members in enumerate(clusters, 1):
+            f0_med = int(round(np.median([m["f0_hz"] for m in members])))
+            g = "male" if f0_med < 165 else "female"
+            best_q = members[0]["quality_label"]
+            out_clusters.append({
+                "id": idx,
+                "label": f"Голос #{idx}",
+                "f0_hz": f0_med,
+                "gender": g,
+                "quality_label": best_q,
+                "count": len(members),
+                "clips": members,
+            })
+
+        session_data = {
+            "id": sid,
+            "source_name": os.path.basename(source_path),
+            "source_path": source_path,
+            "start_min": start_min,
+            "max_min": max_min,
+            "total_clips": len(manifest),
+            "clusters": out_clusters,
+            "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _write_json(os.path.join(sdir, "session.json"), session_data)
+        # Удаляем большой промежуточный window_16k.wav
+        try:
+            if os.path.exists(wav_16k):
+                os.remove(wav_16k)
+        except OSError:
+            pass
+        _update_status(
+            sid, 100, "Готово",
+            f"Найдено голосов: {len(out_clusters)} (клипов: {len(manifest)})",
+            status="done",
+        )
+    except Exception as e:
+        _update_status(sid, 0, "Ошибка", str(e), status="error", error=str(e))
+    finally:
+        with _SESSION_LOCK:
+            _ACTIVE_SESSIONS.discard(sid)
+
+
+def start_parse_job(
+    source_path: str,
+    start_min: float = 0.0,
+    max_min: float = 15.0,
+    max_clusters: int = 12,
+    precreated_sid: Optional[str] = None,
+) -> str:
+    if not os.path.exists(source_path):
+        raise FileNotFoundError(f"Файл не найден: {source_path}")
+    if precreated_sid:
+        sid = precreated_sid
+        sdir = _session_dir(sid)
+        os.makedirs(sdir, exist_ok=True)
+    else:
+        sid = time.strftime("st_%Y%m%d_%H%M%S_") + secrets.token_hex(2)
+        sdir = _session_dir(sid)
+        os.makedirs(sdir, exist_ok=True)
+    with _SESSION_LOCK:
+        _ACTIVE_SESSIONS.add(sid)
+    _write_json(os.path.join(sdir, "status.json"), {
+        "id": sid,
+        "status": "running",
+        "progress": 2,
+        "stage": "Запуск",
+        "source_name": os.path.basename(source_path),
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "log": [f"[{time.strftime('%H:%M:%S')}] Старт анализа: {os.path.basename(source_path)}"],
+        "error": "",
+    })
+    t = threading.Thread(
+        target=_run_parse_session,
+        args=(sid, source_path, float(start_min or 0), float(max_min or 0), int(max_clusters or 12)),
+        daemon=True,
+    )
+    t.start()
+    return sid
+
+
+def _mark_if_interrupted(sid: str, sdir: str, st: dict) -> dict:
+    if st and st.get("status") == "running":
+        with _SESSION_LOCK:
+            alive = sid in _ACTIVE_SESSIONS
+        if not alive:
+            st = dict(st)
+            st["status"] = "interrupted"
+            st["stage"] = "Прервано"
+            st["error"] = "Разбор был прерван перезапуском сервера"
+            _write_json(os.path.join(sdir, "status.json"), st)
+    return st
+
+
+def get_session(sid: str) -> Dict:
+    sdir = _session_dir(sid)
+    if not os.path.isdir(sdir):
+        return {"ok": False, "error": "Сессия не найдена"}
+    st = _read_json(os.path.join(sdir, "status.json"), {})
+    st = _mark_if_interrupted(sid, sdir, st)
+    sess = _read_json(os.path.join(sdir, "session.json"), None)
+    return {"ok": True, "status": st, "session": sess}
+
+
+def list_sessions() -> List[Dict]:
+    out = []
+    if not os.path.isdir(config.VOICE_STUDIO_DIR):
+        return out
+    for name in sorted(os.listdir(config.VOICE_STUDIO_DIR), reverse=True):
+        if not _SID_RE.match(name):
+            continue
+        sdir = os.path.join(config.VOICE_STUDIO_DIR, name)
+        st = _read_json(os.path.join(sdir, "status.json"), {})
+        st = _mark_if_interrupted(name, sdir, st)
+        sess = _read_json(os.path.join(sdir, "session.json"), {}) or {}
+        out.append({
+            "id": name,
+            "source_name": st.get("source_name") or sess.get("source_name") or name,
+            "status": st.get("status", "unknown"),
+            "progress": st.get("progress", 0),
+            "clusters": len(sess.get("clusters") or []),
+            "created": st.get("created") or sess.get("created") or "",
+        })
+    return out[:30]
+
+
+def delete_session(sid: str) -> Dict:
+    sdir = _session_dir(sid)
+    if not os.path.isdir(sdir):
+        return {"ok": False, "error": "Сессия не найдена"}
+    shutil.rmtree(sdir, ignore_errors=True)
+    return {"ok": True, "id": sid}
+
+
+def _espeech_post(base: str, path: str, body: dict, timeout: float = 180.0):
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        base + path, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(), dict(r.headers.items())
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers.items())
+
+
+def _safe_stress(text: str) -> str:
+    global _ACCENTOR
+    try:
+        with _ACCENTOR_LOCK:
+            if _ACCENTOR is None:
+                from silero_stress import load_accentor
+                _ACCENTOR = load_accentor()
+        return _ACCENTOR(text, stress_single_vowel=False)
+    except Exception:
+        return text
+
+
+def test_clone_clip(sid: str, clip_id: str, ref_text: str, test_text: str, engine_mode: str = "espeech") -> Dict:
+    """Тестовое клонирование выбранного клипа на ноутбуке (ESpeech или Qwen)."""
+    sdir = _session_dir(sid)
+    clip_safe = os.path.basename(str(clip_id or ""))
+    if not re.match(r"^cand_[0-9]{3}$", clip_safe):
+        return {"ok": False, "error": "Некорректный ID клипа"}
+    clip_path = os.path.join(sdir, "clips", f"{clip_safe}.wav")
+    if not os.path.exists(clip_path):
+        return {"ok": False, "error": "Файл клипа не найден"}
+    ref_text = (ref_text or "").strip()
+    test_text = (test_text or "").strip() or "Привет! Это тестовая фраза для проверки нового голоса."
+    if not ref_text:
+        return {"ok": False, "error": "Заполни текст образца"}
+
+    from src import espeech_link
+    base, _ = espeech_link.find(timeout=4.0)
+    if not base:
+        return {
+            "ok": False,
+            "error": "Ноутбук ESpeech сейчас не подключён. Подключи его на главной странице, чтобы послушать тестовый клон.",
+        }
+
+    engine_mode = "qwen" if engine_mode == "qwen" else "espeech"
+    wav_bytes = open(clip_path, "rb").read()
+    vname = f"studio_{sid}_{clip_safe}_{engine_mode}"
+    payload = {
+        "name": vname,
+        "text": ref_text,
+        "stressed": _safe_stress(ref_text),
+        "wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+    }
+    if engine_mode == "qwen":
+        payload["qwen"] = "ru-stress"
+    code, body, _ = _espeech_post(base, "/voice", payload, timeout=180.0)
+    if code != 200:
+        return {"ok": False, "error": f"Ноутбук не принял образец: {code} {body[:200]!r}"}
+
+    t_body = {"voice": vname, "text": test_text, "stressed": _safe_stress(test_text)}
+    code2, audio_bytes, hdrs = _espeech_post(base, "/tts", t_body, timeout=180.0)
+    if code2 != 200:
+        return {"ok": False, "error": f"Ошибка синтеза клона: {code2} {audio_bytes[:200]!r}"}
+
+    h8 = hashlib.sha256((ref_text + "|" + test_text).encode("utf-8")).hexdigest()[:8]
+    clone_name = f"{clip_safe}_{engine_mode}_{h8}.wav"
+    clone_path = os.path.join(sdir, "clones", clone_name)
+    os.makedirs(os.path.dirname(clone_path), exist_ok=True)
+    with open(clone_path, "wb") as f:
+        f.write(audio_bytes)
+    return {
+        "ok": True,
+        "audio_url": f"/voice_studio/audio/{sid}/clones/{clone_name}",
+        "clone_file": clone_name,
+        "engine": hdrs.get("X-Engine", engine_mode),
+    }
+
+
+def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
+    """Сохраняет клип в assets/voices_ref/custom_<id>.wav, регистрирует в custom_voices.json и делает сэмпл."""
+    sdir = _session_dir(sid)
+    clip_safe = os.path.basename(str(clip_id or ""))
+    if not re.match(r"^cand_[0-9]{3}$", clip_safe):
+        return {"ok": False, "error": "Некорректный ID клипа"}
+    clip_path = os.path.join(sdir, "clips", f"{clip_safe}.wav")
+    if not os.path.exists(clip_path):
+        return {"ok": False, "error": "Файл клипа не найден"}
+
+    vid = str(payload.get("id") or "").strip().lower()
+    if not re.match(r"^[a-z][a-z0-9_]{2,31}$", vid):
+        return {"ok": False, "error": "ID голоса: только латиница, цифры и _, длина 3-32 символа"}
+    if vid in config._BUILTIN_VOICE_IDS:
+        return {"ok": False, "error": f"ID '{vid}' уже занят встроенным голосом"}
+    config.load_custom_voices()
+    if vid in config.VOICE_CATALOG and not payload.get("overwrite"):
+        return {"ok": False, "error": f"Голос с ID «{vid}» уже существует. Задай другой ID."}
+
+    os.makedirs(config.VOICES_REF_DIR, exist_ok=True)
+    os.makedirs(config.VOICE_SAMPLES_DIR, exist_ok=True)
+    dest_name = f"custom_{vid}.wav"
+    dest_wav = os.path.join(config.VOICES_REF_DIR, dest_name)
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", clip_path, "-ac", "1", "-ar", "48000", dest_wav],
+        check=True,
+    )
+
+    spec = {
+        "id": vid,
+        "name": payload.get("name"),
+        "gender": payload.get("gender", "male"),
+        "f0": payload.get("f0", 120),
+        "subgroup": payload.get("subgroup", "custom"),
+        "engine_mode": payload.get("engine_mode", "espeech"),
+        "ref_wav": dest_name,
+        "ref_text": payload.get("ref_text"),
+        "fallback": payload.get("fallback"),
+        "desc": payload.get("desc") or "Пользовательский голос из аудиокниги",
+        "sample_text": payload.get("sample_text") or payload.get("ref_text") or "",
+        "roles": payload.get("roles") or [],
+    }
+    try:
+        reg = config.register_custom_voice(spec)
+    except Exception as e:
+        if os.path.exists(dest_wav):
+            os.remove(dest_wav)
+        return {"ok": False, "error": str(e)}
+
+    # Генерация сэмпла для каталога: берём свежий клон, если есть, иначе оригинал клипа
+    sample_src = clip_path
+    clones_dir = os.path.join(sdir, "clones")
+    if os.path.isdir(clones_dir):
+        matching = sorted(
+            [os.path.join(clones_dir, fn) for fn in os.listdir(clones_dir) if fn.startswith(clip_safe + "_") and fn.endswith(".wav")],
+            key=lambda p: os.path.getmtime(p),
+            reverse=True,
+        )
+        if matching:
+            sample_src = matching[0]
+    sample_mp3 = os.path.join(config.VOICE_SAMPLES_DIR, f"{vid}.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", sample_src, "-ac", "1", "-b:a", "96k", sample_mp3],
+        check=True,
+    )
+    return {"ok": True, "voice_id": vid, "entry": reg["entry"]}

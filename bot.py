@@ -256,6 +256,11 @@ def jingle_keyboard(current_style: str):
 # ─── Каталог голосов: группы, страницы, короткие callback_data по номерам ───
 # В callback_data передаём номера (а не имена): id голосов содержат "_", а лимит Telegram 64 байта.
 VOICE_IDS = list(config.VOICE_CATALOG.keys())
+
+
+def _voice_ids():
+    config.load_custom_voices()
+    return list(config.VOICE_CATALOG.keys())
 GROUP_IDS = list(config.VOICE_GROUPS.keys())
 PAGE_SIZE = 8
 
@@ -308,7 +313,7 @@ def group_keyboard(state: dict, gi: int, page: int):
     vids = _group_voices(gi)
     buttons = []
     for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
-        vi = VOICE_IDS.index(vid)
+        vi = _voice_ids().index(vid)
         if not config.VOICE_CATALOG[vid].get("auto_cast", True):
             mark = "✋"  # только вручную: в автоматическую раздачу не входит
         else:
@@ -330,7 +335,7 @@ def narrator_voices_keyboard(state: dict, gi: int, page: int):
     vids = _group_voices(gi)
     buttons = []
     for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
-        vi = VOICE_IDS.index(vid)
+        vi = _voice_ids().index(vid)
         star = "⭐ " if vid == state["narrator"] else ""
         buttons.append([_btn(f"{star}{voice_title(vid)}", f"nr:{vi}"), _btn("▶", f"sm:{vi}")])
     buttons += _nav_row(f"nrv:{gi}", page, len(vids))
@@ -373,7 +378,7 @@ def casting_voices_keyboard(state: dict, ci: int, gi: int, page: int):
     current = state["characters"].get(names[ci]) if ci < len(names) else None
     buttons = []
     for vid in vids[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
-        vi = VOICE_IDS.index(vid)
+        vi = _voice_ids().index(vid)
         mark = "✔ " if vid == current else ""
         buttons.append([_btn(f"{mark}{voice_title(vid)}", f"as:{ci}:{vi}"), _btn("▶", f"sm:{vi}")])
     buttons += _nav_row(f"cg:{ci}:{gi}", page, len(vids))
@@ -640,10 +645,10 @@ async def assign_voice_to_char(callback: types.CallbackQuery):
     state = get_state(callback.from_user.id)
     ci, vi = _cb_ints(callback.data)
     names = _char_names(state)
-    if ci >= len(names) or vi >= len(VOICE_IDS):
+    if ci >= len(names) or vi >= len(_voice_ids()):
         await callback.answer("Список изменился, открой кастинг заново")
         return
-    full_name, voice_id = names[ci], VOICE_IDS[vi]
+    full_name, voice_id = names[ci], _voice_ids()[vi]
     state["characters"][full_name] = voice_id
     if state.get("script"):
         for s in state["script"]:
@@ -691,7 +696,10 @@ async def show_voice_group(callback: types.CallbackQuery):
 async def toggle_voice(callback: types.CallbackQuery):
     state = get_state(callback.from_user.id)
     vi, gi, page = _cb_ints(callback.data)
-    voice_id = VOICE_IDS[vi]
+    vids = _voice_ids()
+    if vi >= len(vids):
+        return await callback.answer("Список устарел", show_alert=True)
+    voice_id = vids[vi]
     name = config.VOICE_CATALOG[voice_id]["name"]
     if not config.VOICE_CATALOG[voice_id].get("auto_cast", True):
         await callback.answer(f"{name}: только вручную, назначьте его персонажу в разделе ролей", show_alert=True)
@@ -700,7 +708,7 @@ async def toggle_voice(callback: types.CallbackQuery):
         state["excluded"].discard(voice_id)
         ans = f"{name} включён"
     else:
-        remaining = set(VOICE_IDS) - state["excluded"] - {voice_id}
+        remaining = set(vids) - state["excluded"] - {voice_id}
         if not remaining:
             await callback.answer("Нельзя отключить все голоса!")
             return
@@ -737,7 +745,7 @@ async def select_narrator_in_group(callback: types.CallbackQuery):
 async def set_narrator(callback: types.CallbackQuery):
     state = get_state(callback.from_user.id)
     (vi,) = _cb_ints(callback.data)
-    voice_id = VOICE_IDS[vi]
+    voice_id = _voice_ids()[vi]
     state["narrator"] = voice_id
     info = config.VOICE_CATALOG[voice_id]
     await callback.answer(f"Рассказчик: {info['name']}")
@@ -759,10 +767,13 @@ def _make_sample_sync(voice_id: str, path: str) -> str:
 @dp.callback_query(F.data.startswith("sm:"))
 async def play_sample(callback: types.CallbackQuery):
     (vi,) = _cb_ints(callback.data)
-    if vi >= len(VOICE_IDS):
+    if vi >= len(_voice_ids()):
         await callback.answer("Неизвестный голос")
         return
-    voice_id = VOICE_IDS[vi]
+    vids = _voice_ids()
+    if vi >= len(vids):
+        return await callback.answer("Список устарел", show_alert=True)
+    voice_id = vids[vi]
     info = config.VOICE_CATALOG[voice_id]
     sample_path = os.path.join(config.VOICE_SAMPLES_DIR, f"{voice_id}.mp3")
     try:

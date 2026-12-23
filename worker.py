@@ -39,6 +39,8 @@ def build_cmd(job: dict) -> list:
            "--mode", p.get("analysis_mode") or getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid")]
     if p.get("excluded"):
         cmd += ["--exclude", ",".join(p["excluded"])]
+    if p.get("disabled_subgroups"):
+        cmd += ["--exclude-subgroups", ",".join(p["disabled_subgroups"])]
     if p.get("series"):
         cmd += ["--series", str(p["series"])[:100]]
     if p.get("universe"):  # вселенная, выбранная в вебе («warhammer40k» или «none»)

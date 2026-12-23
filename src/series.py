@@ -196,8 +196,45 @@ def list_series() -> List[Dict]:
                 try:
                     with open(os.path.join(SERIES_DIR, fn), "r", encoding="utf-8") as f:
                         d = json.load(f)
-                    out.append({"name": d.get("name", fn[:-5]), "characters": len(d.get("characters", {})),
-                                "books": len(d.get("books", []))})
+                    s = fn[:-5]
+                    out.append({
+                        "name": d.get("name", s),
+                        "slug": s,
+                        "characters": len(d.get("characters", {})),
+                        "books": len(d.get("books", [])),
+                        "has_stress": os.path.exists(os.path.join(SERIES_DIR, s + ".stress.txt")),
+                    })
                 except Exception:
                     pass
     return out
+
+
+def delete_series(name_or_slug: str, delete_stress: bool = True) -> Dict:
+    """Удаляет конфиг серии (и при delete_stress=True словарь ударений серии). Книги и сценарии не трогает."""
+    s = slug(name_or_slug)
+    if not s:
+        return {"ok": False, "error": "Некорректное имя серии"}
+    base_dir = os.path.abspath(SERIES_DIR)
+    json_p = os.path.abspath(os.path.join(base_dir, s + ".json"))
+    stress_p = os.path.abspath(os.path.join(base_dir, s + ".stress.txt"))
+    lock_p = os.path.abspath(os.path.join(base_dir, s + ".json.lock"))
+    if os.path.dirname(json_p) != base_dir or os.path.dirname(stress_p) != base_dir:
+        return {"ok": False, "error": "Недопустимый путь серии"}
+    has_json = os.path.exists(json_p)
+    has_stress = delete_stress and os.path.exists(stress_p)
+    if not has_json and not has_stress:
+        return {"ok": False, "error": "Серия не найдена"}
+    deleted: List[str] = []
+    with _locked(s):
+        if os.path.exists(json_p):
+            os.remove(json_p)
+            deleted.append(os.path.basename(json_p))
+        if delete_stress and os.path.exists(stress_p):
+            os.remove(stress_p)
+            deleted.append(os.path.basename(stress_p))
+    try:
+        if os.path.exists(lock_p):
+            os.remove(lock_p)
+    except OSError:
+        pass
+    return {"ok": True, "slug": s, "deleted": deleted}

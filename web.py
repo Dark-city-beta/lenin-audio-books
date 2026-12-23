@@ -20,6 +20,7 @@ state = {
     "file_name": None,
     "narrator": config.DEFAULT_NARRATOR_VOICE,
     "excluded": set(),
+    "disabled_subgroups": set(),
     "export_format": getattr(config, "DEFAULT_EXPORT_FORMAT", "both"),
     "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
     "speed": config.DEFAULT_SPEED,
@@ -296,6 +297,100 @@ HTML_TEMPLATE = """
         }
         .engine-group-header.silero_cis { border-left-color: var(--violet); }
         .engine-group-header.fantasy { border-left-color: #c6f24e; }
+        .engine-group-header.narrators { border-left-color: var(--amber); }
+        .engine-group-header.wh40k { border-left-color: var(--cyan); }
+        .engine-group-header.witcher { border-left-color: #c6f24e; }
+        .engine-group-header.orks { border-left-color: #7cd947; }
+        .engine-group-header.robots { border-left-color: #82b8ff; }
+        .engine-group-header.elders_witches { border-left-color: #e09bff; }
+        .engine-group-header.monsters { border-left-color: var(--red); }
+        .engine-group-header.custom { border-left-color: var(--orange); }
+
+        /* Фильтр подгрупп голосов и отметки занятых */
+        .voice-filter-bar { background: var(--inset); border: 1px solid var(--line-dim); padding: 10px 12px; margin: 10px 0 12px; }
+        .filter-top-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .sg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+        .sg-chip {
+            font-family: var(--mono); font-size: 11.5px; padding: 4px 9px; cursor: pointer;
+            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.4); color: var(--muted);
+            opacity: 0.65; transition: border-color 0.15s, color 0.15s, background 0.15s, opacity 0.15s;
+        }
+        .sg-chip:hover { border-color: var(--line); opacity: 0.95; }
+        .sg-chip.on {
+            border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.1);
+            opacity: 1;
+        }
+        .sg-cnt { opacity: 0.75; font-size: 10.5px; }
+        .hide-used-label {
+            cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+            font-size: 12px; font-family: var(--mono); color: var(--amber); margin-left: 4px;
+        }
+        .cast-dup-summary { font-family: var(--mono); font-size: 12px; margin-left: auto; }
+        .cast-dup-summary.ok { color: var(--green); }
+        .cast-dup-summary.warn { color: var(--amber); }
+        .casting-select.is-dup { border-color: var(--amber); box-shadow: 0 0 0 1px rgba(255, 210, 63, 0.35); }
+        .cast-dup-wrap { margin-top: 4px; font-family: var(--mono); font-size: 11.5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .cast-dup-badge { color: var(--amber); background: rgba(255, 210, 63, 0.1); border: 1px solid rgba(255, 210, 63, 0.4); padding: 1px 6px; }
+        .cast-save-ok { color: var(--green); }
+        .badge-used-in-book {
+            font-family: var(--mono); font-size: 10.5px; color: var(--amber);
+            border: 1px solid rgba(255, 210, 63, 0.45); background: rgba(255, 210, 63, 0.08);
+            padding: 1px 6px; white-space: nowrap;
+        }
+
+        /* Управление сохранёнными сериями */
+        .series-manage { margin-top: 10px; padding: 8px 12px; }
+        .series-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+            padding: 6px 8px; margin-top: 6px; background: rgba(0, 0, 0, 0.32); border: 1px solid var(--line-faint);
+        }
+        .series-meta { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+        .btn-danger-small {
+            font-family: var(--mono); font-size: 11.5px; color: var(--red); padding: 4px 8px;
+            background: rgba(255, 92, 92, 0.06); border: 1px solid rgba(255, 92, 92, 0.45); cursor: pointer;
+            transition: border-color 0.15s, background 0.15s;
+        }
+        .btn-danger-small:hover:not(:disabled) { border-color: var(--red); background: rgba(255, 92, 92, 0.16); }
+        .btn-danger-small:disabled { opacity: 0.45; cursor: not-allowed; }
+
+        /* Отключение категории голосов целиком */
+        .sg-cat-toggle { margin-right: 4px; width: 20px; height: 20px; }
+        .engine-group.cat-disabled > summary.engine-group-header { opacity: 0.52; filter: grayscale(0.35); }
+        .badge-cat-off {
+            font-family: var(--mono); font-size: 10.5px; color: var(--red);
+            border: 1px solid rgba(255, 92, 92, 0.45); background: rgba(255, 92, 92, 0.08);
+            padding: 1px 6px; white-space: nowrap;
+        }
+
+        /* Этап 2: допуски ролей и превью реальных реплик персонажа */
+        .badge-role {
+            display: inline-block; margin-left: 6px; font-family: var(--mono); font-size: 10.5px;
+            color: var(--cyan); border: 1px solid rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08);
+            padding: 1px 5px; vertical-align: middle; font-weight: 500;
+        }
+        .cast-line-play { font-size: 11px; padding: 5px 8px; flex: none; }
+        .cast-line-next { font-size: 12px; padding: 4px 7px; flex: none; }
+        .cast-line-next::before, .cast-line-next::after { content: ""; }
+        .preview-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 4px; }
+        .preview-quote { font-size: 12px; color: var(--text); margin-top: 3px; font-style: italic; opacity: 0.9; }
+        .preview-fallback { font-family: var(--mono); font-size: 11px; color: var(--amber); margin-top: 3px; }
+        .voice-roles-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 5px; }
+        .roles-label { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-right: 2px; }
+        .role-chip {
+            font-family: var(--mono); font-size: 10.5px; padding: 2px 6px; cursor: pointer;
+            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.45); color: var(--muted);
+            opacity: 0.65; transition: all 0.15s;
+        }
+        .role-chip:hover { border-color: var(--line); opacity: 1; }
+        .role-chip.on {
+            border-color: var(--cyan); color: var(--cyan); background: rgba(79, 216, 255, 0.12);
+            opacity: 1;
+        }
+        .roles-manual-tag {
+            font-family: var(--mono); font-size: 10.5px; color: var(--amber);
+            border: 1px solid rgba(255, 210, 63, 0.4); background: rgba(255, 210, 63, 0.08);
+            padding: 1px 5px;
+        }
         .voice-toggle.manual { cursor: default; border-color: var(--line-dim); }
         .voice-toggle.manual::after { content: "\\270B"; font-size: 12px; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
         summary.engine-group-header::-webkit-details-marker { display: none; }
@@ -403,7 +498,9 @@ HTML_TEMPLATE = """
                 <img class="logo" src="/favicon.svg" alt="" width="54" height="54">
                 <div>
                     <h1><span class="name">{{ project_title }}</span> v{{ version }} <span class="edition">[CYBER-EDITION]</span></h1>
-                    <p class="subtitle">STUDIO VOICE OVER // CASTING ENGINE &amp; SCRIPT EDITOR // CPU MODE [0% GPU]<span class="cursor">_</span></p>
+                    <p class="subtitle">STUDIO VOICE OVER // CASTING ENGINE &amp; SCRIPT EDITOR // CPU MODE [0% GPU]<span class="cursor">_</span>
+                        &nbsp;<a href="/voice_studio" class="btn-action-small" style="font-size:11px;padding:2px 7px;">🎙 Студия голосов</a>
+                    </p>
                 </div>
             </div>
             <div class="sys" id="sysPanel">
@@ -455,14 +552,36 @@ HTML_TEMPLATE = """
                     <input id="seriesInput" class="field" list="seriesList" value="{{ series_input }}" placeholder="определить по книге" style="flex: 1; min-width: 180px;">
                     <datalist id="seriesList">{% for s in series_all %}<option value="{{ s.name }}">{{ s.characters }} персонажей, книг: {{ s.books }}</option>{% endfor %}</datalist>
                     <button class="btn-action-small" onclick="setSeries()">Запомнить</button>
+                    <button type="button" class="btn-danger-small" id="btnDeleteSeries" onclick="deleteSelectedSeries()" title="Удалить конфиг выбранной серии (голоса персонажей и словарь ударений)">✕ Удалить</button>
                     <span id="seriesSaved" style="font-size: 12px; color: var(--green);"></span>
                 </div>
                 <div class="hint mt8">
                     У книг одной серии общие персонажи и голоса: Ариман звучит одинаково во всех рассказах.
                     Пусто: серия берётся из FB2 или из названия «Серия: книга». Задай до загрузки книги
                     или нажми «Переразметить».
-                    {% if book_series %}<br>Текущая книга в серии <b style="color: var(--cyan)">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.{% endif %}
+                    {% if book_series %}<span id="bookSeriesInfo"><br>Текущая книга в серии <b style="color: var(--cyan)">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.</span>{% endif %}
                 </div>
+                <details class="fold series-manage" id="seriesManage">
+                    <summary>🗂 Сохранённые серии (<span id="seriesCount">{{ series_all|length }}</span>) - выбрать или удалить</summary>
+                    <div id="seriesManageList">
+                        {% if series_all %}
+                        {% for s in series_all %}
+                        <div class="series-row" data-slug="{{ s.slug }}" data-name="{{ s.name }}">
+                            <div>
+                                <b style="color: #fff;">{{ s.name }}</b>
+                                <span class="series-meta">({{ s.characters }} перс., книг: {{ s.books }}{% if s.has_stress %}, словарь ударений{% endif %})</span>
+                            </div>
+                            <div class="row" style="gap: 6px;">
+                                <button type="button" class="btn-action-small" onclick="pickSeries(this)">Выбрать</button>
+                                <button type="button" class="btn-danger-small" onclick="deleteSeriesItem(this)">✕ Удалить</button>
+                            </div>
+                        </div>
+                        {% endfor %}
+                        {% else %}
+                        <div class="hint mt8">Сохранённых серий пока нет.</div>
+                        {% endif %}
+                    </div>
+                </details>
                 <div class="row mt12">
                     <b>🌌 Вселенная:</b>
                     <select id="universeSelect" class="field" onchange="setUniverse()" style="flex: 1; min-width: 180px;">
@@ -508,6 +627,27 @@ HTML_TEMPLATE = """
             <h3>Кастинг голосов для персонажей:</h3>
             <p class="hint">Смена голоса в таблице мгновенно переназначает диктора для ВСЕХ реплик этого персонажа в книге.</p>
 
+            <div class="voice-filter-bar">
+                <div class="filter-top-row">
+                    <b style="font-size: 12.5px; font-family: var(--mono);">Фильтр групп голосов:</b>
+                    <button type="button" class="btn-action-small" onclick="setSubgroupPreset('all')">Все</button>
+                    <button type="button" class="btn-action-small" onclick="setSubgroupPreset('base')">Только базовые</button>
+                    <button type="button" class="btn-action-small" onclick="setSubgroupPreset('fantasy')">Только фэнтези</button>
+                    <label class="hide-used-label" title="Убрать из выпадающих списков голоса, уже назначенные другим персонажам или рассказчику">
+                        <input type="checkbox" id="hideUsedVoices" onchange="toggleHideUsed(this.checked)">
+                        <span>Скрыть занятые</span>
+                    </label>
+                    <span id="castDupSummary" class="cast-dup-summary"></span>
+                </div>
+                <div class="sg-chips" id="subgroupChips">
+                    {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
+                    <button type="button" class="sg-chip on" data-sg="{{ sgid }}" onclick="toggleSubgroup('{{ sgid }}')" title="{{ sginfo.desc }}">
+                        {{ sginfo.short }} <span class="sg-cnt">({{ subgroup_voices[sgid]|length }})</span>
+                    </button>
+                    {% endfor %}
+                </div>
+            </div>
+
             <div class="table-wrap">
             <table class="casting-table">
                 <thead>
@@ -521,15 +661,20 @@ HTML_TEMPLATE = """
                 <tbody>
                     {% for c in characters %}
                     <tr>
-                        <td class="who">{{ 'Рассказчик' if c.name == 'narrator' else c.name }}</td>
+                        <td class="who">{{ 'Рассказчик' if c.name == 'narrator' else c.name }}{% if c.role and c.role != 'human' and c.role in voice_roles %}<span class="badge-role" title="Определённый типаж персонажа">{{ voice_roles[c.role].short }}</span>{% endif %}</td>
                         <td><span class="badge-gender {{ c.gender }}">{{ '👨 Мужской' if c.gender == 'male' else '👩 Женский' }}</span></td>
                         <td class="num">{{ c.count }}</td>
                         <td>
                             <div class="cast-voice">
-                            <select class="casting-select" onchange="updateCharacterVoice('{{ c.name }}', this.value)">
-                                {% for gid, ginfo in voice_groups.items() %}
-                                <optgroup label="{{ ginfo.name }}">
-                                    {% for vid, info in voices.items() if info.group == gid %}
+                            <select class="casting-select char-cast-select"
+                                    data-row-id="cast-{{ loop.index0 }}"
+                                    data-char="{{ c.name }}"
+                                    data-label="{{ 'Рассказчик' if c.name == 'narrator' else c.name }}"
+                                    data-voice="{{ c.voice }}"
+                                    onchange="onCastVoiceChange(this)">
+                                {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
+                                <optgroup label="{{ sginfo.name }}" data-sg="{{ sgid }}">
+                                    {% for vid, info in subgroup_voices[sgid] %}
                                     <option value="{{ vid }}" {{ 'selected' if c.voice == vid }}>
                                         {{ '👨' if info.gender == 'male' else '👩' }} {{ info.name }}, {{ info.pitch }}
                                     </option>
@@ -538,8 +683,18 @@ HTML_TEMPLATE = """
                                 {% endfor %}
                             </select>
                             <button type="button" class="btn-play cast-play" onclick="playCastSample(this)"
-                                    title="Послушать образец назначенного голоса" aria-label="Послушать образец голоса">▶</button>
+                                    title="Послушать эталонный образец голоса" aria-label="Послушать образец голоса">▶</button>
+                            {% set pl = char_preview_lines.get(c.name, []) %}
+                            {% if pl %}
+                            <button type="button" class="btn-play cast-line-play" data-char="{{ c.name }}" onclick="playCharLine(this)"
+                                    title="Озвучить реальную реплику этого персонажа выбранным голосом">▶ Реплика</button>
+                            {% if pl|length > 1 %}
+                            <button type="button" class="btn-action-small cast-line-next" data-char="{{ c.name }}" onclick="nextCharLine(this)"
+                                    title="Попробовать другую реплику этого персонажа">↻</button>
+                            {% endif %}
+                            {% endif %}
                             </div>
+                            <div class="cast-dup-wrap"></div>
                             <div class="cast-player"></div>
                         </td>
                     </tr>
@@ -580,14 +735,14 @@ HTML_TEMPLATE = """
                         </thead>
                         <tbody id="scriptTableBody">
                             {% for item in script[:150] %}
-                            <tr>
+                            <tr data-speaker="{{ item.speaker or 'Рассказчик' }}">
                                 <td class="idx">{{ loop.index }}</td>
                                 <td class="{{ 'spk-narr' if item.type == 'narrator' else 'spk-char' }}">{{ item.speaker or 'Рассказчик' }}</td>
                                 <td>
                                     <select class="casting-select small" onchange="updateLineVoice(this, this.value)">
-                                        {% for gid, ginfo in voice_groups.items() %}
-                                        <optgroup label="{{ ginfo.name }}">
-                                            {% for vid, info in voices.items() if info.group == gid %}
+                                        {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
+                                        <optgroup label="{{ sginfo.name }}" data-sg="{{ sgid }}">
+                                            {% for vid, info in subgroup_voices[sgid] %}
                                             <option value="{{ vid }}" {{ 'selected' if item.voice == vid }}>{{ info.name }}</option>
                                             {% endfor %}
                                         </optgroup>
@@ -644,7 +799,7 @@ HTML_TEMPLATE = """
 
         <!-- 4. Каталог голосов -->
         <div class="card">
-            <h2><span>4. Каталог голосов ({{ voices|length }}) <i>/ Voices</i></span></h2>
+            <h2><span>4. Каталог голосов ({{ voices|length }}) <i>/ Voices</i></span><a href="/voice_studio" class="btn-action-small" style="font-size:11.5px;text-transform:none;">🎙 Добавить из аудиокниги</a></h2>
             <div class="narrator-banner row spread">
                 <div>
                     📖 Основной голос рассказчика (авторский текст):
@@ -657,18 +812,25 @@ HTML_TEMPLATE = """
                 Все голоса работают без интернета.
             </p>
 
-            {% for gid, ginfo in voice_groups.items() %}
-            <details class="engine-group" {{ 'open' if gid != 'silero_cis' }}>
-                <summary class="engine-group-header {{ gid }}">
+            {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
+            <details class="engine-group {{ 'cat-disabled' if sgid in disabled_subgroups }}" data-subgroup="{{ sgid }}" {{ 'open' if sgid == 'silero' }}>
+                <summary class="engine-group-header {{ sgid }}">
                     <div class="engine-group-title">
-                        <span>{{ ginfo.name }}</span>
-                        {% set n = voices.values()|selectattr('group', 'equalto', gid)|list|length %}
+                        <button type="button"
+                                class="voice-toggle sg-cat-toggle {{ 'on' if sgid not in disabled_subgroups }}"
+                                id="cat-toggle-{{ sgid }}"
+                                onclick="event.preventDefault(); event.stopPropagation(); toggleCategory('{{ sgid }}')"
+                                title="Включить / отключить всю категорию (автокастинг и выпадающие списки)"></button>
+                        <span>{{ sginfo.name }}</span>
+                        {% set n = subgroup_voices[sgid]|length %}
                         <span class="voice-id-tag">{{ n }} {{ 'голос' if n % 10 == 1 and n % 100 != 11 else ('голоса' if n % 10 in [2, 3, 4] and n % 100 not in [12, 13, 14] else 'голосов') }}</span>
+                        <span class="badge-used-in-book" id="sg-used-{{ sgid }}" style="display:none;"></span>
+                        <span class="badge-cat-off" id="sg-off-{{ sgid }}" {% if sgid not in disabled_subgroups %}style="display:none;"{% endif %}>ВЫКЛ</span>
                     </div>
-                    <div class="engine-group-desc">{{ ginfo.desc }}</div>
+                    <div class="engine-group-desc">{{ sginfo.desc }}</div>
                 </summary>
 
-                {% for vid, info in voices.items() if info.group == gid %}
+                {% for vid, info in subgroup_voices[sgid] %}
                 <div class="voice-item {{ 'disabled' if vid in excluded }}" id="voice-{{ vid }}">
                     {% if info.auto_cast %}
                     <button class="voice-toggle {{ 'on' if vid not in excluded }}"
@@ -682,10 +844,24 @@ HTML_TEMPLATE = """
                         <div class="voice-header-row">
                             <span class="voice-name">{{ info.name }}</span>
                             <span class="badge-gender {{ info.gender }}">{{ '👨 Мужской' if info.gender == 'male' else '👩 Женский' }}</span>
-                            <span class="badge-engine {{ info.engine }}">{{ ginfo.name }}</span>
+                            <span class="badge-engine {{ info.engine }}">{{ voice_groups[info.group].name }}</span>
                             <span class="voice-id-tag">{{ vid }} · {{ info.f0 }} Гц</span>
+                            <span class="badge-used-in-book" id="used-badge-{{ vid }}" style="display:none;"></span>
                         </div>
                         <div class="voice-desc">{{ info.desc }}</div>
+                        <div class="voice-roles-row" id="roles-{{ vid }}">
+                            <span class="roles-label">Допуск автокастинга:</span>
+                            {% set cur_roles = voice_roles_map.get(vid, []) %}
+                            {% for rid, rinfo in voice_roles.items() %}
+                            <button type="button"
+                                    class="role-chip {{ 'on' if rid in cur_roles }}"
+                                    data-vid="{{ vid }}"
+                                    data-role="{{ rid }}"
+                                    onclick="toggleVoiceRole('{{ vid }}', '{{ rid }}')"
+                                    title="{{ rinfo.name }}">{{ rinfo.short }}</button>
+                            {% endfor %}
+                            <span class="roles-manual-tag" id="roles-manual-{{ vid }}" {% if cur_roles %}style="display:none;"{% endif %}>только вручную</span>
+                        </div>
                     </div>
                     <div class="voice-actions">
                         <button class="btn-narrator {{ 'active' if vid == narrator }}" onclick="setNarrator('{{ vid }}')" id="narrator-btn-{{ vid }}">
@@ -1078,6 +1254,92 @@ HTML_TEMPLATE = """
             });
         }
 
+        function pickSeries(btn) {
+            const row = btn.closest('.series-row');
+            if (!row) return;
+            document.getElementById('seriesInput').value = row.dataset.name || '';
+            setSeries();
+        }
+
+        function _performDeleteSeries(name, slug, triggerBtn) {
+            if (!confirm('Удалить конфиг серии «' + name + '»?\\nБудут удалены сохранённые голоса персонажей и словарь ударений серии. Готовые аудиокниги и сценарии останутся.')) return;
+            if (triggerBtn) triggerBtn.disabled = true;
+            fetch('/delete_series', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ series: name, slug: slug || '', delete_stress: true })
+            }).then(r => r.json()).then(d => {
+                if (!d.ok) {
+                    if (triggerBtn) triggerBtn.disabled = false;
+                    const elErr = document.getElementById('seriesSaved');
+                    if (elErr) {
+                        elErr.style.color = 'var(--red)';
+                        elErr.textContent = d.error || 'Не удалось удалить серию';
+                    } else {
+                        alert(d.error || 'Не удалось удалить серию');
+                    }
+                    return;
+                }
+                if (triggerBtn) triggerBtn.disabled = false;
+                const row = document.querySelector('.series-row[data-slug="' + CSS.escape(d.slug) + '"]');
+                if (row) row.remove();
+                const list = Array.isArray(d.series_all) ? d.series_all : [];
+                const cnt = document.getElementById('seriesCount');
+                if (cnt) cnt.textContent = String(list.length);
+                const dl = document.getElementById('seriesList');
+                if (dl) {
+                    dl.innerHTML = '';
+                    list.forEach(s => {
+                        const opt = document.createElement('option');
+                        opt.value = s.name;
+                        opt.textContent = s.characters + ' персонажей, книг: ' + s.books;
+                        dl.appendChild(opt);
+                    });
+                }
+                const box = document.getElementById('seriesManageList');
+                if (box && list.length === 0) {
+                    box.innerHTML = '<div class="hint mt8">Сохранённых серий пока нет.</div>';
+                }
+                const inp = document.getElementById('seriesInput');
+                if (inp && (d.cleared_current || (inp.value || '').trim().toLowerCase() === (name || '').trim().toLowerCase())) {
+                    inp.value = '';
+                }
+                if (d.cleared_current) {
+                    const info = document.getElementById('bookSeriesInfo');
+                    if (info) info.style.display = 'none';
+                }
+                const el = document.getElementById('seriesSaved');
+                if (el) {
+                    el.style.color = 'var(--green)';
+                    el.textContent = 'Серия «' + name + '» удалена';
+                }
+            }).catch(err => {
+                if (triggerBtn) triggerBtn.disabled = false;
+                alert('Не удалось удалить серию: ' + (err && err.message ? err.message : err));
+            });
+        }
+
+        function deleteSeriesItem(btn) {
+            const row = btn.closest('.series-row');
+            if (!row) return;
+            _performDeleteSeries(row.dataset.name || '', row.dataset.slug || '', btn);
+        }
+
+        function deleteSelectedSeries() {
+            const inp = document.getElementById('seriesInput');
+            const name = inp ? (inp.value || '').trim() : '';
+            if (!name) {
+                const el = document.getElementById('seriesSaved');
+                if (el) {
+                    el.style.color = 'var(--amber)';
+                    el.textContent = 'Выбери серию из списка, чтобы удалить';
+                }
+                if (inp) inp.focus();
+                return;
+            }
+            _performDeleteSeries(name, '', document.getElementById('btnDeleteSeries'));
+        }
+
         function setUniverse() {
             fetch('/set_universe', {
                 method: 'POST',
@@ -1177,14 +1439,264 @@ HTML_TEMPLATE = """
                 });
         }
 
-        function updateCharacterVoice(name, voice) {
+        const VOICE_CATALOG_GROUPS = {{ voice_catalog_js|tojson }};
+        const CURRENT_NARRATOR = {{ narrator|tojson }};
+        const SERVER_DISABLED_SUBGROUPS = {{ disabled_subgroups|tojson }};
+        const LS_SUBGROUPS_KEY = 'lenin_voice_subgroups_v1';
+        const LS_HIDE_USED_KEY = 'lenin_hide_used_voices_v1';
+        let sgState = {};
+        let hideUsedVoices = false;
+
+        function loadCastingFilterState() {
+            const defaults = {};
+            VOICE_CATALOG_GROUPS.forEach(sg => { defaults[sg.id] = true; });
+            try {
+                const raw = localStorage.getItem(LS_SUBGROUPS_KEY);
+                const parsed = raw ? JSON.parse(raw) : null;
+                if (parsed && typeof parsed === 'object') {
+                    sgState = Object.assign({}, defaults);
+                    VOICE_CATALOG_GROUPS.forEach(sg => {
+                        if (typeof parsed[sg.id] === 'boolean') sgState[sg.id] = parsed[sg.id];
+                    });
+                    if (!VOICE_CATALOG_GROUPS.some(sg => sgState[sg.id])) sgState = defaults;
+                } else {
+                    sgState = defaults;
+                }
+            } catch (e) {
+                sgState = defaults;
+            }
+            if (Array.isArray(SERVER_DISABLED_SUBGROUPS)) {
+                SERVER_DISABLED_SUBGROUPS.forEach(sgid => {
+                    if (Object.prototype.hasOwnProperty.call(sgState, sgid)) sgState[sgid] = false;
+                });
+            }
+            try {
+                hideUsedVoices = localStorage.getItem(LS_HIDE_USED_KEY) === '1';
+            } catch (e) {
+                hideUsedVoices = false;
+            }
+        }
+
+        function saveCastingFilterState() {
+            try {
+                localStorage.setItem(LS_SUBGROUPS_KEY, JSON.stringify(sgState));
+                localStorage.setItem(LS_HIDE_USED_KEY, hideUsedVoices ? '1' : '0');
+            } catch (e) {}
+        }
+
+        function isSubgroupEnabled(sgid) {
+            return sgState[sgid] !== false;
+        }
+
+        function syncFilterControlsUI() {
+            document.querySelectorAll('#subgroupChips .sg-chip').forEach(btn => {
+                btn.classList.toggle('on', isSubgroupEnabled(btn.dataset.sg));
+            });
+            const cb = document.getElementById('hideUsedVoices');
+            if (cb) cb.checked = hideUsedVoices;
+        }
+
+        function toggleSubgroup(sgid) {
+            sgState[sgid] = !isSubgroupEnabled(sgid);
+            saveCastingFilterState();
+            syncFilterControlsUI();
+            refreshCastingUI();
+        }
+
+        function setSubgroupPreset(mode) {
+            VOICE_CATALOG_GROUPS.forEach(sg => {
+                if (mode === 'all') sgState[sg.id] = true;
+                else if (mode === 'base') sgState[sg.id] = !!sg.base;
+                else if (mode === 'fantasy') sgState[sg.id] = !sg.base;
+            });
+            saveCastingFilterState();
+            syncFilterControlsUI();
+            refreshCastingUI();
+        }
+
+        function toggleHideUsed(checked) {
+            hideUsedVoices = !!checked;
+            saveCastingFilterState();
+            refreshCastingUI();
+        }
+
+        function buildUsageMap(castSelects) {
+            const usageMap = {};
+            const add = (vid, rowId, label) => {
+                if (!vid) return;
+                if (!usageMap[vid]) usageMap[vid] = [];
+                usageMap[vid].push({ rowId: rowId, label: label });
+            };
+            let hasNarratorRow = false;
+            castSelects.forEach(sel => {
+                const vid = sel.dataset.voice || sel.value;
+                const label = sel.dataset.label || sel.dataset.char || '';
+                if (label === 'Рассказчик') hasNarratorRow = true;
+                add(vid, sel.dataset.rowId, label);
+            });
+            if (!hasNarratorRow && CURRENT_NARRATOR) {
+                add(CURRENT_NARRATOR, '__narrator__', 'Рассказчик');
+            }
+            return usageMap;
+        }
+
+        function renderDupWrap(sel, myOthers, showSaved) {
+            const wrap = sel.closest('td').querySelector('.cast-dup-wrap');
+            if (!wrap) return;
+            const parts = [];
+            if (myOthers.length > 0) {
+                parts.push('<span class="cast-dup-badge">⚠ дубль с: ' + escapeHtml(myOthers.map(o => o.label).join(', ')) + '</span>');
+            }
+            if (showSaved) {
+                parts.push('<span class="cast-save-ok">✓ сохранено</span>');
+            }
+            wrap.innerHTML = parts.join('');
+        }
+
+        function refreshCastingUI() {
+            const castSelects = Array.from(document.querySelectorAll('.char-cast-select'));
+            const usageMap = buildUsageMap(castSelects);
+
+            // Сводка дублей
+            const dupVoices = Object.keys(usageMap).filter(vid => usageMap[vid].length > 1);
+            let dupRowCount = 0;
+            castSelects.forEach(sel => {
+                const curVid = sel.dataset.voice || sel.value;
+                const myOthers = (usageMap[curVid] || []).filter(o => o.rowId !== sel.dataset.rowId);
+                if (myOthers.length > 0) dupRowCount++;
+            });
+            const summary = document.getElementById('castDupSummary');
+            if (summary) {
+                if (dupVoices.length === 0) {
+                    summary.textContent = 'Дублей голосов нет';
+                    summary.className = 'cast-dup-summary ok';
+                } else {
+                    summary.textContent = '⚠ Совпадают голоса: ' + dupVoices.length + ' (строк: ' + dupRowCount + ')';
+                    summary.className = 'cast-dup-summary warn';
+                }
+            }
+
+            // Пересборка optgroup/option в каждом select через DocumentFragment
+            castSelects.forEach(sel => {
+                const myRowId = sel.dataset.rowId;
+                const curVid = sel.dataset.voice || sel.value;
+                const frag = document.createDocumentFragment();
+                VOICE_CATALOG_GROUPS.forEach(sg => {
+                    const sgOn = isSubgroupEnabled(sg.id);
+                    const opts = [];
+                    sg.voices.forEach(v => {
+                        const isSel = (v.id === curVid);
+                        const others = (usageMap[v.id] || []).filter(o => o.rowId !== myRowId);
+                        if (!sgOn && !isSel) return;
+                        if (hideUsedVoices && others.length > 0 && !isSel) return;
+                        const opt = document.createElement('option');
+                        opt.value = v.id;
+                        if (isSel) opt.selected = true;
+                        const base = (v.gender === 'male' ? '👨 ' : '👩 ') + v.name + ', ' + v.pitch;
+                        if (others.length > 0) {
+                            const names = others.length <= 2
+                                ? others.map(o => o.label).join(', ')
+                                : others[0].label + ' +' + (others.length - 1);
+                            opt.textContent = '● ' + base + ' [занят: ' + names + ']';
+                        } else if (!sgOn && isSel) {
+                            opt.textContent = base + ' [группа скрыта]';
+                        } else {
+                            opt.textContent = base;
+                        }
+                        opts.push(opt);
+                    });
+                    if (opts.length > 0) {
+                        const og = document.createElement('optgroup');
+                        og.label = sg.name;
+                        opts.forEach(o => og.appendChild(o));
+                        frag.appendChild(og);
+                    }
+                });
+                sel.innerHTML = '';
+                sel.appendChild(frag);
+                sel.value = curVid;
+
+                const myOthers = (usageMap[curVid] || []).filter(o => o.rowId !== myRowId);
+                sel.classList.toggle('is-dup', myOthers.length > 0);
+                const hadSaved = !!(sel.closest('td').querySelector('.cast-save-ok'));
+                renderDupWrap(sel, myOthers, hadSaved);
+            });
+
+            // Бейджи занятых голосов в каталоге (раздел 4)
+            document.querySelectorAll('.badge-used-in-book').forEach(el => {
+                el.style.display = 'none';
+                el.textContent = '';
+            });
+            Object.keys(usageMap).forEach(vid => {
+                const badge = document.getElementById('used-badge-' + vid);
+                if (badge) {
+                    const labels = usageMap[vid].map(o => o.label);
+                    badge.textContent = 'в книге: ' + (labels.length <= 3 ? labels.join(', ') : labels.slice(0, 2).join(', ') + ' +' + (labels.length - 2));
+                    badge.style.display = '';
+                }
+            });
+            VOICE_CATALOG_GROUPS.forEach(sg => {
+                const usedCount = sg.voices.filter(v => usageMap[v.id] && usageMap[v.id].length > 0).length;
+                const sgBadge = document.getElementById('sg-used-' + sg.id);
+                if (sgBadge && usedCount > 0) {
+                    sgBadge.textContent = 'в книге: ' + usedCount;
+                    sgBadge.style.display = '';
+                }
+            });
+        }
+
+        function syncScriptRowsVoice(charName, voice) {
+            document.querySelectorAll('#scriptTableBody tr').forEach(tr => {
+                if (tr.dataset.speaker === charName) {
+                    const s = tr.querySelector('select');
+                    if (s) s.value = voice;
+                }
+            });
+        }
+
+        function onCastVoiceChange(sel) {
+            const prev = sel.dataset.voice;
+            const next = sel.value;
+            const charName = sel.dataset.char;
+            if (!next || prev === next) return;
+
+            sel.dataset.voice = next;
+            const pbox = sel.closest('td').querySelector('.cast-player');
+            if (pbox) { pbox.innerHTML = ''; pbox.dataset.vid = ''; pbox.dataset.lineKey = ''; }
+            const lbtn = sel.closest('td').querySelector('.cast-line-play');
+            if (lbtn) { lbtn.textContent = '▶ Реплика'; lbtn.classList.remove('on'); }
+            const sbtn = sel.closest('td').querySelector('.cast-play');
+            if (sbtn) { sbtn.textContent = '▶'; sbtn.classList.remove('on'); }
+            syncScriptRowsVoice(charName, next);
+            refreshCastingUI();
+
             fetch('/update_character_voice', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ character: name, voice: voice })
+                body: JSON.stringify({ character: charName, voice: next })
             }).then(r => r.json()).then(data => {
-                if (data.ok) location.reload();
+                if (!data.ok) throw new Error(data.error || 'Ошибка сохранения');
+                const castSelects = Array.from(document.querySelectorAll('.char-cast-select'));
+                const usageMap = buildUsageMap(castSelects);
+                const myOthers = (usageMap[sel.dataset.voice] || []).filter(o => o.rowId !== sel.dataset.rowId);
+                renderDupWrap(sel, myOthers, true);
+                if (sel._savedTimer) clearTimeout(sel._savedTimer);
+                sel._savedTimer = setTimeout(() => {
+                    const okEl = sel.closest('td').querySelector('.cast-save-ok');
+                    if (okEl) okEl.remove();
+                }, 1800);
+            }).catch(err => {
+                sel.dataset.voice = prev;
+                syncScriptRowsVoice(charName, prev);
+                refreshCastingUI();
+                alert('Не удалось сохранить голос: ' + (err && err.message ? err.message : err));
             });
+        }
+
+        function initCastingFilters() {
+            loadCastingFilterState();
+            syncFilterControlsUI();
+            refreshCastingUI();
         }
 
         // Номер реплики берём из текущего положения строки: после удаления строк номера сдвигаются
@@ -1227,6 +1739,41 @@ HTML_TEMPLATE = """
             });
         }
 
+        function toggleCategory(sgid) {
+            fetch('/toggle_subgroup/' + encodeURIComponent(sgid), { method: 'POST' })
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.ok) {
+                        alert(data.error || 'Не удалось переключить категорию');
+                        return;
+                    }
+                    const details = document.querySelector('details.engine-group[data-subgroup="' + sgid + '"]');
+                    const btn = document.getElementById('cat-toggle-' + sgid);
+                    const offBadge = document.getElementById('sg-off-' + sgid);
+                    if (btn) btn.classList.toggle('on', !!data.enabled);
+                    if (details) details.classList.toggle('cat-disabled', !data.enabled);
+                    if (offBadge) offBadge.style.display = data.enabled ? 'none' : '';
+                    const excludedSet = new Set(data.excluded || []);
+                    const sgObj = VOICE_CATALOG_GROUPS.find(g => g.id === sgid);
+                    if (sgObj && Array.isArray(sgObj.voices)) {
+                        sgObj.voices.forEach(v => {
+                            const item = document.getElementById('voice-' + v.id);
+                            const vbtn = document.getElementById('toggle-' + v.id);
+                            const off = excludedSet.has(v.id);
+                            if (item) item.classList.toggle('disabled', off);
+                            if (vbtn) vbtn.classList.toggle('on', !off);
+                        });
+                    }
+                    sgState[sgid] = !!data.enabled;
+                    saveCastingFilterState();
+                    syncFilterControlsUI();
+                    refreshCastingUI();
+                })
+                .catch(err => {
+                    alert('Не удалось переключить категорию: ' + (err && err.message ? err.message : err));
+                });
+        }
+
         function toggleVoice(vid) {
             fetch('/toggle/' + vid, { method: 'POST' })
                 .then(r => r.json())
@@ -1237,6 +1784,18 @@ HTML_TEMPLATE = """
                         if (data.enabled) {
                             item.classList.remove('disabled');
                             toggle.classList.add('on');
+                            if (data.subgroup && data.subgroup_enabled) {
+                                const d = document.querySelector('details.engine-group[data-subgroup="' + data.subgroup + '"]');
+                                const b = document.getElementById('cat-toggle-' + data.subgroup);
+                                const off = document.getElementById('sg-off-' + data.subgroup);
+                                if (d) d.classList.remove('cat-disabled');
+                                if (b) b.classList.add('on');
+                                if (off) off.style.display = 'none';
+                                sgState[data.subgroup] = true;
+                                saveCastingFilterState();
+                                syncFilterControlsUI();
+                                refreshCastingUI();
+                            }
                         } else {
                             item.classList.add('disabled');
                             toggle.classList.remove('on');
@@ -1274,8 +1833,7 @@ HTML_TEMPLATE = """
             const vid = cell.querySelector('select').value;
             const box = cell.querySelector('.cast-player');
             const wasOpen = box.dataset.vid === vid;
-            document.querySelectorAll('.cast-player').forEach(b => { b.innerHTML = ''; b.dataset.vid = ''; });
-            document.querySelectorAll('.cast-play').forEach(b => { b.textContent = '▶'; b.classList.remove('on'); });
+            _resetAllCastPlayers();
             if (wasOpen) return;
             box.dataset.vid = vid;
             box.innerHTML = `<audio controls autoplay src="/sample/${encodeURIComponent(vid)}"></audio>`;
@@ -1284,6 +1842,109 @@ HTML_TEMPLATE = """
             btn.textContent = '■';
             btn.classList.add('on');
             a.addEventListener('ended', () => { btn.textContent = '▶'; btn.classList.remove('on'); });
+        }
+
+        const CHAR_PREVIEW_LINES = {{ char_preview_lines|tojson }};
+        const charLineIdx = {};
+
+        function _resetAllCastPlayers() {
+            document.querySelectorAll('.cast-player').forEach(b => { b.innerHTML = ''; b.dataset.vid = ''; b.dataset.lineKey = ''; });
+            document.querySelectorAll('.cast-play').forEach(b => { b.textContent = '▶'; b.classList.remove('on'); });
+            document.querySelectorAll('.cast-line-play').forEach(b => { b.textContent = '▶ Реплика'; b.classList.remove('on'); });
+        }
+
+        function playCharLine(btn, forcePlay) {
+            const cell = btn.closest('td');
+            const charName = btn.dataset.char;
+            const lines = CHAR_PREVIEW_LINES[charName] || [];
+            if (!lines.length) return;
+            const sel = cell.querySelector('select');
+            const vid = sel ? sel.value : '';
+            const idxPos = (charLineIdx[charName] || 0) % lines.length;
+            const line = lines[idxPos];
+            const box = cell.querySelector('.cast-player');
+            const lineKey = vid + ':' + line.index;
+            const wasSameOpen = !forcePlay && box.dataset.lineKey === lineKey;
+
+            _resetAllCastPlayers();
+            if (wasSameOpen) return;
+
+            box.dataset.lineKey = lineKey;
+            btn.textContent = '■ ' + (idxPos + 1) + '/' + lines.length;
+            btn.classList.add('on');
+            box.innerHTML = '<div class="preview-meta">Синтез реплики ' + (idxPos + 1) + '/' + lines.length + '...</div>'
+                + '<div class="preview-quote">«' + escapeHtml(line.snippet) + '»</div>';
+
+            fetch('/preview_character_voice', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ character: charName, voice: vid, line_index: line.index })
+            }).then(r => r.json()).then(d => {
+                if (box.dataset.lineKey !== lineKey) return;
+                if (!d.ok) {
+                    btn.textContent = '▶ Реплика';
+                    btn.classList.remove('on');
+                    box.dataset.lineKey = '';
+                    box.innerHTML = '<div class="preview-fallback">Ошибка: ' + escapeHtml(d.error || 'не удалось озвучить') + '</div>';
+                    return;
+                }
+                let html = '<audio controls autoplay src="' + encodeURI(d.audio_url) + '"></audio>';
+                html += '<div class="preview-meta">Реплика ' + (idxPos + 1) + '/' + lines.length + ' · ' + escapeHtml(d.synth || '') + (d.from_cache ? ' · из кэша' : ' · новое') + '</div>';
+                html += '<div class="preview-quote">«' + escapeHtml(d.text || line.snippet) + '»</div>';
+                if (d.fallback_note) {
+                    html += '<div class="preview-fallback">' + escapeHtml(d.fallback_note) + '</div>';
+                }
+                box.innerHTML = html;
+                const a = box.querySelector('audio');
+                if (a) {
+                    withReaderSpeed(a);
+                    a.addEventListener('ended', () => {
+                        if (box.dataset.lineKey === lineKey) {
+                            btn.textContent = '▶ Реплика';
+                            btn.classList.remove('on');
+                        }
+                    });
+                }
+            }).catch(err => {
+                if (box.dataset.lineKey !== lineKey) return;
+                btn.textContent = '▶ Реплика';
+                btn.classList.remove('on');
+                box.dataset.lineKey = '';
+                box.innerHTML = '<div class="preview-fallback">Ошибка сети: ' + escapeHtml(String(err)) + '</div>';
+            });
+        }
+
+        function nextCharLine(btn) {
+            const charName = btn.dataset.char;
+            const lines = CHAR_PREVIEW_LINES[charName] || [];
+            if (!lines.length) return;
+            charLineIdx[charName] = ((charLineIdx[charName] || 0) + 1) % lines.length;
+            const playBtn = btn.closest('td').querySelector('.cast-line-play');
+            if (playBtn) playCharLine(playBtn, true);
+        }
+
+        function toggleVoiceRole(vid, roleId) {
+            const row = document.getElementById('roles-' + vid);
+            if (!row) return;
+            const chip = row.querySelector('.role-chip[data-role="' + roleId + '"]');
+            if (!chip) return;
+            const wasOn = chip.classList.contains('on');
+            chip.classList.toggle('on', !wasOn);
+            const active = Array.from(row.querySelectorAll('.role-chip.on')).map(b => b.dataset.role);
+            const manualTag = document.getElementById('roles-manual-' + vid);
+            if (manualTag) manualTag.style.display = active.length ? 'none' : '';
+            fetch('/set_voice_roles', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ voice: vid, roles: active })
+            }).then(r => r.json()).then(d => {
+                if (!d.ok) throw new Error(d.error || 'Не удалось сохранить допуск');
+            }).catch(err => {
+                chip.classList.toggle('on', wasOn);
+                const reverted = Array.from(row.querySelectorAll('.role-chip.on')).map(b => b.dataset.role);
+                if (manualTag) manualTag.style.display = reverted.length ? 'none' : '';
+                alert('Ошибка: ' + (err && err.message ? err.message : err));
+            });
         }
 
         function playJingle(style) {
@@ -1381,6 +2042,7 @@ HTML_TEMPLATE = """
 
         // Состояние озвучки берём с сервера при каждом открытии страницы, а не только из её HTML:
         // браузер, восстанавливая вкладку после закрытия, может показать старую копию страницы
+        initCastingFilters();
         pollProgress();
         window.addEventListener('pageshow', e => { if (e.persisted) pollProgress(); });
         document.addEventListener('visibilitychange', () => { if (!document.hidden) pollProgress(); });
@@ -1396,7 +2058,7 @@ HTML_TEMPLATE = """
 # Состояние веба: сохраняется в data/web_state.json, задания выполняет worker
 # ═══════════════════════════════════════════════════════════════════════════
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
-PERSISTED = ("file", "file_name", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode",
+PERSISTED = ("file", "file_name", "narrator", "excluded", "disabled_subgroups", "export_format", "jingle_style", "speed", "analysis_mode",
              "analysis_job", "synth_job", "loaded_analysis", "import_note", "universe", "moods")
 
 
@@ -1418,6 +2080,7 @@ def load_state() -> None:
         return
     state.update({k: saved[k] for k in PERSISTED if k in saved})
     state["excluded"] = {v for v in (state.get("excluded") or []) if v in config.VOICE_CATALOG}
+    state["disabled_subgroups"] = {sg for sg in (state.get("disabled_subgroups") or []) if sg in config.VOICE_SUBGROUPS}
     state["speed"] = config.normalize_speed(state.get("speed", config.DEFAULT_SPEED))
     if state.get("narrator") not in config.VOICE_CATALOG:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
@@ -1437,12 +2100,20 @@ def _load_script_into_state(script_path: str) -> None:
     for item in script_data:
         spk = item.get("speaker") or "Рассказчик"
         counts[spk] = counts.get(spk, 0) + 1
+    role_counts = {}
+    for item in script_data:
+        spk = item.get("speaker") or "Рассказчик"
+        r = item.get("role")
+        if r and r != "human":
+            role_counts.setdefault(spk, {})[r] = role_counts.get(spk, {}).get(r, 0) + 1
     char_list = []
     for item in script_data:
         spk = item.get("speaker") or "Рассказчик"
         if not any(c["name"] == spk for c in char_list):
+            rc = role_counts.get(spk)
+            best_role = max(rc, key=rc.get) if rc else "human"
             char_list.append({"name": spk, "gender": item.get("gender", "male"), "count": counts[spk],
-                              "voice": item.get("voice", state["narrator"])})
+                              "voice": item.get("voice", state["narrator"]), "role": best_role})
     char_list.sort(key=lambda x: x["count"], reverse=True)
     state["characters"] = char_list
 
@@ -1565,15 +2236,43 @@ def _common_stress_text() -> str:
 
 @app.route('/')
 def index():
+    config.load_custom_voices()
+    if state.get("narrator") not in config.VOICE_CATALOG:
+        state["narrator"] = config.DEFAULT_NARRATOR_VOICE
+    state["excluded"] = {v for v in state["excluded"] if v in config.VOICE_CATALOG}
     _sync_jobs()
     stress_text = _stress_text()
     common_stress_text = _common_stress_text()
+    subgroup_voices = {
+        sgid: [(vid, config.VOICE_CATALOG[vid]) for vid in config.voices_in_subgroup(sgid)]
+        for sgid in config.VOICE_SUBGROUPS
+    }
+    voice_catalog_js = [
+        {
+            "id": sgid,
+            "name": sginfo["name"],
+            "short": sginfo["short"],
+            "base": bool(sginfo.get("base")),
+            "voices": [
+                {"id": vid, "name": info["name"], "gender": info["gender"], "pitch": info["pitch"]}
+                for vid, info in subgroup_voices[sgid]
+            ],
+        }
+        for sgid, sginfo in config.VOICE_SUBGROUPS.items()
+        if subgroup_voices[sgid]
+    ]
     return render_template_string(
         HTML_TEMPLATE,
         file_name=state["file_name"],
         narrator=state["narrator"],
         voices=config.VOICE_CATALOG,
         voice_groups=config.VOICE_GROUPS,
+        voice_subgroups=config.VOICE_SUBGROUPS,
+        subgroup_voices=subgroup_voices,
+        voice_catalog_js=voice_catalog_js,
+        voice_roles=config.VOICE_ROLES,
+        voice_roles_map=config.all_voice_roles(),
+        char_preview_lines=_build_preview_lines(state.get("script") or []),
         project_name=config.PROJECT_NAME,
         project_title=config.PROJECT_TITLE,
         version=config.VERSION.rsplit('.', 1)[0],
@@ -1592,6 +2291,7 @@ def index():
         book_universe=_book_universe(),
         common_count=len(_parse_stress(common_stress_text)),
         excluded=state["excluded"],
+        disabled_subgroups=sorted(state["disabled_subgroups"]),
         export_format=state["export_format"],
         synth=state.get("synth", "silero"),
         moods=bool(state.get("moods")),
@@ -1699,6 +2399,31 @@ def set_series():
     name = re.sub(r"\s+", " ", str(_json_body().get("series", ""))).strip()[:100]
     state["series"] = name
     return jsonify(ok=True, series=name)
+
+
+@app.route('/delete_series', methods=['POST'])
+def delete_series():
+    from src import series as series_db
+    data = _json_body()
+    target = str(data.get("slug") or data.get("series") or "").strip()
+    if not target:
+        return jsonify(ok=False, error="Не указана серия")
+    res = series_db.delete_series(target, delete_stress=bool(data.get("delete_stress", True)))
+    if not res.get("ok"):
+        return jsonify(ok=False, error=res.get("error", "Не удалось удалить серию"))
+    deleted_slug = res["slug"]
+    cleared_current = False
+    if state.get("series") and series_db.slug(state["series"]) == deleted_slug:
+        state["series"] = ""
+        cleared_current = True
+    if state.get("file") and series_db.slug(_book_series()) == deleted_slug:
+        try:
+            series_db.save_book_series(state["file"], "")
+            cleared_current = True
+        except Exception:
+            pass
+    return jsonify(ok=True, slug=deleted_slug, deleted=res.get("deleted", []), cleared_current=cleared_current,
+                   series_all=_series_list())
 
 
 @app.route('/set_universe', methods=['POST'])
@@ -1832,7 +2557,8 @@ def _start_analysis(file_path: str) -> None:
     state["analysis_job"] = jobs.enqueue(
         "analyze", "web", file_path,
         {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
-         "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
+         "excluded": sorted(state["excluded"]), "disabled_subgroups": sorted(state["disabled_subgroups"]),
+         "series": state.get("series", ""),
          "universe": state.get("universe", ""), "moods": bool(state.get("moods"))},
     )
     state["is_analyzing"] = True
@@ -1987,18 +2713,200 @@ def sample_jingle(style):
     return "Not found", 404
 
 
+import threading as _threading
+
+_preview_lock = _threading.Lock()
+_preview_engines = {}
+
+
+def _build_preview_lines(script: list, max_per_char: int = 6) -> dict:
+    """Выбирает до max_per_char характерных реплик каждого персонажа для быстрой прослушки в кастинге."""
+    buckets = {}
+    for idx, item in enumerate(script or []):
+        spk = item.get("speaker") or "Рассказчик"
+        itype = item.get("type")
+        if spk in ("Рассказчик", "narrator") and itype != "narrator":
+            continue
+        if spk not in ("Рассказчик", "narrator") and itype != "dialogue":
+            continue
+        txt = (item.get("text") or "").strip()
+        if len(txt) < 12:
+            continue
+        buckets.setdefault(spk, []).append((idx, txt))
+    out = {}
+    for spk, items in buckets.items():
+        preferred = [x for x in items if 40 <= len(x[1]) <= 220]
+        pool = preferred if len(preferred) >= min(2, len(items)) else items
+        if len(pool) > max_per_char:
+            step = len(pool) / float(max_per_char)
+            picked = [pool[int(i * step)] for i in range(max_per_char)]
+        else:
+            picked = pool
+        out[spk] = [
+            {"index": idx, "text": txt, "snippet": (txt[:95] + "...") if len(txt) > 95 else txt}
+            for idx, txt in picked
+        ]
+    return out
+
+
+def _prepare_preview_text(text: str, synth: str) -> str:
+    """Готовит одну реплику так же, как основной пайплайн (словари ударений, омографы, очистка)."""
+    from src import stress as stress_dict
+    from src import homographs
+    from src.tts_engine import clean_for_tts
+    input_file = state.get("file") or ""
+    series_name = state.get("series") or (_book_series() if input_file else "")
+    universe = stress_dict.resolve_universe(state.get("universe", ""), input_file or None, series_name)
+    t = text
+    sayings = stress_dict.load_sayings(input_file or None, series_name, universe=universe)
+    if sayings:
+        t = stress_dict.apply_sayings(t, sayings)
+    if "номер-название" in stress_dict.universe_rules(universe):
+        from src.text_normalizer import roman_after_names
+        t = roman_after_names(t)
+    forms = stress_dict.load_forms(input_file or None, series_name, universe=universe)
+    if forms:
+        t = stress_dict.apply(t, forms)
+    t = stress_dict.mark_vse(t)
+    t = homographs.mark_context(homographs.mark_compounds(t))
+    return clean_for_tts(t, keep_ellipsis=(synth == "espeech"))
+
+
+@app.route('/set_voice_roles', methods=['POST'])
+def set_voice_roles():
+    data = _json_body()
+    vid = data.get("voice")
+    roles = data.get("roles")
+    if not vid or vid not in config.VOICE_CATALOG:
+        return jsonify(ok=False, error="Неизвестный голос")
+    if not isinstance(roles, list):
+        return jsonify(ok=False, error="Некорректный список ролей")
+    saved = config.save_voice_roles(vid, roles)
+    return jsonify(ok=True, voice=vid, roles=saved)
+
+
+@app.route('/preview_character_voice', methods=['POST'])
+def preview_character_voice():
+    data = _json_body()
+    char_name = str(data.get("character") or "").strip()
+    voice = str(data.get("voice") or "").strip()
+    line_index = data.get("line_index")
+    if not voice or voice not in config.VOICE_CATALOG:
+        return jsonify(ok=False, error="Некорректный голос")
+    script = state.get("script") or []
+    if not script:
+        return jsonify(ok=False, error="Сначала загрузи и разбери книгу")
+    entry = None
+    if isinstance(line_index, int) and not isinstance(line_index, bool) and 0 <= line_index < len(script):
+        entry = script[line_index]
+    else:
+        cands = _build_preview_lines(script).get(char_name) or []
+        if cands:
+            entry = script[cands[0]["index"]]
+    if not entry or not (entry.get("text") or "").strip():
+        return jsonify(ok=False, error="Реплика не найдена")
+    orig_text = (entry.get("text") or "").strip()
+    if len(orig_text) > 400:
+        orig_text = orig_text[:400].rsplit(" ", 1)[0] + "..."
+    synth = state.get("synth", "silero")
+    cleaned = _prepare_preview_text(orig_text, synth)
+    if not cleaned:
+        return jsonify(ok=False, error="Пустой текст после очистки")
+    render_voice = voice
+    if synth == "espeech" and state.get("moods") and entry.get("mood"):
+        from src import moods as moods_mod
+        render_voice = moods_mod.voice_for(voice, entry.get("mood"))
+    from src.tts_engine import TTSEngine, ESpeechUnavailable
+    try:
+        with _preview_lock:
+            eng = _preview_engines.get(synth)
+            if eng is None:
+                eng = TTSEngine(synth=synth)
+                _preview_engines[synth] = eng
+            cache_file, actual_voice, from_cache = eng.render_line(cleaned, render_voice)
+    except ESpeechUnavailable:
+        with _preview_lock:
+            _preview_engines.pop("espeech", None)
+        return jsonify(
+            ok=False,
+            error="Ноутбук ESpeech сейчас не подключён. Подключи ноутбук в разделе «Синтез» или переключи режим на Silero.",
+        )
+    except Exception as e:
+        return jsonify(ok=False, error=f"Ошибка синтеза: {e}")
+    fallback_note = ""
+    if synth != "espeech" and actual_voice != voice:
+        fb_name = config.VOICE_CATALOG.get(actual_voice, {}).get("name", actual_voice)
+        fallback_note = f"Режим Silero: звучит запасной голос «{fb_name}»"
+    return jsonify(
+        ok=True,
+        audio_url=f"/preview_audio/{os.path.basename(cache_file)}",
+        voice=actual_voice,
+        requested_voice=voice,
+        synth=synth,
+        from_cache=from_cache,
+        text=orig_text,
+        fallback_note=fallback_note,
+    )
+
+
+@app.route('/preview_audio/<filename>')
+def preview_audio(filename):
+    safe = os.path.basename(filename)
+    if safe != filename or not re.match(r"^[0-9a-fA-F._-]+\.wav$", safe):
+        return "Not found", 404
+    base_dir = os.path.abspath(config.CACHE_DIR)
+    full_path = os.path.abspath(os.path.join(base_dir, safe))
+    if os.path.dirname(full_path) != base_dir or not os.path.exists(full_path):
+        return "Not found", 404
+    return send_file(full_path, mimetype="audio/wav")
+
+
+@app.route('/toggle_subgroup/<sgid>', methods=['POST'])
+def toggle_subgroup(sgid):
+    if sgid not in config.VOICE_SUBGROUPS:
+        return jsonify(ok=False, error="Неизвестная категория голосов")
+    vids = config.voices_in_subgroup(sgid)
+    auto_vids = [v for v in vids if config.VOICE_CATALOG[v].get("auto_cast", True)]
+    if sgid in state["disabled_subgroups"]:
+        state["disabled_subgroups"].discard(sgid)
+        state["excluded"].difference_update(auto_vids)
+        enabled = True
+    else:
+        if auto_vids:
+            all_auto = {v for v, info in config.VOICE_CATALOG.items() if info.get("auto_cast", True)}
+            remaining_auto = all_auto - state["excluded"] - set(auto_vids)
+            if not remaining_auto:
+                return jsonify(ok=False, error="Нельзя отключить все базовые голоса для автокастинга!")
+        state["disabled_subgroups"].add(sgid)
+        state["excluded"].update(auto_vids)
+        enabled = False
+    return jsonify(
+        ok=True,
+        subgroup=sgid,
+        enabled=enabled,
+        disabled_subgroups=sorted(state["disabled_subgroups"]),
+        excluded=sorted(state["excluded"]),
+    )
+
+
 @app.route('/toggle/<voice_id>', methods=['POST'])
 def toggle(voice_id):
     if voice_id not in config.VOICE_CATALOG:
         return jsonify(ok=False, error="Неизвестный голос")
+    sg = config.VOICE_CATALOG[voice_id].get("subgroup")
     if voice_id in state["excluded"]:
         state["excluded"].discard(voice_id)
-        return jsonify(ok=True, enabled=True)
-    remaining = set(config.VOICE_CATALOG.keys()) - state["excluded"] - {voice_id}
-    if not remaining:
-        return jsonify(ok=False, error="Нельзя отключить все голоса!")
+        sg_enabled = False
+        if sg and sg in state["disabled_subgroups"]:
+            state["disabled_subgroups"].discard(sg)
+            sg_enabled = True
+        return jsonify(ok=True, enabled=True, subgroup=sg, subgroup_enabled=sg_enabled)
+    all_auto = {v for v, info in config.VOICE_CATALOG.items() if info.get("auto_cast", True)}
+    remaining = all_auto - state["excluded"] - {voice_id}
+    if config.VOICE_CATALOG[voice_id].get("auto_cast", True) and not remaining:
+        return jsonify(ok=False, error="Нельзя отключить все базовые голоса для автокастинга!")
     state["excluded"].add(voice_id)
-    return jsonify(ok=True, enabled=False)
+    return jsonify(ok=True, enabled=False, subgroup=sg)
 
 
 @app.route('/narrator/<voice_id>', methods=['POST'])
@@ -2016,11 +2924,13 @@ def sample(voice_id):
     path = os.path.join(config.VOICE_SAMPLES_DIR, f"{voice_id}.mp3")
     if not os.path.exists(path) or os.path.getsize(path) < 1000:
         try:
-            global _engine
             from src.tts_engine import TTSEngine, save_voice_sample
-            if _engine is None:
-                _engine = TTSEngine()
-            save_voice_sample(_engine, voice_id, path)
+            with _preview_lock:
+                eng = _preview_engines.get("silero")
+                if eng is None:
+                    eng = TTSEngine(synth="silero")
+                    _preview_engines["silero"] = eng
+                save_voice_sample(eng, voice_id, path)
         except Exception as e:
             return f"Не удалось сделать образец голоса: {e}", 500
     return send_file(path, mimetype='audio/mpeg')
@@ -2043,7 +2953,8 @@ def start():
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
          "synth": state.get("synth", "silero"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
-         "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
+         "excluded": sorted(state["excluded"]), "disabled_subgroups": sorted(state["disabled_subgroups"]),
+         "series": state.get("series", ""),
          "universe": state.get("universe", ""), "moods": bool(state.get("moods")),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
     )
@@ -2108,6 +3019,34 @@ def download(fmt="auto"):
 
 jobs.init()
 load_state()
+
+def _on_custom_voice_deleted(vid: str) -> None:
+    if state.get("narrator") == vid:
+        state["narrator"] = config.DEFAULT_NARRATOR_VOICE
+    state["excluded"].discard(vid)
+    if state.get("script"):
+        changed = False
+        for item in state["script"]:
+            if item.get("voice") == vid:
+                item["voice"] = state["narrator"]
+                changed = True
+        for c in state.get("characters", []):
+            if c.get("voice") == vid:
+                c["voice"] = state["narrator"]
+                changed = True
+        if changed and state.get("file"):
+            try:
+                _save_script()
+            except Exception:
+                pass
+    try:
+        save_state()
+    except Exception:
+        pass
+
+
+from src.voice_studio_ui import register_studio_routes
+register_studio_routes(app, on_voice_deleted=_on_custom_voice_deleted)
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))

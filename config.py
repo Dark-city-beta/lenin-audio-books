@@ -43,6 +43,84 @@ VOICE_GROUPS = {
                         "В автоматическую раздачу не входят: назначаются вручную"},
 }
 
+# --- Подгруппы голосов (тематическая группировка и фильтры в веб-интерфейсе) ---
+VOICE_SUBGROUPS = {
+    "silero": {
+        "name": "Базовые Silero",
+        "short": "Silero",
+        "desc": "Основные русские голоса Silero v5_6_ru",
+        "base": True,
+    },
+    "silero_cis": {
+        "name": "Базовые СНГ",
+        "short": "СНГ",
+        "desc": "29 русских голосов Silero v5_cis_base",
+        "base": True,
+    },
+    "narrators": {
+        "name": "Рассказчики",
+        "short": "Рассказчики",
+        "desc": "Выразительные голоса чтецов и рассказчиков",
+        "base": False,
+    },
+    "wh40k": {
+        "name": "WH40k: Империум и Хаос",
+        "short": "WH40k",
+        "desc": "Космодесант, гвардия, комиссар, сёстры битвы, псайкер, культист, эльдар",
+        "base": False,
+    },
+    "witcher": {
+        "name": "Ведьмак и фэнтези-люди",
+        "short": "Ведьмак",
+        "desc": "Персонажи из «Ведьмака» и герои-люди",
+        "base": False,
+    },
+    "orks": {
+        "name": "Орки, гретчины, гоблины",
+        "short": "Орки / гретчины",
+        "desc": "Орки, гретчины, тролли и грубые великаны",
+        "base": False,
+    },
+    "robots": {
+        "name": "Роботы, сервиторы, железяки",
+        "short": "Роботы / железяки",
+        "desc": "Техножрецы, некроны, рация титана, ИИ",
+        "base": False,
+    },
+    "elders_witches": {
+        "name": "Ведьмы, бабки, деды, гномы",
+        "short": "Ведьмы / деды / бабки",
+        "desc": "Ведьмы, старухи, старики, друиды, гномы",
+        "base": False,
+    },
+    "monsters": {
+        "name": "Демоны, нежить и чудовища",
+        "short": "Демоны / чудовища",
+        "desc": "Демоны, тёмные властелины, Смерть, звериные чудовища",
+        "base": False,
+    },
+    "custom": {
+        "name": "Пользовательские",
+        "short": "Свои",
+        "desc": "Голоса, добавленные из аудиокниг",
+        "base": False,
+    },
+}
+
+# --- Роли (типажи) для автокастинга голосов ---
+VOICE_ROLES = {
+    "human": {"name": "Обычный персонаж", "short": "Человек"},
+    "narrator": {"name": "Рассказчик", "short": "Рассказчик"},
+    "warrior": {"name": "Воин / офицер / командир", "short": "Воин"},
+    "ork": {"name": "Орк / гретчин / гоблин / великан", "short": "Орк"},
+    "robot": {"name": "Робот / сервитор / ИИ / техножрец", "short": "Робот"},
+    "elder_witch": {"name": "Старик / старуха / ведьма / гном", "short": "Старик/ведьма"},
+    "demon": {"name": "Демон / нежить / злодей / чудовище", "short": "Демон/монстр"},
+}
+VOICE_ROLES_FILE = os.path.join(DATA_DIR, "voice_roles.json")
+CUSTOM_VOICES_FILE = os.path.join(DATA_DIR, "custom_voices.json")
+VOICE_STUDIO_DIR = os.path.join(DATA_DIR, "voice_studio")
+
 _GENDER_RU = {"male": "мужской", "female": "женский"}
 
 
@@ -500,6 +578,325 @@ for _vid, _name, _gender, _f0, _desc, _base, _fx, _sample in _FX_VOICES:
     VOICE_CATALOG[_vid] = _voice(_name, _gender, "fx", _f0, _desc, auto_cast=False, group="fantasy",
                                  fallback=_base, sample_text=_sample, fx_base=_base, fx=_fx)
 
+_VOICE_SUBGROUP_OVERRIDES = {
+    # Рассказчики
+    "wtc_narrator": "narrators",
+    "pub_stanley": "narrators",
+    # WH40k: Империум и Хаос
+    "wh_astartes": "wh40k",
+    "wh_officer": "wh40k",
+    "wh_sergeant": "wh40k",
+    "wh_commissar": "wh40k",
+    "wh_guard": "wh40k",
+    "wh_guard_rough": "wh40k",
+    "wh_sister": "wh40k",
+    "wh_psyker": "wh40k",
+    "wh_cultist": "wh40k",
+    "wh_darkeldar": "wh40k",
+    # Ведьмак и фэнтези-люди
+    "wtc_geralt": "witcher",
+    "wtc_foltest": "witcher",
+    "wtc_krepp": "witcher",
+    "wtc_tchoon": "witcher",
+    "wtc_soltys": "witcher",
+    "pub_braum": "witcher",
+    # Орки, гретчины, гоблины
+    "grt_makari": "orks",
+    "grt_sluga": "orks",
+    "grt_makari2": "orks",
+    "ork_boy": "orks",
+    "ork_goff": "orks",
+    "ork_nozgrot": "orks",
+    "pub_kuzya": "orks",
+    "pub_shrek": "orks",
+    "pub_mutant": "orks",
+    # Роботы, сервиторы, железяки
+    "wh_magos": "robots",
+    "wh_necron": "robots",
+    "wh_titan": "robots",
+    "pub_jarvis": "robots",
+    # Ведьмы, бабки, деды, гномы
+    "wtc_babka": "elders_witches",
+    "wtc_mousesack": "elders_witches",
+    "pub_hazel": "elders_witches",
+    "pub_sher": "elders_witches",
+    "pub_grumpy": "elders_witches",
+    # Демоны, нежить и чудовища
+    "wh_demon": "monsters",
+    "pub_archaon": "monsters",
+    "pub_grim": "monsters",
+    "wtc_nivellen": "monsters",
+}
+for _vid, _info in VOICE_CATALOG.items():
+    _info["subgroup"] = _VOICE_SUBGROUP_OVERRIDES.get(_vid, _info["group"])
+for _mv in MOOD_VOICES.values():
+    _mv["subgroup"] = VOICE_CATALOG[_mv["mood_of"]]["subgroup"]
+
+
+def voices_in_subgroup(subgroup: str):
+    """Список id голосов подгруппы в порядке каталога."""
+    return [vid for vid, info in VOICE_CATALOG.items() if info.get("subgroup") == subgroup]
+
+# --- Допуски ролей по умолчанию для автокастинга ---
+_DEFAULT_NARRATOR_ROLES = {"eugene", "ru_alexandr", "ru_dmitriy", "ru_eduard", "ru_bogdan"}
+_VOICE_ROLE_OVERRIDES = {
+    "wh_cultist": ["demon", "warrior"],
+    "wh_darkeldar": ["demon"],
+    "wtc_geralt": ["warrior"],
+    "wtc_foltest": ["warrior"],
+    "pub_braum": ["warrior"],
+    "wtc_krepp": [],
+    "wtc_tchoon": [],
+    "wtc_soltys": [],
+}
+for _vid, _info in VOICE_CATALOG.items():
+    _sg = _info.get("subgroup")
+    if _vid in _VOICE_ROLE_OVERRIDES:
+        _info["default_roles"] = list(_VOICE_ROLE_OVERRIDES[_vid])
+    elif _sg in ("silero", "silero_cis"):
+        _info["default_roles"] = ["human", "warrior", "narrator"] if _vid in _DEFAULT_NARRATOR_ROLES else ["human", "warrior"]
+    elif _sg == "narrators":
+        _info["default_roles"] = ["narrator"]
+    elif _sg == "orks":
+        _info["default_roles"] = ["ork"]
+    elif _sg == "robots":
+        _info["default_roles"] = ["robot"]
+    elif _sg == "elders_witches":
+        _info["default_roles"] = ["elder_witch"]
+    elif _sg == "monsters":
+        _info["default_roles"] = ["demon"]
+    elif _sg == "wh40k":
+        _info["default_roles"] = ["warrior"]
+    else:
+        _info["default_roles"] = []
+
+_VOICE_ROLES_CACHE = {"path": None, "mtime": None, "data": {}}
+
+
+def load_voice_roles_overrides() -> dict:
+    """Читает пользовательские допуски ролей из VOICE_ROLES_FILE (с кэшем по mtime)."""
+    import json as _json
+    p = VOICE_ROLES_FILE
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        _VOICE_ROLES_CACHE.update(path=p, mtime=None, data={})
+        return {}
+    if _VOICE_ROLES_CACHE["path"] == p and _VOICE_ROLES_CACHE["mtime"] == mt:
+        return _VOICE_ROLES_CACHE["data"]
+    out = {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            raw = _json.load(f)
+        if isinstance(raw, dict):
+            for vid, roles in raw.items():
+                if vid in VOICE_CATALOG and isinstance(roles, list):
+                    out[vid] = [r for r in roles if r in VOICE_ROLES]
+    except Exception:
+        out = {}
+    _VOICE_ROLES_CACHE.update(path=p, mtime=mt, data=out)
+    return out
+
+
+def get_voice_roles(vid: str) -> list:
+    """Возвращает активный список ролей, на которые голос допущен в автокастинге."""
+    ov = load_voice_roles_overrides()
+    if vid in ov:
+        return list(ov[vid])
+    return list(VOICE_CATALOG.get(vid, {}).get("default_roles", []))
+
+
+def all_voice_roles() -> dict:
+    """Карта {voice_id: [roles...]} для всего каталога."""
+    ov = load_voice_roles_overrides()
+    return {
+        vid: (list(ov[vid]) if vid in ov else list(info.get("default_roles", [])))
+        for vid, info in VOICE_CATALOG.items()
+    }
+
+
+def save_voice_roles(vid: str, roles: list) -> list:
+    """Атомарно сохраняет допуски ролей для одного голоса в VOICE_ROLES_FILE."""
+    import json as _json
+    if vid not in VOICE_CATALOG:
+        raise ValueError(f"Неизвестный голос: {vid}")
+    clean = [r for r in VOICE_ROLES if r in set(roles or [])]
+    data = dict(load_voice_roles_overrides())
+    data[vid] = clean
+    os.makedirs(os.path.dirname(VOICE_ROLES_FILE), exist_ok=True)
+    tmp = VOICE_ROLES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        _json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp, VOICE_ROLES_FILE)
+    _VOICE_ROLES_CACHE.update(path=None, mtime=None, data={})
+    return clean
+
+
+# --- Динамический реестр пользовательских голосов (из аудиокниг, /voice_studio) ---
+_BUILTIN_VOICE_IDS = frozenset(VOICE_CATALOG.keys())
+_CUSTOM_VOICES_CACHE = {"path": None, "mtime": None}
+
+
+def _read_custom_voices_raw() -> dict:
+    import json as _json
+    p = CUSTOM_VOICES_FILE
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            raw = _json.load(f)
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_custom_voices_raw(data: dict) -> None:
+    import json as _json
+    os.makedirs(os.path.dirname(CUSTOM_VOICES_FILE), exist_ok=True)
+    tmp = CUSTOM_VOICES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        _json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp, CUSTOM_VOICES_FILE)
+
+
+def load_custom_voices(force: bool = False) -> dict:
+    """Подгружает пользовательские голоса из CUSTOM_VOICES_FILE в VOICE_CATALOG (кэш по mtime)."""
+    p = CUSTOM_VOICES_FILE
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        mt = None
+    if not force and _CUSTOM_VOICES_CACHE["path"] == p and _CUSTOM_VOICES_CACHE["mtime"] == mt:
+        return {vid: VOICE_CATALOG[vid] for vid in list(VOICE_CATALOG) if VOICE_CATALOG[vid].get("custom")}
+
+    raw = _read_custom_voices_raw() if mt is not None else {}
+    valid_ids = set()
+    for vid, entry in raw.items():
+        if vid in _BUILTIN_VOICE_IDS or not isinstance(entry, dict):
+            continue
+        wav_name = os.path.basename(str(entry.get("ref_wav") or ""))
+        name = str(entry.get("name") or vid).strip()
+        ref_text = str(entry.get("ref_text") or "").strip()
+        if not wav_name or not ref_text:
+            continue
+        gender = entry.get("gender") if entry.get("gender") in ("male", "female") else "male"
+        f0 = int(entry.get("f0") or (120 if gender == "male" else 210))
+        desc = str(entry.get("desc") or "Пользовательский голос из аудиокниги").strip()
+        fallback = str(entry.get("fallback") or ("ru_alexandr" if gender == "male" else "baya"))
+        if fallback not in _BUILTIN_VOICE_IDS:
+            fallback = "ru_alexandr" if gender == "male" else "baya"
+        sample_text = str(entry.get("sample_text") or "Проверка нового голоса. Всё звучит чисто и разборчиво.").strip()
+        sg = entry.get("subgroup") if entry.get("subgroup") in VOICE_SUBGROUPS else "custom"
+        extra = {}
+        if entry.get("engine_mode") == "qwen":
+            extra["qwen"] = "ru-stress"
+        v_entry = _voice(
+            name, gender, "espeech_ref", f0, desc,
+            auto_cast=False, group="fantasy",
+            ref_wav=os.path.join(VOICES_REF_DIR, wav_name),
+            ref_text=ref_text, fallback=fallback, sample_text=sample_text,
+            custom=True, engine_mode=entry.get("engine_mode", "espeech"),
+            **extra,
+        )
+        v_entry["subgroup"] = sg
+        v_entry["default_roles"] = [r for r in (entry.get("default_roles") or []) if r in VOICE_ROLES]
+        VOICE_CATALOG[vid] = v_entry
+        valid_ids.add(vid)
+
+    for vid in list(VOICE_CATALOG.keys()):
+        if vid not in _BUILTIN_VOICE_IDS and vid not in valid_ids:
+            del VOICE_CATALOG[vid]
+
+    _CUSTOM_VOICES_CACHE.update(path=p, mtime=mt)
+    return {vid: VOICE_CATALOG[vid] for vid in sorted(valid_ids)}
+
+
+def register_custom_voice(spec: dict) -> dict:
+    """Регистрирует или обновляет пользовательский голос в CUSTOM_VOICES_FILE и VOICE_CATALOG."""
+    import re as _re
+    vid = str(spec.get("id") or "").strip().lower()
+    if not _re.match(r"^[a-z][a-z0-9_]{2,31}$", vid):
+        raise ValueError("ID голоса: только латиница, цифры и _, длина 3-32 символа")
+    if vid in _BUILTIN_VOICE_IDS:
+        raise ValueError(f"ID '{vid}' уже занят встроенным голосом")
+    name = str(spec.get("name") or "").strip()
+    ref_wav = os.path.basename(str(spec.get("ref_wav") or "").strip())
+    ref_text = str(spec.get("ref_text") or "").strip()
+    if not name:
+        raise ValueError("Укажи название голоса")
+    if not ref_wav or not ref_text:
+        raise ValueError("Нужны файл образца и его точный текст")
+    gender = spec.get("gender") if spec.get("gender") in ("male", "female") else "male"
+    subgroup = spec.get("subgroup") if spec.get("subgroup") in VOICE_SUBGROUPS else "custom"
+    engine_mode = "qwen" if spec.get("engine_mode") == "qwen" else "espeech"
+    roles = [r for r in VOICE_ROLES if r in set(spec.get("roles") or [])]
+    fallback = str(spec.get("fallback") or ("ru_alexandr" if gender == "male" else "baya"))
+    if fallback not in _BUILTIN_VOICE_IDS:
+        fallback = "ru_alexandr" if gender == "male" else "baya"
+
+    rec = {
+        "name": name,
+        "gender": gender,
+        "f0": int(spec.get("f0") or (120 if gender == "male" else 210)),
+        "subgroup": subgroup,
+        "engine_mode": engine_mode,
+        "ref_wav": ref_wav,
+        "ref_text": ref_text,
+        "fallback": fallback,
+        "desc": str(spec.get("desc") or "Пользовательский голос из аудиокниги").strip(),
+        "sample_text": str(spec.get("sample_text") or ref_text[:160]).strip(),
+        "default_roles": roles,
+    }
+    data = _read_custom_voices_raw()
+    data[vid] = rec
+    _write_custom_voices_raw(data)
+    load_custom_voices(force=True)
+    save_voice_roles(vid, roles)
+    return {"id": vid, "entry": VOICE_CATALOG[vid]}
+
+
+def delete_custom_voice(vid: str) -> dict:
+    """Удаляет пользовательский голос из реестра, а также его файлы custom_*.wav и sample .mp3."""
+    vid = str(vid or "").strip()
+    if vid in _BUILTIN_VOICE_IDS:
+        return {"ok": False, "error": "Нельзя удалить встроенный голос"}
+    data = _read_custom_voices_raw()
+    if vid not in data:
+        return {"ok": False, "error": "Пользовательский голос не найден"}
+    entry = data.pop(vid)
+    _write_custom_voices_raw(data)
+    # Удаляем wav только если он лежит в VOICES_REF_DIR и начинается с custom_
+    wav_name = os.path.basename(str(entry.get("ref_wav") or ""))
+    if wav_name.startswith("custom_"):
+        base_ref = os.path.abspath(VOICES_REF_DIR)
+        wav_path = os.path.abspath(os.path.join(base_ref, wav_name))
+        if os.path.dirname(wav_path) == base_ref and os.path.exists(wav_path):
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+    smp_path = os.path.join(VOICE_SAMPLES_DIR, f"{vid}.mp3")
+    if os.path.exists(smp_path):
+        try:
+            os.remove(smp_path)
+        except OSError:
+            pass
+    # Удаляем переопределение ролей, если было
+    ov = dict(load_voice_roles_overrides())
+    if vid in ov:
+        ov.pop(vid, None)
+        import json as _json
+        try:
+            tmp = VOICE_ROLES_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                _json.dump(ov, f, ensure_ascii=False, indent=2, sort_keys=True)
+            os.replace(tmp, VOICE_ROLES_FILE)
+            _VOICE_ROLES_CACHE.update(path=None, mtime=None, data={})
+        except OSError:
+            pass
+    load_custom_voices(force=True)
+    return {"ok": True, "voice_id": vid}
+
 ESPEECH_TAG = "espeech-rlv2-nfe48-mix2-sync3"  # часть ключа кэша: сменить, если поменялись модель, образцы, разметка; mix2: длительность коротких реплик; tempo1: длительность по слогам; sent1: синтез по предложениям с явными паузами, многоточие (08.12.2026); sent2: образец быстрого голоса медленнее, повтор куска с паузой больше 0,9 с; sync1: образцы всех голосов в темпе рассказчика; sync2: калибровка k по общей длительности, медленнее образцы ESPEECH_REF_SLOWER (09.12.2026); sync3: калибровка остальных 12 голосов каталога, без Edge (09.12.2026)
 # Пропуски слов в озвучке ESpeech: каждая новая реплика распознаётся faster-whisper на CPU Freeman,
 # где не хватает куска текста, реплика переозвучивается (src/asr_guard.py, 08.12.2026)
@@ -605,4 +1002,7 @@ os.makedirs(INPUT_DIR, exist_ok=True)
 os.makedirs(os.path.join(os.path.dirname(__file__), "assets", "jingles"), exist_ok=True)
 os.makedirs(VOICE_SAMPLES_DIR, exist_ok=True)
 os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)
+os.makedirs(VOICE_STUDIO_DIR, exist_ok=True)
+os.makedirs(VOICES_REF_DIR, exist_ok=True)
+load_custom_voices()
 

@@ -139,22 +139,153 @@ def _role_voice_pool(
     return _distinct_order(special, refs, prefer_qwen=prefer_qwen) + _distinct_order(general, refs, prefer_qwen=prefer_qwen)
 
 
-def _voice_tag_score(vid: str, wanted_traits: List[str], voice_tags_map: Dict[str, List[str]]) -> float:
-    """Оценка совпадения тегов персонажа с тегами и описанием голоса."""
+_AURA_SET = frozenset(config.VOICE_POLARITY_TAGS)
+_MODE_SET = frozenset(config.VOICE_MODE_TAGS)
+_REGISTER_SET = frozenset(config.VOICE_REGISTER_TAGS)
+_ARCHETYPE_SET = frozenset(config.VOICE_ARCHETYPE_TAGS)
+_AGE_LIST = list(config.VOICE_AGE_TAGS)
+_AGE_IDX = {a: i for i, a in enumerate(_AGE_LIST)}
+_MASS_SET = frozenset(config.VOICE_MASS_TAGS)
+_BRIGHT_SET = frozenset(config.VOICE_BRIGHTNESS_TAGS)
+_FEAT_SET = frozenset(config.VOICE_FEATURE_TAGS)
+
+_ARCH_GROUP = {
+    t: gid for gid, g in config.VOICE_TAG_GROUPS.items() if g.get("layer") == "archetype" for t in g["tags"]
+}
+_ADJACENT_REGISTERS = {
+    "народный": {"уличный", "архаичный", "деловой"},
+    "уличный": {"народный"},
+    "деловой": {"народный", "интеллигентный", "официозный"},
+    "интеллигентный": {"деловой", "аристократичный", "архаичный"},
+    "аристократичный": {"интеллигентный", "официозный"},
+    "официозный": {"деловой", "аристократичный"},
+    "архаичный": {"народный", "интеллигентный"},
+}
+_LIGHT_SIGNALS = frozenset({"светлый", "добрый"})
+_DARK_SIGNALS = frozenset({"тёмный", "злодей-интеллектуал", "громила / хищник", "безумец / фанатик"})
+_COMIC_SIGNALS = frozenset({"комичный"})
+_SERIOUS_SIGNALS = frozenset({"властитель", "злодей-интеллектуал", "воин / силовик", "безумец / фанатик"})
+
+
+def _voice_tag_score(
+    vid: str,
+    wanted_traits: List[str],
+    voice_tags_map: Dict[str, List[str]],
+    char_importance: str = "secondary",
+) -> float:
+    """100-балльный v2-скоринг: режим, регистр, основной/запасной архетип, возраст ±1, аура, масса, F0, яркость."""
     if not wanted_traits:
         return 0.0
-    vtags = set(voice_tags_map.get(vid, []))
+    wanted_list = [str(tr or "").strip().lower() for tr in wanted_traits if str(tr or "").strip()]
+    wanted_set = set(wanted_list)
+    vlist = [str(x or "").strip().lower() for x in voice_tags_map.get(vid, [])]
+    vset = set(vlist)
     info = config.VOICE_CATALOG.get(vid, {})
-    hay = (str(info.get("name") or "") + " " + str(info.get("desc") or "")).lower()
     score = 0.0
-    for tr in wanted_traits:
-        t = str(tr or "").strip().lower()
-        if not t:
-            continue
-        if t in vtags:
-            score += 2.0
-        elif t in hay:
+
+    # 1. Жанровый режим
+    c_modes = wanted_set & _MODE_SET
+    v_modes = vset & _MODE_SET
+    if c_modes:
+        if c_modes & v_modes:
+            score += 10.0
+        elif "реализм" in c_modes and v_modes and "реализм" not in v_modes:
+            score -= 40.0
+    elif v_modes and "реализм" not in v_modes:
+        score -= 15.0
+
+    # 2. Социальный регистр (25 прямое, 12 смежное)
+    c_regs = wanted_set & _REGISTER_SET
+    v_regs = vset & _REGISTER_SET
+    if c_regs and v_regs:
+        if c_regs & v_regs:
+            score += 25.0
+        elif any(vr in _ADJACENT_REGISTERS.get(cr, set()) for cr in c_regs for vr in v_regs):
+            score += 12.0
+
+    # 3. Архетипы: 1-й = основной (+25), запасные (+15 / +10), та же группа (+6)
+    c_arch = [t for t in wanted_list if t in _ARCHETYPE_SET]
+    v_arch = [t for t in vlist if t in _ARCHETYPE_SET]
+    if c_arch and v_arch:
+        c_main = c_arch[0]
+        v_main = v_arch[0]
+        if c_main == v_main:
+            score += 25.0
+        elif c_main in v_arch[1:]:
+            score += 15.0
+        elif set(c_arch[1:]) & set(v_arch):
+            score += 10.0
+        elif {_ARCH_GROUP.get(x) for x in c_arch} & {_ARCH_GROUP.get(x) for x in v_arch}:
+            score += 6.0
+
+    # 4. Возраст (6 ступеней: 0 -> +20, ±1 -> +10, ±2 -> -5, >=3 -> -30)
+    c_ages = [_AGE_IDX[t] for t in wanted_list if t in _AGE_IDX]
+    v_ages = [_AGE_IDX[t] for t in vlist if t in _AGE_IDX]
+    if c_ages and v_ages:
+        dist = min(abs(ca - va) for ca in c_ages for va in v_ages)
+        if dist == 0:
+            score += 20.0
+        elif dist == 1:
+            score += 10.0
+        elif dist == 2:
+            score -= 5.0
+        else:
+            score -= 30.0
+
+    # 5. Аура / полярность (жёсткая защита светлый <-> тёмный = -35, комичный на драме = -25)
+    char_light = bool(wanted_set & _LIGHT_SIGNALS)
+    char_dark = bool(wanted_set & _DARK_SIGNALS)
+    voice_light = bool(vset & _LIGHT_SIGNALS)
+    voice_dark = bool(vset & _DARK_SIGNALS)
+    c_aura = wanted_set & _AURA_SET
+    v_aura = vset & _AURA_SET
+    if c_aura and v_aura and (c_aura & v_aura):
+        score += 10.0
+    elif "светлый" in c_aura and "добрый" in vset:
+        score += 8.0
+    if char_dark and not char_light and voice_light and not voice_dark:
+        score -= 35.0
+    elif char_light and not char_dark and voice_dark and not voice_light:
+        score -= 35.0
+    char_comic = bool(wanted_set & _COMIC_SIGNALS)
+    char_serious = bool(wanted_set & _SERIOUS_SIGNALS)
+    if (char_dark or char_serious) and not char_comic and ("комичный" in v_aura):
+        score -= 25.0
+
+    # 6. Масса голоса (+8 совпадение, -12 конфликт лёгкий <-> тяжёлый)
+    c_mass = wanted_set & _MASS_SET
+    v_mass = vset & _MASS_SET
+    if c_mass and v_mass:
+        if c_mass & v_mass:
+            score += 8.0
+        elif ("лёгкий" in c_mass and "тяжёлый" in v_mass) or ("тяжёлый" in c_mass and "лёгкий" in v_mass):
+            score -= 12.0
+
+    # 7. Особенности (до +10) и авто-высота по F0
+    c_feat = wanted_set & _FEAT_SET
+    v_feat = vset & _FEAT_SET
+    if c_feat and v_feat:
+        score += min(10.0, 4.0 * len(c_feat & v_feat))
+    p_band = config.pitch_band(info.get("gender", "male"), int(info.get("f0") or 0)) if info else "средний"
+    if "тяжёлый" in c_mass or "низкий" in wanted_set:
+        score += 4.0 if p_band == "низкий" else (-4.0 if p_band == "высокий" else 0.0)
+    elif "лёгкий" in c_mass or "писклявый" in c_feat or "высокий" in wanted_set:
+        score += 4.0 if p_band == "высокий" else (-4.0 if p_band == "низкий" else 0.0)
+
+    # 8. Яркость по значимости персонажа
+    v_br = vset & _BRIGHT_SET
+    if char_importance == "main":
+        if "особый" in v_br:
+            score += 6.0
+        elif "характерный" in v_br:
+            score += 4.0
+    elif char_importance == "episodic":
+        if "фоновый" in v_br:
+            score += 6.0
+        elif "характерный" in v_br:
             score += 1.0
+        elif "особый" in v_br:
+            score -= 4.0
     return score
 
 
@@ -207,8 +338,15 @@ def _llm_director_cast(
         return {}, {}
 
     system = (
-        "Ты режиссёр кастинга аудиокниги. Подбери каждому персонажу наиболее подходящий по возрасту, "
-        "характеру и амплуа голос ТОГО ЖЕ ПОЛА из списка. Не повторяй один голос у разных главных персонажей. "
+        "Ты режиссёр кастинга аудиокниги (схема v2). Подбери каждому персонажу голос ТОГО ЖЕ ПОЛА по 6 осям: "
+        "(1) аура (светлый/нейтральный/тёмный/комичный) - ЗАПРЕЩЕНО отдавать светлый голос тёмному злодею, "
+        "тёмный - светлому герою/мудрецу, комичный - трагической роли; "
+        "(2) жанровый режим (реализм/гротеск/монстр/синтетика); "
+        "(3) социальный регистр (народный/уличный/деловой/интеллигентный/аристократичный/официозный/архаичный); "
+        "(4) основной (1-й) и запасные архетипы; "
+        "(5) возраст (±1 ступень) и масса (лёгкий/тяжёлый); "
+        "(6) яркость (особый/характерный - главным, фоновый - эпизодам). "
+        "Не повторяй один голос у разных главных персонажей. "
         "Верни строго JSON: {\"cast\": {\"Имя\": {\"voice\": \"id_голоса\", \"reason\": \"до 6 слов\"}}}."
     )
     user = "Персонажи:\n" + "\n".join(char_lines) + "\n\nДоступные голоса:\n" + "\n".join(voice_lines)
@@ -316,13 +454,15 @@ def cast_voices(
         wanted = traits_map.get(spk_name) or []
         if not wanted or not cands:
             return cands[0], ""
+        n_lines = counts.get(spk_name, 0)
+        imp = "main" if n_lines >= 10 else ("episodic" if n_lines <= 2 else "secondary")
         def _rank(idx_v):
             idx, v = idx_v
             tier_val = _tier(v, prefer_qwen=prefer_qwen)
-            sc = _voice_tag_score(v, wanted, v_tags)
+            sc = _voice_tag_score(v, wanted, v_tags, char_importance=imp)
             return (tier_val, -sc, idx)
         _best_i, best_v = min(enumerate(cands), key=_rank)
-        sc = _voice_tag_score(best_v, wanted, v_tags)
+        sc = _voice_tag_score(best_v, wanted, v_tags, char_importance=imp)
         if sc > 0:
             vset = set(v_tags.get(best_v, []))
             matched = [t for t in wanted if t in vset]

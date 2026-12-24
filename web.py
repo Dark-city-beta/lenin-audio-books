@@ -392,6 +392,17 @@ HTML_TEMPLATE = """
             padding: 1px 5px;
         }
         .badge-tag { display: inline-block; padding: 1px 6px; font-size: 10.5px; border-radius: 3px; border: 1px solid rgba(94, 234, 212, 0.35); color: #99f6e4; background: rgba(20, 184, 166, 0.10); }
+        .meta-tag-chip[data-tag="светлый"].on { border-color: #58f58a; color: #58f58a; background: rgba(88, 245, 138, 0.16); }
+        .meta-tag-chip[data-tag="нейтральный"].on { border-color: #93c5fd; color: #bfdbfe; background: rgba(96, 165, 250, 0.16); }
+        .meta-tag-chip[data-tag="тёмный"].on { border-color: #f87171; color: #fecaca; background: rgba(239, 68, 68, 0.18); }
+        .meta-tag-chip[data-tag="комичный"].on { border-color: #fbbf24; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
+        .tag-layer-sep { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--green); border-top: 1px solid var(--line-dim); padding-top: 5px; margin-top: 6px; margin-bottom: 4px; opacity: 0.9; }
+        .meta-tag-chip.limit-reached { opacity: 0.35; }
+        .meta-tag-chip.is-primary { border-color: var(--amber) !important; color: var(--amber) !important; background: rgba(255, 210, 63, 0.20) !important; font-weight: 700; }
+        .meta-tag-chip.is-primary::before { content: "★ "; }
+        .badge-tag.primary-arch { border-color: var(--amber); color: var(--amber); background: rgba(255, 210, 63, 0.14); font-weight: 700; }
+        .tag-counter { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-left: 6px; text-transform: none; letter-spacing: 0; }
+        .tag-counter.full { color: var(--amber); font-weight: 700; }
         .voice-toggle.manual { cursor: default; border-color: var(--line-dim); }
         .voice-toggle.manual::after { content: "\\270B"; font-size: 12px; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
         summary.engine-group-header::-webkit-details-marker { display: none; }
@@ -890,16 +901,25 @@ HTML_TEMPLATE = """
                         <div class="voice-desc" id="voice-desc-{{ vid }}">{{ info.desc }}</div>
                         <div class="voice-roles-row" id="voice-tags-view-{{ vid }}" style="margin-top:4px;gap:4px;flex-wrap:wrap;align-items:center;">
                             {% set cur_tags = voice_tags_map.get(vid, []) %}
-                            {% for tg in cur_tags %}<span class="badge-tag">{{ tg }}</span>{% endfor %}
+                            {% set ns_ap = namespace(done=False) %}{% for tg in cur_tags %}{% if not ns_ap.done and tg in voice_arch_tags %}{% set ns_ap.done = True %}<span class="badge-tag primary-arch" title="Основной архетип: {{ voice_tag_hints.get(tg, '') }}">★ {{ tg }}</span>{% else %}<span class="badge-tag" title="{{ voice_tag_hints.get(tg, '') }}">{{ tg }}</span>{% endif %}{% endfor %}
                             <button type="button" class="btn-action-small" style="font-size:10.5px;padding:1px 7px;" onclick="toggleVoiceMetaEdit('{{ vid }}')">&#127991; Теги / описание</button>
                         </div>
                         <div class="voice-meta-edit" id="meta-edit-{{ vid }}" style="display:none;margin-top:6px;padding:8px;border:1px solid var(--line-dim);border-radius:4px;background:rgba(0,0,0,0.22);">
                             <input type="text" class="field" style="width:100%;font-size:11.5px;margin-bottom:6px;" id="meta-desc-{{ vid }}" value="{{ info.desc }}" placeholder="Описание для режиссёра кастинга">
+                            {% set ns_layer = namespace(prev='', first_arch=None) %}
+                            {% for _t in cur_tags %}{% if ns_layer.first_arch is none and _t in voice_arch_tags %}{% set ns_layer.first_arch = _t %}{% endif %}{% endfor %}
                             {% for tgid, tginfo in voice_tag_groups.items() %}
+                            {% set cur_layer = tginfo.get('layer', 'archetype') %}
+                            {% set cur_bucket = 'archetype' if cur_layer == 'archetype' else tgid %}
+                            {% set cur_sec = 'phys' if cur_layer in ('age', 'mass', 'brightness') else cur_layer %}
+                            {% if cur_sec != ns_layer.prev %}
+                            {% set ns_layer.prev = cur_sec %}
+                            <div class="tag-layer-sep">{% if cur_sec == 'aura' %}1 · Аура / полярность <span class="tag-counter" data-counter="aura">0 / {{ voice_tag_limits.aura }}</span>{% elif cur_sec == 'mode' %}2 · Жанровый режим допуска <span class="tag-counter" data-counter="mode">0 / {{ voice_tag_limits.mode }}</span>{% elif cur_sec == 'register' %}3 · Социальный регистр речи <span class="tag-counter" data-counter="register">0 / {{ voice_tag_limits.register }}</span>{% elif cur_sec == 'archetype' %}4 · Архетип (1-й = ★ Основной, до 2 запасных) <span class="tag-counter" data-counter="archetype">0 / {{ voice_tag_limits.archetype }}</span><span class="hint meta-limit-warn" style="color:var(--amber);margin-left:8px;text-transform:none;letter-spacing:0;"></span>{% elif cur_sec == 'phys' %}5 · Возраст, масса и яркость{% else %}6 · Фактура и подача (необязательно) <span class="tag-counter" data-counter="features">0 / {{ voice_tag_limits.features }}</span>{% endif %}</div>
+                            {% endif %}
                             <div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px;">
-                                <span class="roles-label" style="min-width:110px;">{{ tginfo.name }}:</span>
+                                <span class="roles-label" style="min-width:195px;">{{ tginfo.name }}:{% if cur_sec == 'phys' %} <span class="tag-counter" data-counter="{{ cur_bucket }}">0 / {{ voice_tag_limits[cur_bucket] }}</span>{% endif %}</span>
                                 {% for tg in tginfo.tags %}
-                                <button type="button" class="role-chip meta-tag-chip {{ 'on' if tg in cur_tags }}" data-vid="{{ vid }}" data-tag="{{ tg }}" onclick="this.classList.toggle('on')">{{ tg }}</button>
+                                <button type="button" class="role-chip meta-tag-chip {{ 'on' if tg in cur_tags }} {{ 'is-primary' if (cur_layer == 'archetype' and tg == ns_layer.first_arch) }}" data-vid="{{ vid }}" data-tag="{{ tg }}" data-bucket="{{ cur_bucket }}"{% if cur_layer == 'archetype' and tg == ns_layer.first_arch %} data-pick-order="0"{% endif %} title="{{ voice_tag_hints.get(tg, '') }}" onclick="toggleMetaTag(this)">{{ tg }}</button>
                                 {% endfor %}
                             </div>
                             {% endfor %}
@@ -2167,17 +2187,79 @@ HTML_TEMPLATE = """
             });
         }
 
+        const VOICE_TAG_LIMITS = {{ voice_tag_limits|tojson }};
+        const VOICE_ARCH_TAGS = {{ voice_arch_tags|tojson }};
+
+        let _metaPickSeq = 1;
+        function refreshMetaTagCounters(box) {
+            if (!box) return;
+            Object.keys(VOICE_TAG_LIMITS).forEach(bucket => {
+                const lim = VOICE_TAG_LIMITS[bucket];
+                const allBtns = Array.from(box.querySelectorAll('.meta-tag-chip[data-bucket="' + bucket + '"]'));
+                const onCount = allBtns.filter(b => b.classList.contains('on')).length;
+                const cntEl = box.querySelector('.tag-counter[data-counter="' + bucket + '"]');
+                if (cntEl) {
+                    cntEl.textContent = onCount + ' / ' + lim;
+                    cntEl.classList.toggle('full', onCount >= lim);
+                }
+                allBtns.forEach(b => {
+                    b.classList.toggle('limit-reached', lim > 1 && onCount >= lim && !b.classList.contains('on'));
+                    if (bucket === 'archetype') b.classList.remove('is-primary');
+                });
+                if (bucket === 'archetype') {
+                    const picked = allBtns.filter(b => b.classList.contains('on'))
+                        .sort((a, b) => (parseInt(a.dataset.pickOrder || '999999', 10) - parseInt(b.dataset.pickOrder || '999999', 10)));
+                    if (picked.length) picked[0].classList.add('is-primary');
+                }
+            });
+        }
+
+        function toggleMetaTag(btn) {
+            const box = btn.closest('.voice-meta-edit');
+            if (!box) { btn.classList.toggle('on'); return; }
+            const bucket = btn.dataset.bucket || 'archetype';
+            const lim = VOICE_TAG_LIMITS[bucket] || 99;
+            const warn = box.querySelector('.meta-limit-warn');
+            if (btn.classList.contains('on')) {
+                btn.classList.remove('on');
+                if (warn) warn.textContent = '';
+                refreshMetaTagCounters(box);
+                return;
+            }
+            const others = Array.from(box.querySelectorAll('.meta-tag-chip[data-bucket="' + bucket + '"].on'));
+            if (lim === 1) {
+                others.forEach(b => b.classList.remove('on'));
+                btn.classList.add('on');
+                if (warn) warn.textContent = '';
+            } else if (others.length >= lim) {
+                if (warn) warn.textContent = 'Лимит: макс. ' + lim + ' - сначала снимите лишнее';
+                return;
+            } else {
+                btn.classList.add('on');
+                btn.dataset.pickOrder = String(_metaPickSeq++);
+                if (warn) warn.textContent = '';
+            }
+            refreshMetaTagCounters(box);
+        }
+
         function toggleVoiceMetaEdit(vid) {
             const box = document.getElementById('meta-edit-' + vid);
             if (!box) return;
-            box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+            const opening = (box.style.display === 'none' || !box.style.display);
+            box.style.display = opening ? 'block' : 'none';
+            if (opening) refreshMetaTagCounters(box);
         }
 
         function saveVoiceMeta(vid) {
             const box = document.getElementById('meta-edit-' + vid);
             const msg = document.getElementById('meta-msg-' + vid);
             if (!box) return;
-            const preset = Array.from(box.querySelectorAll('.meta-tag-chip.on')).map(b => b.dataset.tag);
+            const preset = Array.from(box.querySelectorAll('.meta-tag-chip.on')).sort((a, b) => {
+                if (a.dataset.bucket === 'archetype' && b.dataset.bucket === 'archetype') {
+                    return parseInt(a.dataset.pickOrder || '999999', 10) - parseInt(b.dataset.pickOrder || '999999', 10);
+                }
+                return 0;
+            }).map(b => b.dataset.tag);
             const customEl = document.getElementById('meta-custom-tags-' + vid);
             const custom = customEl ? customEl.value.split(',').map(s => s.trim()).filter(Boolean) : [];
             const descEl = document.getElementById('meta-desc-' + vid);
@@ -2194,7 +2276,12 @@ HTML_TEMPLATE = """
                 const tagsView = document.getElementById('voice-tags-view-' + vid);
                 if (tagsView) {
                     const escHtml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                    const pills = (d.tags || []).map(t => '<span class="badge-tag">' + escHtml(t) + '</span>').join('');
+                    const _archSet = new Set(VOICE_ARCH_TAGS);
+                    let _apDone = false;
+                    const pills = (d.tags || []).map(t => {
+                        if (!_apDone && _archSet.has(t)) { _apDone = true; return '<span class="badge-tag primary-arch">★ ' + escHtml(t) + '</span>'; }
+                        return '<span class="badge-tag">' + escHtml(t) + '</span>';
+                    }).join('');
                     tagsView.innerHTML = pills + '<button type="button" class="btn-action-small" style="font-size:10.5px;padding:1px 7px;" onclick="toggleVoiceMetaEdit(\\'' + vid + '\\')">&#127991; Теги / описание</button>';
                 }
                 if (msg) { msg.textContent = 'Сохранено'; msg.style.color = 'var(--green)'; }
@@ -2533,6 +2620,9 @@ def index():
         voice_roles=config.VOICE_ROLES,
         voice_roles_map=config.all_voice_roles(),
         voice_tag_groups=config.VOICE_TAG_GROUPS,
+        voice_tag_hints=config.VOICE_TAG_HINTS,
+        voice_tag_limits=config.VOICE_TAG_LIMITS,
+        voice_arch_tags=list(config.VOICE_ARCHETYPE_TAGS),
         all_preset_tags=config.VOICE_TAGS,
         voice_tags_map=config.all_voice_tags(),
         char_preview_lines=_build_preview_lines(state.get("script") or []),

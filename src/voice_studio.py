@@ -483,6 +483,50 @@ def _mark_if_interrupted(sid: str, sdir: str, st: dict) -> dict:
     return st
 
 
+def _norm_ref_text(s: str) -> str:
+    return re.sub(r"[^0-9a-zа-яё]+", " ", str(s or "").lower()).strip()
+
+
+def _annotate_added_voices(sess: Optional[Dict]) -> Optional[Dict]:
+    """Помечает клипы и кластеры, уже добавленные в комплекс (по added_voice_id или тексту ref_text)."""
+    if not isinstance(sess, dict):
+        return sess
+    config.load_custom_voices()
+    existing_custom = {vid: info for vid, info in config.VOICE_CATALOG.items() if info.get("custom")}
+    by_ref = {}
+    for vid, info in existing_custom.items():
+        nt = _norm_ref_text(info.get("ref_text") or "")
+        if len(nt) >= 15 and nt not in by_ref:
+            by_ref[nt] = {"id": vid, "name": info.get("name") or vid}
+
+    added_clusters = 0
+    added_clips = 0
+    for cl in sess.get("clusters") or []:
+        cl_added = []
+        seen_ids = set()
+        for c in cl.get("clips") or []:
+            info = None
+            explicit = c.get("added_voice_id")
+            if explicit and explicit in existing_custom:
+                info = {"id": explicit, "name": existing_custom[explicit].get("name") or explicit}
+            else:
+                nt = _norm_ref_text(c.get("text") or "")
+                if len(nt) >= 15 and nt in by_ref:
+                    info = dict(by_ref[nt])
+            c["added_voice"] = info
+            if info:
+                added_clips += 1
+                if info["id"] not in seen_ids:
+                    seen_ids.add(info["id"])
+                    cl_added.append(info)
+        cl["added_voices"] = cl_added
+        if cl_added:
+            added_clusters += 1
+    sess["added_clusters_count"] = added_clusters
+    sess["added_clips_count"] = added_clips
+    return sess
+
+
 def get_session(sid: str) -> Dict:
     sdir = _session_dir(sid)
     if not os.path.isdir(sdir):
@@ -490,6 +534,7 @@ def get_session(sid: str) -> Dict:
     st = _read_json(os.path.join(sdir, "status.json"), {})
     st = _mark_if_interrupted(sid, sdir, st)
     sess = _read_json(os.path.join(sdir, "session.json"), None)
+    sess = _annotate_added_voices(sess)
     return {"ok": True, "status": st, "session": sess}
 
 
@@ -689,4 +734,66 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
         ["ffmpeg", "-y", "-v", "error", "-i", sample_src, "-ac", "1", "-b:a", "96k", sample_mp3],
         check=True,
     )
-    return {"ok": True, "voice_id": vid, "entry": reg["entry"]}
+    # Сохраняем отметку added_voice_id прямо в session.json, чтобы клип подсвечивался всегда
+    sess_path = os.path.join(sdir, "session.json")
+    if os.path.exists(sess_path):
+        try:
+            sess = _read_json(sess_path, {})
+            changed = False
+            for cl in sess.get("clusters") or []:
+                for c in cl.get("clips") or []:
+                    if c.get("id") == clip_safe:
+                        c["added_voice_id"] = vid
+                        c["added_voice_name"] = reg["entry"].get("name") or vid
+                        changed = True
+            if changed:
+                _write_json(sess_path, sess)
+        except Exception:
+            pass
+
+    entry = reg["entry"]
+    sg_id = entry.get("subgroup") or "custom"
+    voice_card = {
+        "id": vid,
+        "name": entry.get("name") or vid,
+        "gender": entry.get("gender") or "male",
+        "f0": entry.get("f0") or 120,
+        "subgroup": sg_id,
+        "subgroup_short": config.VOICE_SUBGROUPS.get(sg_id, {}).get("short", sg_id),
+        "qwen": bool(entry.get("qwen")),
+        "desc": entry.get("desc") or "",
+        "tags": config.get_voice_tags(vid),
+    }
+    return {"ok": True, "voice_id": vid, "entry": entry, "voice_card": voice_card}
+
+
+def fix_whisper_text(text: str) -> dict:
+    """Исправляет явные опечатки распознавания Whisper с помощью локальной LLM."""
+    src = str(text or "").strip()
+    if not src:
+        return {"ok": False, "error": "Пустой текст"}
+    try:
+        from src.llm_dialog_tagger import LLMClient
+        client = LLMClient()
+        if not client.available():
+            return {"ok": False, "error": "Локальная LLM недоступна"}
+    except Exception as e:
+        return {"ok": False, "error": f"LLM недоступна: {e}"}
+
+    system = (
+        "Ты корректор расшифровки русской речи (Whisper). "
+        "Исправь ТОЛЬКО явные ошибки распознавания, слипшиеся или искажённые слова "
+        "(например: 'древнему стреку Справдой' -> 'Древнему старику с правдой') и пунктуацию. "
+        "НЕ меняй смысл, порядок слов и НЕ добавляй новых фраз. "
+        'Верни строго JSON: {"text": "исправленный текст"}.'
+    )
+    try:
+        data = client.chat_json(system, src, max_tokens=300, thinking=False)
+        fixed = str((data or {}).get("text") or "").strip() if isinstance(data, dict) else ""
+    except Exception as e:
+        return {"ok": False, "error": f"Ошибка LLM: {e}"}
+    if not fixed:
+        return {"ok": False, "error": "LLM вернула пустой ответ"}
+    if len(fixed) > max(40, int(len(src) * 1.6)):
+        return {"ok": False, "error": "LLM слишком сильно изменила текст, оставь исходный"}
+    return {"ok": True, "text": fixed}

@@ -96,12 +96,23 @@ STUDIO_HTML = """<!DOCTYPE html>
         .cluster-card {
             border: 1px solid var(--line-dim); background: var(--inset); padding: 12px 14px; margin-bottom: 12px;
         }
+        .cluster-card.has-added {
+            border-color: rgba(255, 210, 63, 0.78); background: rgba(66, 52, 10, 0.28);
+        }
+        .cluster-card.collapsed .cluster-body { display: none; }
+        .cluster-card.collapsed .cluster-head { border-bottom: none; padding-bottom: 0; margin-bottom: 0; }
         .cluster-head {
             display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
             border-bottom: 1px solid var(--line-faint); padding-bottom: 8px; margin-bottom: 10px;
         }
         .clip-card {
             border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.35); padding: 10px 12px; margin-bottom: 8px;
+        }
+        .clip-card.is-added {
+            border-color: rgba(255, 210, 63, 0.72); border-left: 4px solid var(--amber); background: rgba(78, 60, 12, 0.34);
+        }
+        .badge.added {
+            background: rgba(255, 210, 63, 0.18); color: var(--amber); border-color: var(--amber); font-weight: 700;
         }
         audio { width: 100%; margin-top: 6px; filter: hue-rotate(80deg) saturate(0.9); }
         .add-form {
@@ -114,6 +125,16 @@ STUDIO_HTML = """<!DOCTYPE html>
             border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.45); color: var(--muted);
         }
         .role-chip.on { border-color: var(--cyan); color: var(--cyan); background: rgba(79, 216, 255, 0.14); }
+        .tag-chip[data-tag="светлый"].on { border-color: #58f58a; color: #58f58a; background: rgba(88, 245, 138, 0.16); }
+        .tag-chip[data-tag="нейтральный"].on { border-color: #93c5fd; color: #bfdbfe; background: rgba(96, 165, 250, 0.16); }
+        .tag-chip[data-tag="тёмный"].on { border-color: #f87171; color: #fecaca; background: rgba(239, 68, 68, 0.18); }
+        .tag-chip[data-tag="комичный"].on { border-color: #fbbf24; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
+        .tag-layer-sep { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--green); border-top: 1px solid var(--line-faint); padding-top: 6px; margin-top: 8px; opacity: 0.9; }
+        .tag-chip.limit-reached { opacity: 0.35; }
+        .tag-chip.is-primary { border-color: var(--amber) !important; color: var(--amber) !important; background: rgba(255, 210, 63, 0.20) !important; font-weight: 700; }
+        .tag-chip.is-primary::before { content: "★ "; }
+        .tag-counter { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-left: 6px; text-transform: none; letter-spacing: 0; }
+        .tag-counter.full { color: var(--amber); font-weight: 700; }
         .list-row {
             display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
             padding: 8px 10px; border: 1px solid var(--line-faint); background: rgba(0,0,0,0.35); margin-top: 6px;
@@ -257,6 +278,8 @@ STUDIO_HTML = """<!DOCTYPE html>
 const SUBGROUPS = {{ subgroups_js|tojson }};
 const ROLES = {{ roles_js|tojson }};
 const TAG_GROUPS = {{ tag_groups_js|tojson }};
+const TAG_HINTS = {{ tag_hints_js|tojson }};
+const TAG_LIMITS = {{ tag_limits_js|tojson }};
 const FALLBACK_VOICES = {{ fallbacks_js|tojson }};
 let curSrcMode = 'server';
 let curParentDir = '';
@@ -451,41 +474,101 @@ function saveClusterLabel(sid, clusterId, label, clipKeys) {
     }).catch(() => {});
 }
 
+function updateClustersMeta(sess) {
+    if (!sess) return;
+    const totalCl = (sess.clusters || []).length;
+    let addedCl = 0;
+    (sess.clusters || []).forEach(cl => {
+        if (Array.isArray(cl.added_voices) && cl.added_voices.length) addedCl += 1;
+    });
+    const metaEl = document.getElementById('clustersMeta');
+    if (metaEl) {
+        metaEl.textContent = sess.source_name + ' · кластеров: ' + totalCl + ' · добавлено: ' + addedCl + ' из ' + totalCl + ' · клипов: ' + sess.total_clips;
+    }
+}
+
+function toggleClusterBody(sid, clusterId) {
+    const el = document.getElementById('cluster-' + sid + '-' + clusterId);
+    const btn = document.getElementById('cl-fold-' + sid + '-' + clusterId);
+    if (!el) return;
+    const collapsed = el.classList.toggle('collapsed');
+    if (btn) btn.textContent = collapsed ? '▸ Развернуть' : '▾ Свернуть';
+}
+
+let CURRENT_SESSION = null;
+
 function renderClusters(sess) {
+    CURRENT_SESSION = sess;
     const card = document.getElementById('clustersCard');
     card.style.display = '';
-    document.getElementById('clustersMeta').textContent = sess.source_name + ' · кластеров: ' + sess.clusters.length + ' · клипов: ' + sess.total_clips;
+    updateClustersMeta(sess);
     const box = document.getElementById('clustersBox');
     let html = '';
     sess.clusters.forEach(cl => {
         const clipKeys = (cl.clips || []).map(c => sess.id + '_' + c.id);
         const clLabel = cl.custom_label || '';
+        const clAdded = Array.isArray(cl.added_voices) ? cl.added_voices : [];
+        const clHasAdded = clAdded.length > 0;
+        const clAddedText = clAdded.map(v => v.name).join(', ');
         const clKeysJson = JSON.stringify(clipKeys).replace(/"/g, '&quot;');
-        html += '<div class="cluster-card">';
+        html += '<div class="cluster-card' + (clHasAdded ? ' has-added' : '') + '" id="cluster-' + esc(sess.id) + '-' + cl.id + '">';
         html += '<div class="cluster-head" style="flex-wrap:wrap;gap:8px;"><div><b style="color:#fff;font-size:15px;">' + esc(cl.label) + '</b> '
             + '<span class="badge cyan">' + (cl.gender === 'male' ? 'Мужской' : 'Женский') + ' · ~' + cl.f0_hz + ' Гц</span> '
             + '<span class="' + qualityBadgeClass(cl.quality_label) + '">' + esc(cl.quality_label) + '</span> '
-            + '<span class="badge">клипов: ' + cl.count + '</span></div>'
-            + '<div class="row" style="gap:6px;flex:1;min-width:240px;justify-content:flex-end;">'
-            + '<input class="field" style="flex:1;max-width:300px;" id="cl-note-' + esc(sess.id) + '-' + cl.id + '" value="' + esc(clLabel) + '" placeholder="Подпись для себя: Граф Девиль, Вицин, бабка..." onchange="saveClusterLabel(\\'' + esc(sess.id) + '\\', ' + cl.id + ', this.value, ' + clKeysJson + ')">'
+            + '<span class="badge">клипов: ' + cl.count + '</span> '
+            + '<span class="badge added" id="cl-added-' + esc(sess.id) + '-' + cl.id + '"' + (clHasAdded ? '' : ' style="display:none;"') + '>' + (clHasAdded ? ('✓ Добавлен: ' + esc(clAddedText)) : '') + '</span></div>'
+            + '<div class="row" style="gap:6px;flex:1;min-width:260px;justify-content:flex-end;">'
+            + '<input class="field" style="flex:1;max-width:280px;" id="cl-note-' + esc(sess.id) + '-' + cl.id + '" value="' + esc(clLabel) + '" placeholder="Подпись для себя: Граф Девиль, Вицин, бабка..." onchange="saveClusterLabel(\\'' + esc(sess.id) + '\\', ' + cl.id + ', this.value, ' + clKeysJson + ')">'
+            + '<button type="button" class="btn" id="cl-fold-' + esc(sess.id) + '-' + cl.id + '" onclick="toggleClusterBody(\\'' + esc(sess.id) + '\\', ' + cl.id + ')">▾ Свернуть</button>'
             + '<span class="hint" id="cl-msg-' + esc(sess.id) + '-' + cl.id + '"></span></div></div>';
+        html += '<div class="cluster-body">';
         cl.clips.forEach(c => {
             const key = sess.id + '_' + c.id;
+            const added = c.added_voice || null;
             const defaultName = clLabel || ('Голос из ' + (sess.source_name || '').slice(0, 18));
             const sgOpts = SUBGROUPS.map(g => '<option value="' + esc(g.id) + '"' + (g.id === 'custom' ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('');
             const fbOpts = FALLBACK_VOICES.filter(f => f.gender === c.gender).map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
             const roleChips = ROLES.map(r => '<button type="button" class="role-chip' + (r.id === 'human' ? ' on' : '') + '" data-role="' + esc(r.id) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(r.short) + '</button>').join('');
-            const tagGroupsHtml = TAG_GROUPS.map(tg => '<div class="row mt8" style="gap:4px;"><span class="hint" style="min-width:128px;">' + esc(tg.name) + ':</span>'
-                + tg.tags.map(t => '<button type="button" class="role-chip tag-chip" data-tag="' + esc(t) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(t) + '</button>').join('')
-                + '</div>').join('');
-            html += '<div class="clip-card" id="clip-' + esc(key) + '">';
+            let _prevSec = '';
+            const SEC_TITLES = {
+                aura: '1 · Аура / полярность',
+                mode: '2 · Жанровый режим допуска',
+                register: '3 · Социальный регистр речи',
+                archetype: '4 · Архетип (1-й клик = ★ Основной, ещё до 2 запасных)',
+                phys: '5 · Возраст, масса и яркость',
+                features: '6 · Фактура и подача (необязательно)'
+            };
+            const tagGroupsHtml = TAG_GROUPS.map(tg => {
+                const bucket = (tg.layer === 'archetype') ? 'archetype' : tg.id;
+                const lim = TAG_LIMITS[bucket] || 99;
+                const sec = (tg.layer === 'age' || tg.layer === 'mass' || tg.layer === 'brightness') ? 'phys' : tg.layer;
+                let sep = '';
+                if (sec && sec !== _prevSec) {
+                    _prevSec = sec;
+                    let extra = '';
+                    if (sec === 'aura') extra = '<span class="tag-counter" data-counter="aura">0 / ' + (TAG_LIMITS.aura || 1) + '</span>';
+                    else if (sec === 'mode') extra = '<span class="tag-counter" data-counter="mode">0 / ' + (TAG_LIMITS.mode || 3) + '</span>';
+                    else if (sec === 'register') extra = '<span class="tag-counter" data-counter="register">0 / ' + (TAG_LIMITS.register || 2) + '</span>';
+                    else if (sec === 'archetype') extra = '<span class="tag-counter" data-counter="archetype">0 / ' + (TAG_LIMITS.archetype || 3) + '</span><span class="hint tag-limit-warn" style="color:var(--amber);margin-left:8px;text-transform:none;letter-spacing:0;"></span>';
+                    else if (sec === 'features') extra = '<span class="tag-counter" data-counter="features">0 / ' + (TAG_LIMITS.features || 3) + '</span>';
+                    sep = '<div class="tag-layer-sep">' + esc(SEC_TITLES[sec] || sec) + extra + '</div>';
+                }
+                const rowCounter = (sec === 'phys') ? ' <span class="tag-counter" data-counter="' + esc(bucket) + '">0 / ' + lim + '</span>' : '';
+                return sep + '<div class="row mt8" style="gap:4px;"><span class="hint" style="min-width:195px;font-weight:600;color:#c9d6cf;">' + esc(tg.name) + ':' + rowCounter + '</span>'
+                    + tg.tags.map(t => '<button type="button" class="role-chip tag-chip" data-tag="' + esc(t) + '" data-bucket="' + esc(bucket) + '" title="' + esc(TAG_HINTS[t] || '') + '" onclick="toggleStudioTag(this)">' + esc(t) + '</button>').join('')
+                    + '</div>';
+            }).join('');
+            html += '<div class="clip-card' + (added ? ' is-added' : '') + '" id="clip-' + esc(key) + '" data-cluster-id="' + cl.id + '">';
             html += '<div class="row" style="justify-content:space-between;">'
                 + '<div><span class="badge">' + esc(c.id) + '</span> '
                 + '<span class="' + qualityBadgeClass(c.quality_label) + '">' + esc(c.quality_label) + '</span> '
-                + '<span class="hint">' + c.dur + ' с · пол ' + c.noise_floor_db + ' дБ · тон ' + c.tonal_ratio + ' · F0 ' + c.f0_hz + ' Гц</span></div>'
-                + '<button type="button" class="btn btn-primary" onclick="toggleAddForm(\\'' + esc(key) + '\\')">➕ Добавить в комплекс</button></div>';
+                + '<span class="badge added" id="clip-added-' + esc(key) + '"' + (added ? '' : ' style="display:none;"') + '>' + (added ? ('✓ В комплексе: ' + esc(added.name) + ' (' + esc(added.id) + ')') : '') + '</span> '
+                + '<span class="hint">' + c.dur + ' с · пол ' + c.noise_floor_db + ' дБ · тон ' + c.tonal_ratio + ' · F0 ' + c.f0_hz + ' Гц (' + esc(pitchBand(c.gender, c.f0_hz)) + ')</span></div>'
+                + '<button type="button" class="btn btn-primary" id="addbtn-' + esc(key) + '" onclick="toggleAddForm(\\'' + esc(key) + '\\')">' + (added ? '➕ Добавить ещё / обновить' : '➕ Добавить в комплекс') + '</button></div>';
             html += '<audio controls src="' + encodeURI(c.audio_url) + '"></audio>';
-            html += '<div class="mt8"><div class="hint">Текст образца (отредактируй при ошибке Whisper):</div>'
+            html += '<div class="mt8"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px;"><span class="hint">Текст образца (отредактируй при ошибке Whisper):</span>'
+                + '<div class="row" style="gap:6px;"><span class="hint" id="fixmsg-' + esc(key) + '"></span>'
+                + '<button type="button" class="btn" style="padding:2px 8px;font-size:11px;" onclick="fixWhisperText(\\'' + esc(key) + '\\')">✨ Поправить опечатки (LLM)</button></div></div>'
                 + '<textarea id="ref-' + esc(key) + '" style="width:100%;min-height:48px;">' + esc(c.text) + '</textarea></div>';
             html += '<div class="row mt8">'
                 + '<input type="text" id="testtxt-' + esc(key) + '" class="field" style="flex:1;min-width:220px;" value="Проверка нового голоса. Дорога уходила в тёмный лес, и ветер шелестел в листве.">'
@@ -496,12 +579,11 @@ function renderClusters(sess) {
                 + '<div class="form-grid">'
                 + '<label class="hint">Название (например, Граф Девиль):<br><input class="field" style="width:100%;" id="vname-' + esc(key) + '" value="' + esc(defaultName) + '" oninput="onVoiceNameInput(\\'' + esc(key) + '\\', this.value)"></label>'
                 + '<label class="hint">ID (авто из названия):<br><input class="field" style="width:100%;" id="vid-' + esc(key) + '" value="' + esc(clLabel ? slugifyVoiceId(clLabel) : ('usr_' + (sess.id || '').slice(-4) + '_' + (c.id || '').replace('cand_', ''))) + '" oninput="this.dataset.manual=\\'1\\'"></label>'
-                + '<label class="hint">Пол:<br><select class="field" style="width:100%;" id="vgender-' + esc(key) + '"><option value="male"' + (c.gender === 'male' ? ' selected' : '') + '>Мужской</option><option value="female"' + (c.gender === 'female' ? ' selected' : '') + '>Женский</option></select></label>'
+                + '<label class="hint">Пол:<br><select class="field" style="width:100%;" id="vgender-' + esc(key) + '" onchange="updateFallbackOptions(\\'' + esc(key) + '\\', this.value)"><option value="male"' + (c.gender === 'male' ? ' selected' : '') + '>Мужской</option><option value="female"' + (c.gender === 'female' ? ' selected' : '') + '>Женский</option><option value="child">Детский / универсальный</option></select></label>'
                 + '<label class="hint">Подгруппа:<br><select class="field" style="width:100%;" id="vsg-' + esc(key) + '">' + sgOpts + '</select></label>'
                 + '<label class="hint">Движок:<br><select class="field" style="width:100%;" id="veng-' + esc(key) + '"><option value="qwen" selected>Qwen (ru-stress)</option><option value="espeech">ESpeech</option></select></label>'
                 + '<label class="hint">Запасной Silero:<br><select class="field" style="width:100%;" id="vfb-' + esc(key) + '">' + fbOpts + '</select></label>'
                 + '</div>'
-                + '<div class="mt8"><label class="hint">Описание для режиссёра кастинга:<br><input class="field" style="width:100%;" id="vdesc-' + esc(key) + '" value="Пользовательский голос (' + esc(sess.source_name) + ')" placeholder="Например: высокомерный аристократ, надменный чиновник"></label></div>'
                 + '<div class="mt8"><div class="hint" style="margin-bottom:4px;">Теги характера и амплуа:</div>' + tagGroupsHtml
                 + '<div class="mt8"><input class="field" style="width:100%;" id="vtags-custom-' + esc(key) + '" placeholder="Свои теги через запятую: графиня, вредная соседка, пожарный, весёлый алкаш"></div></div>'
                 + '<div class="row mt8"><span class="hint">Допуск автокастинга:</span>' + roleChips + '</div>'
@@ -509,14 +591,109 @@ function renderClusters(sess) {
                 + '<span id="addmsg-' + esc(key) + '" class="hint"></span></div></div>';
             html += '</div>';
         });
-        html += '</div>';
+        html += '</div></div>';
     });
     box.innerHTML = html;
+}
+
+let _tagPickSeq = 1;
+function refreshStudioTagCounters(form) {
+    if (!form) return;
+    Object.keys(TAG_LIMITS).forEach(bucket => {
+        const lim = TAG_LIMITS[bucket];
+        const allBtns = Array.from(form.querySelectorAll('.tag-chip[data-bucket="' + bucket + '"]'));
+        const onCount = allBtns.filter(b => b.classList.contains('on')).length;
+        const cntEl = form.querySelector('.tag-counter[data-counter="' + bucket + '"]');
+        if (cntEl) {
+            cntEl.textContent = onCount + ' / ' + lim;
+            cntEl.classList.toggle('full', onCount >= lim);
+        }
+        allBtns.forEach(b => {
+            b.classList.toggle('limit-reached', lim > 1 && onCount >= lim && !b.classList.contains('on'));
+            if (bucket === 'archetype') b.classList.remove('is-primary');
+        });
+        if (bucket === 'archetype') {
+            const picked = allBtns.filter(b => b.classList.contains('on'))
+                .sort((a, b) => (parseInt(a.dataset.pickOrder || '999999', 10) - parseInt(b.dataset.pickOrder || '999999', 10)));
+            if (picked.length) picked[0].classList.add('is-primary');
+        }
+    });
+}
+
+function toggleStudioTag(btn) {
+    const form = btn.closest('.add-form');
+    if (!form) { btn.classList.toggle('on'); return; }
+    const bucket = btn.dataset.bucket || 'archetype';
+    const lim = TAG_LIMITS[bucket] || 99;
+    const warn = form.querySelector('.tag-limit-warn');
+    if (btn.classList.contains('on')) {
+        btn.classList.remove('on');
+        if (warn) warn.textContent = '';
+        refreshStudioTagCounters(form);
+        return;
+    }
+    const others = Array.from(form.querySelectorAll('.tag-chip[data-bucket="' + bucket + '"].on'));
+    if (lim === 1) {
+        others.forEach(b => b.classList.remove('on'));
+        btn.classList.add('on');
+        if (warn) warn.textContent = '';
+    } else if (others.length >= lim) {
+        if (warn) warn.textContent = 'Лимит: макс. ' + lim + ' - сначала снимите лишнее';
+        return;
+    } else {
+        btn.classList.add('on');
+        btn.dataset.pickOrder = String(_tagPickSeq++);
+        if (warn) warn.textContent = '';
+    }
+    refreshStudioTagCounters(form);
+}
+
+function fixWhisperText(key) {
+    const ta = document.getElementById('ref-' + key);
+    const msg = document.getElementById('fixmsg-' + key);
+    if (!ta) return;
+    if (msg) { msg.textContent = 'Проверяю...'; msg.style.color = 'var(--cyan)'; }
+    fetch('/voice_studio/fix_text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: ta.value })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) {
+            if (msg) { msg.textContent = d.error || 'Не удалось исправить'; msg.style.color = 'var(--amber)'; }
+            return;
+        }
+        ta.value = d.text;
+        if (msg) { msg.textContent = 'Готово (проверь на слух)'; msg.style.color = 'var(--green)'; }
+    }).catch(e => {
+        if (msg) { msg.textContent = String(e); msg.style.color = 'var(--red)'; }
+    });
 }
 
 function toggleAddForm(key) {
     const el = document.getElementById('addform-' + key);
     if (el) el.classList.toggle('open');
+}
+
+function pitchBand(gender, f0) {
+    const hz = parseInt(f0 || 0, 10);
+    if (!hz) return 'средний';
+    if (gender === 'female') return hz < 185 ? 'низкий' : (hz < 230 ? 'средний' : 'высокий');
+    if (gender === 'child') return hz < 190 ? 'средний' : 'высокий';
+    return hz < 110 ? 'низкий' : (hz < 150 ? 'средний' : 'высокий');
+}
+
+function updateFallbackOptions(key, gender) {
+    const fb = document.getElementById('vfb-' + key);
+    if (!fb) return;
+    const prev = fb.value;
+    const fbG = (gender === 'male') ? 'male' : 'female';
+    const list = FALLBACK_VOICES.filter(f => f.gender === fbG);
+    fb.innerHTML = list.map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
+    if (list.some(f => f.id === prev)) {
+        fb.value = prev;
+    } else if (list.length) {
+        fb.value = list[0].id;
+    }
 }
 
 function testClone(sid, clipId, mode) {
@@ -543,7 +720,12 @@ function addVoiceToComplex(sid, clipId, f0) {
     const key = sid + '_' + clipId;
     const form = document.getElementById('addform-' + key);
     const roles = Array.from(form.querySelectorAll('.role-chip:not(.tag-chip).on')).map(b => b.dataset.role);
-    const presetTags = Array.from(form.querySelectorAll('.tag-chip.on')).map(b => b.dataset.tag);
+    const presetTags = Array.from(form.querySelectorAll('.tag-chip.on')).sort((a, b) => {
+        if (a.dataset.bucket === 'archetype' && b.dataset.bucket === 'archetype') {
+            return parseInt(a.dataset.pickOrder || '999999', 10) - parseInt(b.dataset.pickOrder || '999999', 10);
+        }
+        return 0;
+    }).map(b => b.dataset.tag);
     const customTagsEl = document.getElementById('vtags-custom-' + key);
     const customTags = customTagsEl ? customTagsEl.value.split(',').map(s => s.trim()).filter(Boolean) : [];
     const tags = presetTags.concat(customTags);
@@ -563,7 +745,7 @@ function addVoiceToComplex(sid, clipId, f0) {
             subgroup: document.getElementById('vsg-' + key).value,
             engine_mode: document.getElementById('veng-' + key).value,
             fallback: document.getElementById('vfb-' + key).value,
-            desc: document.getElementById('vdesc-' + key).value,
+            desc: '',
             ref_text: document.getElementById('ref-' + key).value,
             sample_text: document.getElementById('testtxt-' + key).value,
             roles: roles,
@@ -571,9 +753,61 @@ function addVoiceToComplex(sid, clipId, f0) {
         })
     }).then(r => r.json()).then(d => {
         if (!d.ok) { msg.textContent = d.error; msg.style.color = 'var(--red)'; return; }
-        msg.textContent = 'Голос добавлен! Обновляю список...';
+        const vc = d.voice_card || { id: d.voice_id, name: document.getElementById('vname-' + key).value };
+        msg.textContent = '✓ Добавлен в комплекс: ' + vc.name + ' (' + vc.id + ')';
         msg.style.color = 'var(--green)';
-        setTimeout(() => location.reload(), 900);
+        const clipEl = document.getElementById('clip-' + key);
+        if (clipEl) {
+            clipEl.classList.add('is-added');
+            const clipBadge = document.getElementById('clip-added-' + key);
+            if (clipBadge) {
+                clipBadge.textContent = '✓ В комплексе: ' + vc.name + ' (' + vc.id + ')';
+                clipBadge.style.display = '';
+            }
+            const addBtn = document.getElementById('addbtn-' + key);
+            if (addBtn) addBtn.textContent = '➕ Добавить ещё / обновить';
+            const clId = clipEl.getAttribute('data-cluster-id');
+            if (clId) {
+                const clEl = document.getElementById('cluster-' + sid + '-' + clId);
+                if (clEl) clEl.classList.add('has-added');
+                if (CURRENT_SESSION && Array.isArray(CURRENT_SESSION.clusters)) {
+                    const clObj = CURRENT_SESSION.clusters.find(x => String(x.id) === String(clId));
+                    if (clObj) {
+                        clObj.added_voices = Array.isArray(clObj.added_voices) ? clObj.added_voices : [];
+                        if (!clObj.added_voices.some(v => v.id === vc.id)) {
+                            clObj.added_voices.push({ id: vc.id, name: vc.name });
+                        }
+                        const clBadge = document.getElementById('cl-added-' + sid + '-' + clId);
+                        if (clBadge) {
+                            clBadge.textContent = '✓ Добавлен: ' + clObj.added_voices.map(v => v.name).join(', ');
+                            clBadge.style.display = '';
+                        }
+                    }
+                    updateClustersMeta(CURRENT_SESSION);
+                }
+            }
+        }
+        if (form) form.classList.remove('open');
+        const cvBox = document.getElementById('customVoicesBox');
+        if (cvBox && !document.getElementById('cv-' + vc.id)) {
+            if (cvBox.textContent.indexOf('Пользовательских голосов пока нет') !== -1) cvBox.innerHTML = '';
+            const tHtml = Array.isArray(vc.tags) && vc.tags.length
+                ? '<div class="row mt8" style="gap:4px;">' + vc.tags.map(t => '<span class="badge cyan">' + esc(t) + '</span>').join('') + '</div>'
+                : '';
+            const row = document.createElement('div');
+            row.className = 'list-row';
+            row.id = 'cv-' + vc.id;
+            row.innerHTML = '<div><b style="color:#fff;">' + esc(vc.name) + '</b> '
+                + '<span class="badge cyan">' + esc(vc.id) + '</span> '
+                + '<span class="badge">' + (vc.gender === 'male' ? 'Муж' : 'Жен') + ' · ' + esc(vc.f0) + ' Гц</span> '
+                + '<span class="badge">' + esc(vc.subgroup_short || vc.subgroup || '') + '</span> '
+                + '<span class="badge">' + (vc.qwen ? 'Qwen' : 'ESpeech') + '</span>'
+                + tHtml
+                + '<div class="hint mt8">' + esc(vc.desc || '') + '</div>'
+                + '<audio controls src="/sample/' + encodeURIComponent(vc.id) + '" style="max-width:340px;"></audio></div>'
+                + '<button type="button" class="btn btn-danger" onclick="deleteCustomVoice(\\'' + esc(vc.id) + '\\')">✕ Удалить</button>';
+            cvBox.prepend(row);
+        }
     }).catch(e => { msg.textContent = String(e); msg.style.color = 'var(--red)'; });
 }
 
@@ -626,7 +860,9 @@ def register_studio_routes(app, on_voice_deleted=None):
         custom = {vid: info for vid, info in config.VOICE_CATALOG.items() if info.get("custom")}
         subgroups_js = [{"id": k, "name": v["name"]} for k, v in config.VOICE_SUBGROUPS.items()]
         roles_js = [{"id": k, "short": v["short"]} for k, v in config.VOICE_ROLES.items()]
-        tag_groups_js = [{"id": k, "name": v["name"], "tags": list(v["tags"])} for k, v in config.VOICE_TAG_GROUPS.items()]
+        tag_groups_js = [{"id": k, "layer": v.get("layer", "archetype"), "name": v["name"], "tags": list(v["tags"])} for k, v in config.VOICE_TAG_GROUPS.items()]
+        tag_hints_js = dict(config.VOICE_TAG_HINTS)
+        tag_limits_js = dict(config.VOICE_TAG_LIMITS)
         voice_tags_map = config.all_voice_tags()
         fallbacks_js = [
             {"id": vid, "name": info["name"], "gender": info["gender"]}
@@ -642,6 +878,8 @@ def register_studio_routes(app, on_voice_deleted=None):
             subgroups_js=subgroups_js,
             roles_js=roles_js,
             tag_groups_js=tag_groups_js,
+            tag_hints_js=tag_hints_js,
+            tag_limits_js=tag_limits_js,
             voice_tags_map=voice_tags_map,
             fallbacks_js=fallbacks_js,
         )
@@ -762,6 +1000,14 @@ def register_studio_routes(app, on_voice_deleted=None):
         if res.get("ok") and callable(on_voice_deleted):
             on_voice_deleted(vid)
         return jsonify(res)
+
+    @app.route("/voice_studio/fix_text", methods=["POST"])
+    def vs_fix_text():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.fix_whisper_text(str(data.get("text") or "")))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
 
     @app.route("/voice_studio/delete_session", methods=["POST"])
     def vs_delete_session():

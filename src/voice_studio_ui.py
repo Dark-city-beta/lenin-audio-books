@@ -238,7 +238,13 @@ STUDIO_HTML = """<!DOCTYPE html>
 
     <!-- 3. Найденные голоса -->
     <div class="card" id="clustersCard" style="display:none;">
-        <h2><span>3. Найденные голоса (кластеры)</span><span class="hint" id="clustersMeta"></span></h2>
+        <h2>
+            <span>3. Найденные голоса (кластеры)</span>
+            <span class="row" style="gap:10px;align-items:center;">
+                <span class="hint" id="clustersMeta"></span>
+                <button type="button" class="btn btn-primary" onclick="finishAndClearWorkbench()">✓ Применить и очистить стол</button>
+            </span>
+        </h2>
         <div id="clustersBox"></div>
     </div>
 
@@ -260,12 +266,16 @@ STUDIO_HTML = """<!DOCTYPE html>
         </details>
     </div>
 
-    <!-- 4. Добавленные пользовательские голоса -->
+    <!-- 4. Активный стол добавления голосов -->
     <div class="card">
-        <h2><span>4. Добавленные в комплекс голоса (<span id="customVoicesCount">{{ custom_voices|length }}</span>)</span></h2>
+        <h2>
+            <span>4. Добавленные на столе (<span id="customVoicesCount">{{ workbench_voices|length }}</span>)</span>
+            <button type="button" class="btn btn-primary" id="btnFinishWorkbench" onclick="finishAndClearWorkbench()" title="Сохранить все голоса в комплексе, очистить рабочий стол и удалить временные нарезки аудиокниг с диска">✓ Применить и очистить стол</button>
+        </h2>
+        <div id="workbenchNotice" class="hint" style="display:none;margin-bottom:8px;padding:7px 10px;border:1px solid var(--green);background:rgba(88,245,138,0.10);color:var(--green);"></div>
         <div id="customVoicesBox">
-            {% if custom_voices %}
-            {% for vid, info in custom_voices.items() %}
+            {% if workbench_voices %}
+            {% for vid, info in workbench_voices.items() %}
             <div class="list-row" id="cv-{{ vid }}">
                 <div>
                     <b style="color:#fff;">{{ info.name }}</b>
@@ -286,14 +296,41 @@ STUDIO_HTML = """<!DOCTYPE html>
             </div>
             {% endfor %}
             {% else %}
-            <div class="hint">Пользовательских голосов пока нет. Разбери аудиокнигу выше и нажми «Добавить в комплекс» у понравившегося голоса.</div>
+            <div class="hint">Стол чист. Разбери новую аудиокнигу выше и нажми «Добавить в комплекс» у понравившихся голосов.</div>
             {% endif %}
         </div>
+        <details id="archivedVoicesDetails" style="margin-top:12px;border-top:1px dashed var(--line-faint);padding-top:8px;{% if not archived_voices %}display:none;{% endif %}">
+            <summary style="cursor:pointer;font-family:var(--mono);font-size:12px;color:var(--muted);">
+                📦 Ранее добавленные в комплекс голоса (<span id="archivedVoicesCount">{{ archived_voices|length }}</span>) - свернуто, уже работают на главной
+            </summary>
+            <div id="archivedVoicesBox" class="mt8">
+                {% for vid, info in archived_voices.items() %}
+                <div class="list-row" id="cv-{{ vid }}">
+                    <div>
+                        <b style="color:#fff;">{{ info.name }}</b>
+                        <span class="badge cyan">{{ vid }}</span>
+                        <span class="badge">{{ 'Муж' if info.gender == 'male' else ('Жен' if info.gender == 'female' else 'Нейтр') }} · {{ info.f0 }} Гц</span>
+                        <span class="badge">{{ voice_subgroups.get(info.subgroup, {}).get('short', info.subgroup) }}</span>
+                        <span class="badge">{{ 'Qwen' if info.get('qwen') else 'ESpeech' }}</span>
+                        {% set tk_n = voice_takes_map.get(vid, 1) %}
+                        {% if tk_n > 1 %}<span class="badge ok">🎭 {{ tk_n }} эмоций</span>{% endif %}
+                        {% set vtags = voice_tags_map.get(vid, []) %}
+                        {% if vtags %}
+                        <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
+                        {% endif %}
+                        <div class="hint mt8">{{ info.desc }}</div>
+                        <audio controls src="/sample/{{ vid }}" style="max-width:340px;"></audio>
+                    </div>
+                    <button type="button" class="btn btn-danger" onclick="deleteCustomVoice('{{ vid }}')">✕ Удалить</button>
+                </div>
+                {% endfor %}
+            </div>
+        </details>
     </div>
 
-    <!-- 5. Прошлые сессии -->
+    <!-- 5. Временные сессии парсинга -->
     <div class="card">
-        <h2><span>5. Прошлые сессии парсинга ({{ sessions|length }})</span></h2>
+        <h2><span>5. Временные сессии парсинга (<span id="sessionsCount">{{ sessions|length }}</span>)</span></h2>
         <div id="sessionsBox">
             {% if sessions %}
             {% for s in sessions %}
@@ -358,6 +395,14 @@ function updateCustomVoicesCounter() {
     const box = document.getElementById('customVoicesBox');
     if (cnt && box) {
         cnt.textContent = String(box.querySelectorAll('.list-row[id^="cv-"]').length);
+    }
+    const acnt = document.getElementById('archivedVoicesCount');
+    const abox = document.getElementById('archivedVoicesBox');
+    const adet = document.getElementById('archivedVoicesDetails');
+    if (acnt && abox) {
+        const n = abox.querySelectorAll('.list-row[id^="cv-"]').length;
+        acnt.textContent = String(n);
+        if (adet) adet.style.display = n > 0 ? '' : 'none';
     }
 }
 let curSrcMode = 'server';
@@ -651,12 +696,16 @@ function renderClusters(sess) {
             const advTagsHtml = buildTagRows(false);
             const clipMood = c.mood_hint || 'neutral';
             const moodOpts = TAKE_MOODS.map(m => '<option value="' + esc(m.id) + '"' + (m.id === clipMood ? ' selected' : '') + '>' + esc(m.name) + '</option>').join('');
-            const existOpts = EXISTING_VOICES.map(v => '<option value="' + esc(v.id) + '">' + esc(v.name) + ' (' + esc(v.id) + (v.takes > 1 ? ', ' + v.takes + ' эмоц.' : '') + ')</option>').join('');
+            const clAddedIds = new Set((cl.added_voices || []).map(v => v.id));
+            const sortedExist = EXISTING_VOICES.slice().sort((a, b) => (clAddedIds.has(b.id) ? 1 : 0) - (clAddedIds.has(a.id) ? 1 : 0));
+            const existOpts = '<option value="" selected>- не выбрано (создаю новый голос) -</option>'
+                + sortedExist.map(v => '<option value="' + esc(v.id) + '">' + esc(v.name) + (clAddedIds.has(v.id) ? ' [из этого кластера]' : '') + ' (' + esc(v.id) + (v.takes > 1 ? ', ' + v.takes + ' эмоц.' : '') + ')</option>').join('');
             const isNoisy = (typeof c.noise_floor_db === 'number' && c.noise_floor_db > -30);
             const narrChecked = !isNoisy;
             const takeAdded = c.added_take || null;
             const fbGInit = (c.gender === 'male') ? 'male' : 'female';
-            const fbOptsV3 = FALLBACK_VOICES.filter(f => f.gender === fbGInit).map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
+            const defFbId = (fbGInit === 'male') ? 'eugene' : 'baya';
+            const fbOptsV3 = FALLBACK_VOICES.filter(f => f.gender === fbGInit).map(f => '<option value="' + esc(f.id) + '"' + (f.id === defFbId ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('');
 
             html += '<div class="clip-card' + ((added || takeAdded) ? ' is-added' : '') + '" id="clip-' + esc(key) + '" data-cluster-id="' + cl.id + '">';
             html += '<div class="row" style="justify-content:space-between;">'
@@ -701,12 +750,12 @@ function renderClusters(sess) {
                 + '</details>'
                 + '<div class="row mt8"><button type="button" class="btn btn-primary" onclick="addVoiceToComplex(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', ' + c.f0_hz + ')">✓ Сохранить как новый голос</button>'
                 + '<span id="addmsg-' + esc(key) + '" class="hint"></span></div>'
-                + '<div class="take-attach-box"><div class="row" style="gap:6px;align-items:center;">'
-                + '<span class="hint" style="color:var(--amber);">Или прикрепить этот клип как эмоциональный дубль (Take) к голосу:</span>'
-                + '<select class="field" style="min-width:190px;" id="take-vid-' + esc(key) + '">' + existOpts + '</select>'
+                + '<details class="take-attach-box"><summary style="cursor:pointer;font-size:12px;color:var(--amber);">🎭 Доп. опция: прикрепить этот клип как 2-ю эмоцию (злость/шёпот) к уже созданному голосу</summary>'
+                + '<div class="row mt8" style="gap:6px;align-items:center;">'
+                + '<select class="field" style="min-width:220px;" id="take-vid-' + esc(key) + '">' + existOpts + '</select>'
                 + '<button type="button" class="btn" onclick="addTakeToExisting(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\')">🎭 Добавить как дубль эмоции</button>'
                 + '<span id="takemsg-' + esc(key) + '" class="hint"></span>'
-                + '</div></div></div>';
+                + '</div></details></div>';
             html += '</div>';
         });
         html += '</div></div>';
@@ -974,7 +1023,7 @@ function addVoiceToComplex(sid, clipId, f0) {
         if (form) form.classList.remove('open');
         const cvBox = document.getElementById('customVoicesBox');
         if (cvBox && !document.getElementById('cv-' + vc.id)) {
-            if (cvBox.textContent.indexOf('Пользовательских голосов пока нет') !== -1) cvBox.innerHTML = '';
+            if (cvBox.textContent.indexOf('Стол чист') !== -1 || cvBox.textContent.indexOf('Пользовательских голосов пока нет') !== -1) cvBox.innerHTML = '';
             const tHtml = Array.isArray(vc.tags) && vc.tags.length
                 ? '<div class="row mt8" style="gap:4px;">' + vc.tags.map(t => '<span class="badge cyan">' + esc(t) + '</span>').join('') + '</div>'
                 : '';
@@ -999,7 +1048,11 @@ function addVoiceToComplex(sid, clipId, f0) {
                 const opt = document.createElement('option');
                 opt.value = vc.id;
                 opt.textContent = (vc.name || vc.id) + ' (' + vc.id + ')';
-                sel.prepend(opt);
+                if (sel.options.length > 0 && sel.options[0].value === '') {
+                    sel.insertBefore(opt, sel.options[1] || null);
+                } else {
+                    sel.prepend(opt);
+                }
             });
         }
     }).catch(e => { msg.textContent = String(e); msg.style.color = 'var(--red)'; });
@@ -1029,7 +1082,59 @@ function deleteSession(sid) {
         if (!d.ok) { alert(d.error || 'Не удалось удалить'); return; }
         const row = document.getElementById('sess-' + sid);
         if (row) row.remove();
+        const sc = document.getElementById('sessionsCount');
+        const sb = document.getElementById('sessionsBox');
+        if (sc && sb) sc.textContent = String(sb.querySelectorAll('.list-row[id^="sess-"]').length);
     });
+}
+
+function finishAndClearWorkbench() {
+    const ok = confirm(
+        'Применить добавленные голоса и очистить рабочий стол?\\n\\n'
+        + '- Все добавленные голоса ОСТАНУТСЯ в комплексе и доступны на главной странице.\\n'
+        + '- Временные нарезки, клипы и копии разобранных аудиокниг будут удалены с диска.\\n'
+        + '- Рабочий стол очистится для следующей книги.'
+    );
+    if (!ok) return;
+    fetch('/voice_studio/finish_workbench', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) { alert(d.error || 'Не удалось очистить стол'); return; }
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        currentSessionId = '';
+        CURRENT_SESSION = null;
+        const pc = document.getElementById('progressCard');
+        const cc = document.getElementById('clustersCard');
+        const cb = document.getElementById('clustersBox');
+        if (pc) pc.style.display = 'none';
+        if (cc) cc.style.display = 'none';
+        if (cb) cb.innerHTML = '';
+
+        const cvBox = document.getElementById('customVoicesBox');
+        const abox = document.getElementById('archivedVoicesBox');
+        if (cvBox && abox) {
+            const rows = Array.from(cvBox.querySelectorAll('.list-row[id^="cv-"]'));
+            rows.forEach(r => abox.prepend(r));
+            cvBox.innerHTML = '<div class="hint">Стол чист. Разбери новую аудиокнигу выше и нажми «Добавить в комплекс» у понравившихся голосов.</div>';
+        }
+        updateCustomVoicesCounter();
+
+        const sb = document.getElementById('sessionsBox');
+        const sc = document.getElementById('sessionsCount');
+        if (sb && !d.skipped_running) {
+            sb.innerHTML = '<div class="hint">Временных сессий нет - диск очищен.</div>';
+            if (sc) sc.textContent = '0';
+        }
+        const notice = document.getElementById('workbenchNotice');
+        if (notice) {
+            notice.style.display = 'block';
+            notice.textContent = '✓ Стол очищен: все голоса сохранены в комплексе (' + (d.archived_voices || 0)
+                + '), удалено временных сессий: ' + (d.sessions_removed || 0)
+                + ' (освобождено ' + (d.freed_mb || 0) + ' МБ). Можно загружать следующую книгу.';
+        }
+    }).catch(e => alert('Ошибка очистки стола: ' + e));
 }
 
 function refreshEspeechBadge() {
@@ -1053,6 +1158,9 @@ def register_studio_routes(app, on_voice_deleted=None):
     def voice_studio_page():
         config.load_custom_voices()
         custom = {vid: info for vid, info in config.VOICE_CATALOG.items() if info.get("custom")}
+        archived_ids = voice_studio.get_archived_workbench_ids()
+        workbench_voices = {vid: info for vid, info in custom.items() if vid not in archived_ids}
+        archived_voices = {vid: info for vid, info in custom.items() if vid in archived_ids}
         subgroups_js = [{"id": k, "name": v["name"]} for k, v in config.VOICE_SUBGROUPS.items()]
         roles_js = [{"id": k, "short": v["short"]} for k, v in config.VOICE_ROLES.items()]
         tag_groups_js = [{"id": k, "layer": v.get("layer", "archetype"), "name": v["name"], "tags": list(v["tags"])} for k, v in config.VOICE_TAG_GROUPS.items()]
@@ -1070,7 +1178,7 @@ def register_studio_routes(app, on_voice_deleted=None):
         existing_voices_js = [
             {"id": k, "name": v.get("name", k), "gender": v.get("gender", "male"), "takes": voice_takes_map.get(k, 1)}
             for k, v in config.VOICE_CATALOG.items()
-            if v.get("custom") or v.get("qwen") or v.get("espeech")
+            if v.get("custom")
         ]
         take_moods_js = [{"id": m, "name": config.TAKE_MOOD_RU.get(m, m)} for m in config.TAKE_MOODS]
         cov = _v3.coverage_matrix()
@@ -1078,6 +1186,8 @@ def register_studio_routes(app, on_voice_deleted=None):
             STUDIO_HTML,
             project_title=config.PROJECT_TITLE,
             custom_voices=custom,
+            workbench_voices=workbench_voices,
+            archived_voices=archived_voices,
             voice_subgroups=config.VOICE_SUBGROUPS,
             sessions=voice_studio.list_sessions(),
             subgroups_js=subgroups_js,
@@ -1250,5 +1360,12 @@ def register_studio_routes(app, on_voice_deleted=None):
                 str(data.get("emotion") or "neutral"),
                 str(data.get("ref_text") or ""),
             ))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/finish_workbench", methods=["POST"])
+    def vs_finish_workbench():
+        try:
+            return jsonify(voice_studio.finish_and_clear_workbench())
         except Exception as e:
             return jsonify(ok=False, error=str(e))

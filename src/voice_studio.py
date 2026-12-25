@@ -583,6 +583,79 @@ def list_sessions() -> List[Dict]:
     return out[:30]
 
 
+def _workbench_state_path() -> str:
+    return os.path.join(config.VOICE_STUDIO_DIR, "workbench_state.json")
+
+
+def get_archived_workbench_ids() -> set:
+    """ID пользовательских голосов, которые уже приняты и убраны с рабочего стола Студии (остаются в комплексе)."""
+    st = _read_json(_workbench_state_path(), {})
+    raw = st.get("archived_voice_ids") if isinstance(st, dict) else []
+    return {str(x).strip() for x in (raw or []) if str(x).strip()}
+
+
+def _save_archived_workbench_ids(ids: set) -> None:
+    os.makedirs(config.VOICE_STUDIO_DIR, exist_ok=True)
+    _write_json(_workbench_state_path(), {"archived_voice_ids": sorted(ids)})
+
+
+def _unarchive_workbench_voice(vid: str) -> None:
+    ids = get_archived_workbench_ids()
+    if vid in ids:
+        ids.discard(vid)
+        _save_archived_workbench_ids(ids)
+
+
+def _dir_size_bytes(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(root, fn))
+            except OSError:
+                pass
+    return total
+
+
+def finish_and_clear_workbench() -> Dict:
+    """Завершает текущий разбор аудиокниги:
+    - Все добавленные голоса ОСТАЮТСЯ в комплексе, но убираются с активного рабочего стола в свёрнутый архив.
+    - Все завершённые/прерванные временные сессии (клипы, клоны, исходники в data/voice_studio/st_*) удаляются с диска.
+    """
+    config.load_custom_voices()
+    custom_ids = {vid for vid, info in config.VOICE_CATALOG.items() if info.get("custom")}
+    archived = get_archived_workbench_ids() | custom_ids
+    # Убираем из архива ID голосов, которых уже нет в каталоге
+    archived = archived & custom_ids
+    _save_archived_workbench_ids(archived)
+
+    removed_sessions = 0
+    skipped_running = 0
+    freed_bytes = 0
+    if os.path.isdir(config.VOICE_STUDIO_DIR):
+        with _SESSION_LOCK:
+            active_now = set(_ACTIVE_SESSIONS)
+        for name in sorted(os.listdir(config.VOICE_STUDIO_DIR)):
+            if not _SID_RE.match(name):
+                continue
+            if name in active_now:
+                skipped_running += 1
+                continue
+            sdir = os.path.join(config.VOICE_STUDIO_DIR, name)
+            if os.path.isdir(sdir):
+                freed_bytes += _dir_size_bytes(sdir)
+                shutil.rmtree(sdir, ignore_errors=True)
+                removed_sessions += 1
+
+    return {
+        "ok": True,
+        "archived_voices": len(archived),
+        "sessions_removed": removed_sessions,
+        "skipped_running": skipped_running,
+        "freed_mb": round(freed_bytes / (1024.0 * 1024.0), 1),
+    }
+
+
 def delete_session(sid: str) -> Dict:
     sdir = _session_dir(sid)
     if not os.path.isdir(sdir):
@@ -789,6 +862,7 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
         "desc": entry.get("desc") or "",
         "tags": config.get_voice_tags(vid),
     }
+    _unarchive_workbench_voice(vid)
     return {"ok": True, "voice_id": vid, "entry": entry, "voice_card": voice_card}
 
 

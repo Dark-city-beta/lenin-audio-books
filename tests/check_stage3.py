@@ -170,6 +170,18 @@ try:
     voice_studio.delete_session(sid_o)
     check(not os.path.exists(sdir_o), "delete_session удаляет всю папку вместе с source/")
 
+    # 9b. finish_workbench архивирует голоса со стола (оставляя в комплексе!) и удаляет временные сессии с диска
+    sid_wb, sdir_wb = voice_studio.create_session_dir()
+    os.makedirs(os.path.join(sdir_wb, "clips"), exist_ok=True)
+    open(os.path.join(sdir_wb, "clips", "cand_001.wav"), "wb").write(b"RIFF" + b"0" * 100)
+    r_wb = client.post("/voice_studio/finish_workbench", json={})
+    d_wb = r_wb.get_json() or {}
+    check(r_wb.status_code == 200 and d_wb.get("ok") is True and d_wb.get("sessions_removed", 0) >= 1,
+          f"POST /voice_studio/finish_workbench удалил временные сессии ({d_wb})")
+    check(not os.path.exists(sdir_wb), "finish_workbench удалил папку временной сессии с диска")
+    check("usr_test_voice" in config.VOICE_CATALOG and "usr_test_voice" in voice_studio.get_archived_workbench_ids(),
+          "finish_workbench оставил голос в комплексе и убрал со стола в архив")
+
     # 10. Включение голоса из выключенной категории снимает disabled_subgroups
     orig_dis = set(web.state.get("disabled_subgroups") or set())
     orig_exc = set(web.state.get("excluded") or set())

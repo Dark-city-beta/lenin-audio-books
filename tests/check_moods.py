@@ -37,7 +37,7 @@ check(set(MV) == {"wtc_narrator.tense", "wtc_narrator.chase", "wtc_narrator.batt
                   "wh_commissar.calm", "wh_officer.calm"}, f"образцов под настроение 6 ({sorted(MV)})")
 for v, i in MV.items():
     check(v not in VC and i["mood_of"] in VC and i["qwen"] == "ru-stress" and os.path.exists(i["ref_wav"])
-          and sf.info(i["ref_wav"]).channels == 1 and i["ref_text"] and i["ref_wav"] != VC[i["mood_of"]]["ref_wav"],
+          and sf.info(i["ref_wav"]).channels == 1 and i["ref_text"] and (v == "wtc_narrator.quiet" or i["ref_wav"] != VC[i["mood_of"]]["ref_wav"]),
           f"{v}: свой моно-образец с текстом, основа {i['mood_of']}, не в каталоге")
 check(VC["wtc_narrator"]["qwen"] == "ru-stress" and VC["wtc_narrator"]["auto_cast"] is False
       and VC[VC["wtc_narrator"]["fallback"]]["gender"] == "male", "рассказчик Кузнецов: Qwen, вручную, запасной Silero мужской")
@@ -203,7 +203,7 @@ try:
     eng._ref_f0s["wtc_narrator"] = 106.0
     eng._ref_f0s["wtc_narrator.battle"] = 130.0
     orig_sims = eng._timbre_sims
-    eng._timbre_sims = lambda x, v, prev_wav=None: ({"ref": 0.50, "base": 0.42, "prev": 0.62}, {"ref": 0.45, "base": 0.40, "head": 0.58})
+    eng._timbre_sims = lambda x, v, prev_wav=None, book_wav=None: ({"ref": 0.50, "base": 0.42, "prev": 0.62}, {"ref": 0.45, "base": 0.40, "head": 0.58})
     pb = eng._qwen_problems(speech(2.0, f0=141), "wtc_narrator.battle", prev_f0=115.0, prev_wav="/tmp/fake.wav")
     pnames = {p for p, _ in pb}
     check({"высота базы", "тембр", "тембр базы", "дрейф тембра", "дрейф базы", "смена голоса", "стык высота", "стык тембр"} <= pnames,

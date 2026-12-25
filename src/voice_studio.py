@@ -487,6 +487,25 @@ def _norm_ref_text(s: str) -> str:
     return re.sub(r"[^0-9a-zа-яё]+", " ", str(s or "").lower()).strip()
 
 
+def _guess_clip_mood(text: str, noise_floor_db: float = -40.0, dur: float = 8.0) -> str:
+    """Грубая эвристика эмоции клипа для подсказки оператору (человек всегда подтверждает)."""
+    t = str(text or "").strip()
+    tl = t.lower()
+    if t.count("!") >= 2 or re.search(r"\b(убью|прочь|молчать|пошёл|сдохни|чёрт|гад|предател|атака|вперёд|огонь)\b", tl):
+        return "angry"
+    if re.search(r"\b(шёпот|тише|тсс|шепн|неслышно)\b", tl):
+        return "whisper"
+    if re.search(r"\b(ха-ха|хе-хе|смешн|шутк|хи-хи|дурак|нелеп)\b", tl):
+        return "comic"
+    if re.search(r"\b(боюсь|страшн|ужас|тревог|беда|гибель|помоги)\b", tl):
+        return "tense"
+    if re.search(r"\b(груст|печал|плач|слёз|тоск|жаль|прости)\b", tl):
+        return "sad"
+    if re.search(r"\b(ура|рад|счаст|прекрасн|чудесн|улыб)\b", tl):
+        return "joy"
+    return "neutral"
+
+
 def _annotate_added_voices(sess: Optional[Dict]) -> Optional[Dict]:
     """Помечает клипы и кластеры, уже добавленные в комплекс (по added_voice_id или тексту ref_text)."""
     if not isinstance(sess, dict):
@@ -514,6 +533,10 @@ def _annotate_added_voices(sess: Optional[Dict]) -> Optional[Dict]:
                 if len(nt) >= 15 and nt in by_ref:
                     info = dict(by_ref[nt])
             c["added_voice"] = info
+            if not c.get("mood_hint"):
+                c["mood_hint"] = _guess_clip_mood(c.get("text", ""), float(c.get("noise_floor_db") or -40.0), float(c.get("dur") or 8.0))
+            if not c.get("tempo_band"):
+                c["tempo_band"] = config.tempo_band(c.get("text", ""), float(c.get("dur") or 0.0))
             if info:
                 added_clips += 1
                 if info["id"] not in seen_ids:
@@ -710,6 +733,8 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
         "sample_text": payload.get("sample_text") or payload.get("ref_text") or "",
         "roles": payload.get("roles") or [],
         "tags": config.normalize_tags(payload.get("tags")),
+        "emotion": str(payload.get("emotion") or "neutral").strip().lower(),
+        "narrator_ok": bool(payload.get("narrator_ok", True)),
     }
     try:
         reg = config.register_custom_voice(spec)
@@ -765,6 +790,149 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
         "tags": config.get_voice_tags(vid),
     }
     return {"ok": True, "voice_id": vid, "entry": entry, "voice_card": voice_card}
+
+
+_TEST_3_EMOTIONS = [
+    ("neutral", "Спокойно", "Дорога уходила в тёмный лес, и ветер тихо шелестел в листве."),
+    ("angry", "Злость / напор", "Да как ты смеешь?! Немедленно отойди от двери, пока я не позвал стражу!"),
+    ("quiet", "Тихо / напряжённо", "Тише... Слышишь шаги за стеной? Ни звука, иначе нас найдут."),
+]
+
+
+def test_clone_3_emotions(sid: str, clip_id: str, ref_text: str) -> Dict:
+    """Генерирует 3 короткие пробы клона на ноутбуке Qwen (спокойно, злость, тихо) за один запрос."""
+    sdir = _session_dir(sid)
+    clip_safe = os.path.basename(str(clip_id or ""))
+    if not re.match(r"^cand_[0-9]{3}$", clip_safe):
+        return {"ok": False, "error": "Некорректный ID клипа"}
+    clip_path = os.path.join(sdir, "clips", f"{clip_safe}.wav")
+    if not os.path.exists(clip_path):
+        return {"ok": False, "error": "Файл клипа не найден"}
+    ref_text = (ref_text or "").strip()
+    if not ref_text:
+        return {"ok": False, "error": "Заполни текст образца"}
+
+    from src import espeech_link
+    base, _ = espeech_link.find(timeout=4.0)
+    if not base:
+        return {
+            "ok": False,
+            "error": "Ноутбук Qwen/ESpeech сейчас не подключён. Подключи его на главной странице.",
+        }
+
+    wav_bytes = open(clip_path, "rb").read()
+    vname = f"studio_{sid}_{clip_safe}_qwen"
+    payload = {
+        "name": vname,
+        "text": ref_text,
+        "stressed": _safe_stress(ref_text),
+        "wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+        "qwen": "ru-stress",
+    }
+    code, body, _ = _espeech_post(base, "/voice", payload, timeout=180.0)
+    if code != 200:
+        return {"ok": False, "error": f"Ноутбук не принял образец: {code} {body[:200]!r}"}
+
+    samples = []
+    for mood_key, mood_label, phrase in _TEST_3_EMOTIONS:
+        t_body = {"voice": vname, "text": phrase, "stressed": _safe_stress(phrase)}
+        code2, audio_bytes, _hdrs = _espeech_post(base, "/tts", t_body, timeout=180.0)
+        if code2 != 200:
+            return {"ok": False, "error": f"Ошибка синтеза пробы ({mood_label}): {code2}"}
+        h8 = hashlib.sha256((ref_text + "|" + mood_key + "|" + phrase).encode("utf-8")).hexdigest()[:8]
+        clone_name = f"{clip_safe}_q3_{mood_key}_{h8}.wav"
+        clone_path = os.path.join(sdir, "clones", clone_name)
+        os.makedirs(os.path.dirname(clone_path), exist_ok=True)
+        with open(clone_path, "wb") as f:
+            f.write(audio_bytes)
+        samples.append({
+            "mood": mood_key,
+            "label": mood_label,
+            "text": phrase,
+            "audio_url": f"/voice_studio/audio/{sid}/clones/{clone_name}",
+        })
+    return {"ok": True, "samples": samples}
+
+
+def add_take_to_voice(sid: str, clip_id: str, voice_id: str, emotion: str, ref_text: str) -> Dict:
+    """Привязывает клип из сессии как эмоциональный дубль (Take) к существующему голосу в data/voices/<vid>.json."""
+    sdir = _session_dir(sid)
+    clip_safe = os.path.basename(str(clip_id or ""))
+    if not re.match(r"^cand_[0-9]{3}$", clip_safe):
+        return {"ok": False, "error": "Некорректный ID клипа"}
+    clip_path = os.path.join(sdir, "clips", f"{clip_safe}.wav")
+    if not os.path.exists(clip_path):
+        return {"ok": False, "error": "Файл клипа не найден"}
+
+    vid = str(voice_id or "").strip()
+    config.load_custom_voices()
+    if vid not in config.VOICE_CATALOG:
+        return {"ok": False, "error": f"Голос «{vid}» не найден в комплексе"}
+    emo = str(emotion or "neutral").strip().lower()
+    if emo not in config.TAKE_MOODS:
+        return {"ok": False, "error": f"Неизвестная эмоция дубля: {emo}"}
+    ref_text = str(ref_text or "").strip()
+    if not ref_text:
+        return {"ok": False, "error": "Нужен текст образца для дубля"}
+
+    os.makedirs(config.VOICES_REF_DIR, exist_ok=True)
+    dest_name = f"custom_{vid}_{emo}.wav"
+    dest_wav = os.path.join(config.VOICES_REF_DIR, dest_name)
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", clip_path, "-ac", "1", "-ar", "48000", dest_wav],
+        check=True,
+    )
+
+    from src import voices as _v3
+    rec = _v3.get_voice_v3(vid) or _v3.v3_from_catalog(vid, freeze_legacy=True)
+    takes = list(rec.get("takes") or [])
+    new_take = {
+        "id": emo,
+        "emotion": emo,
+        "wav": dest_name,
+        "ref_text": ref_text,
+        "status": "approved",
+        "source_session": sid,
+        "source_clip": clip_safe,
+    }
+    replaced = False
+    for idx, tk in enumerate(takes):
+        if tk.get("emotion") == emo:
+            takes[idx] = new_take
+            replaced = True
+            break
+    if not replaced:
+        takes.append(new_take)
+    rec["takes"] = takes
+    if not rec.get("primary_take"):
+        rec["primary_take"] = "neutral" if any(t.get("emotion") == "neutral" for t in takes) else takes[0]["id"]
+    _v3.save_voice_v3(rec)
+    config.sync_v3_takes_to_moods()
+
+    # Отмечаем в session.json
+    sess_path = os.path.join(sdir, "session.json")
+    if os.path.exists(sess_path):
+        try:
+            sess = _read_json(sess_path, {})
+            changed = False
+            for cl in sess.get("clusters") or []:
+                for c in cl.get("clips") or []:
+                    if c.get("id") == clip_safe:
+                        c["added_take"] = {"voice_id": vid, "voice_name": rec.get("name") or vid, "emotion": emo}
+                        changed = True
+            if changed:
+                _write_json(sess_path, sess)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "voice_id": vid,
+        "voice_name": rec.get("name") or vid,
+        "emotion": emo,
+        "emotion_ru": config.TAKE_MOOD_RU.get(emo, emo),
+        "takes_count": len(takes),
+    }
 
 
 def fix_whisper_text(text: str) -> dict:

@@ -128,7 +128,30 @@ STUDIO_HTML = """<!DOCTYPE html>
         .tag-chip[data-tag="светлый"].on { border-color: #58f58a; color: #58f58a; background: rgba(88, 245, 138, 0.16); }
         .tag-chip[data-tag="нейтральный"].on { border-color: #93c5fd; color: #bfdbfe; background: rgba(96, 165, 250, 0.16); }
         .tag-chip[data-tag="тёмный"].on { border-color: #f87171; color: #fecaca; background: rgba(239, 68, 68, 0.18); }
-        .tag-chip[data-tag="комичный"].on { border-color: #fbbf24; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
+        .tag-chip[data-tag="комизм допустим"].on, .tag-chip[data-tag="только комедия"].on { border-color: #fbbf24; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
+        .help-toggle {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 17px; height: 17px; border-radius: 50%; margin-left: 5px;
+            font-family: var(--mono); font-size: 10px; font-weight: 700; cursor: pointer;
+            border: 1px solid var(--line-dim); background: rgba(0,0,0,0.45); color: var(--cyan);
+            vertical-align: middle; padding: 0;
+        }
+        .help-toggle:hover, .help-toggle.open { border-color: var(--cyan); background: rgba(79, 216, 255, 0.18); color: #fff; }
+        .axis-help-box {
+            display: none; margin: 5px 0 6px; padding: 7px 10px; font-size: 11.5px; line-height: 1.45;
+            background: rgba(6, 24, 28, 0.92); border: 1px solid rgba(79, 216, 255, 0.4); color: #d3e9f2;
+        }
+        .axis-help-box.open { display: block; }
+        .axis-help-box ul { margin: 4px 0 0 16px; padding: 0; }
+        .axis-help-box li { margin-bottom: 2px; }
+        .adv-axes { margin-top: 8px; border: 1px dashed var(--line-dim); padding: 6px 10px; background: rgba(0,0,0,0.22); }
+        .adv-axes summary { cursor: pointer; font-family: var(--mono); font-size: 11.5px; color: var(--cyan); user-select: none; }
+        .take-attach-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(255, 210, 63, 0.45); background: rgba(45, 36, 8, 0.22); }
+        .emo3-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 6px; }
+        .emo3-card { border: 1px solid var(--line-faint); padding: 6px 8px; background: rgba(0,0,0,0.4); }
+        .cov-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 6px; margin-top: 8px; }
+        .cov-cell { font-family: var(--mono); font-size: 11px; padding: 5px 8px; border: 1px solid var(--line-faint); background: rgba(0,0,0,0.35); }
+        .cov-cell.gap { border-color: rgba(255, 210, 63, 0.55); color: var(--amber); }
         .tag-layer-sep { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--green); border-top: 1px solid var(--line-faint); padding-top: 6px; margin-top: 8px; opacity: 0.9; }
         .tag-chip.limit-reached { opacity: 0.35; }
         .tag-chip.is-primary { border-color: var(--amber) !important; color: var(--amber) !important; background: rgba(255, 210, 63, 0.20) !important; font-weight: 700; }
@@ -219,9 +242,27 @@ STUDIO_HTML = """<!DOCTYPE html>
         <div id="clustersBox"></div>
     </div>
 
+    <!-- Матрица покрытия базы голосов (v3) -->
+    <div class="card">
+        <details>
+            <summary style="cursor:pointer;font-family:var(--mono);font-size:13px;color:var(--green);letter-spacing:0.06em;">
+                📊 МАТРИЦА ПОКРЫТИЯ БАЗЫ (всего: {{ coverage.total_voices }} · Qwen: {{ coverage.total_qwen }} · пробелов &lt; 3 Qwen: {{ coverage.gaps|length }})
+            </summary>
+            <div class="hint mt8">Показывает, каких типов Qwen-голосов (пол × возраст × полярность) в библиотеке меньше 3. Жёлтым подсвечены незаполненные ниши для пополнения:</div>
+            <div class="cov-grid">
+                {% for cell in coverage.cells %}
+                <div class="cov-cell {{ 'gap' if cell.qwen < 3 }}">
+                    <b>{{ 'Муж' if cell.gender == 'male' else 'Жен' }} · {{ cell.age }} · {{ cell.polarity }}</b><br>
+                    Qwen: {{ cell.qwen }} · всего: {{ cell.total }}
+                </div>
+                {% endfor %}
+            </div>
+        </details>
+    </div>
+
     <!-- 4. Добавленные пользовательские голоса -->
     <div class="card">
-        <h2><span>4. Добавленные в комплекс голоса ({{ custom_voices|length }})</span></h2>
+        <h2><span>4. Добавленные в комплекс голоса (<span id="customVoicesCount">{{ custom_voices|length }}</span>)</span></h2>
         <div id="customVoicesBox">
             {% if custom_voices %}
             {% for vid, info in custom_voices.items() %}
@@ -229,9 +270,11 @@ STUDIO_HTML = """<!DOCTYPE html>
                 <div>
                     <b style="color:#fff;">{{ info.name }}</b>
                     <span class="badge cyan">{{ vid }}</span>
-                    <span class="badge">{{ 'Муж' if info.gender == 'male' else 'Жен' }} · {{ info.f0 }} Гц</span>
+                    <span class="badge">{{ 'Муж' if info.gender == 'male' else ('Жен' if info.gender == 'female' else 'Нейтр') }} · {{ info.f0 }} Гц</span>
                     <span class="badge">{{ voice_subgroups.get(info.subgroup, {}).get('short', info.subgroup) }}</span>
                     <span class="badge">{{ 'Qwen' if info.get('qwen') else 'ESpeech' }}</span>
+                    {% set tk_n = voice_takes_map.get(vid, 1) %}
+                    {% if tk_n > 1 %}<span class="badge ok">🎭 {{ tk_n }} эмоций</span>{% endif %}
                     {% set vtags = voice_tags_map.get(vid, []) %}
                     {% if vtags %}
                     <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
@@ -281,6 +324,42 @@ const TAG_GROUPS = {{ tag_groups_js|tojson }};
 const TAG_HINTS = {{ tag_hints_js|tojson }};
 const TAG_LIMITS = {{ tag_limits_js|tojson }};
 const FALLBACK_VOICES = {{ fallbacks_js|tojson }};
+const AXIS_HELP = {{ axis_help_js|tojson }};
+const TAKE_MOODS = {{ take_moods_js|tojson }};
+const EXISTING_VOICES = {{ existing_voices_js|tojson }};
+const V3_DEFAULTS = ['нейтральный', 'реализм', 'без комедии', 'средняя масса', 'характерный'];
+const AGE_ORDER = ['ребёнок', 'подросток', 'молодой', 'зрелый', 'пожилой', 'древний'];
+
+function renderAxisHelpBtn(axisKey) {
+    if (!AXIS_HELP || !AXIS_HELP[axisKey]) return '';
+    return '<button type="button" class="help-toggle" title="Подсказка по категории" onclick="toggleHelpBox(this, \\'' + esc(axisKey) + '\\')">?</button>';
+}
+
+function renderAxisHelpBox(axisKey) {
+    const h = AXIS_HELP && AXIS_HELP[axisKey];
+    if (!h) return '';
+    const arr = Array.isArray(h) ? h : (h.items || []);
+    if (!arr.length) return '';
+    const items = arr.map(it => '<li>' + esc(it) + '</li>').join('');
+    return '<div class="axis-help-box" data-help-for="' + esc(axisKey) + '"><ul>' + items + '</ul></div>';
+}
+
+function toggleHelpBox(btn, axisKey) {
+    const root = btn.closest('.add-form') || btn.closest('.clip-card') || document;
+    const box = root.querySelector('.axis-help-box[data-help-for="' + axisKey + '"]');
+    if (!box) return;
+    const opening = !box.classList.contains('open');
+    box.classList.toggle('open', opening);
+    btn.classList.toggle('open', opening);
+}
+
+function updateCustomVoicesCounter() {
+    const cnt = document.getElementById('customVoicesCount');
+    const box = document.getElementById('customVoicesBox');
+    if (cnt && box) {
+        cnt.textContent = String(box.querySelectorAll('.list-row[id^="cv-"]').length);
+    }
+}
 let curSrcMode = 'server';
 let curParentDir = '';
 let selectedFile = '';
@@ -529,66 +608,105 @@ function renderClusters(sess) {
             const sgOpts = SUBGROUPS.map(g => '<option value="' + esc(g.id) + '"' + (g.id === 'custom' ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('');
             const fbOpts = FALLBACK_VOICES.filter(f => f.gender === c.gender).map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
             const roleChips = ROLES.map(r => '<button type="button" class="role-chip' + (r.id === 'human' ? ' on' : '') + '" data-role="' + esc(r.id) + '" onclick="this.classList.toggle(\\'on\\')">' + esc(r.short) + '</button>').join('');
-            let _prevSec = '';
-            const SEC_TITLES = {
-                aura: '1 · Аура / полярность',
-                mode: '2 · Жанровый режим допуска',
-                register: '3 · Социальный регистр речи',
-                archetype: '4 · Архетип (1-й клик = ★ Основной, ещё до 2 запасных)',
-                phys: '5 · Возраст, масса и яркость',
-                features: '6 · Фактура и подача (необязательно)'
+            const PRIMARY_LAYERS = new Set(['polarity', 'age', 'archetype']);
+            const buildTagRows = (onlyPrimary) => {
+                let prevL = '';
+                const L_TITLES = {
+                    polarity: '1 · Полярность / характер (1 клик)',
+                    archetype: '2 · Архетип 4×4 (1-й = ★ Основной, до 1 запасного)',
+                    age: '3 · Возраст (1-2 соседних)',
+                    comedy: 'Комизм (отдельно от полярности)',
+                    modes: 'Жанровый режим (дефолт: реализм)',
+                    register: 'Социальный регистр речи (0-1)',
+                    timbre: 'Физика тембра (0-2)',
+                    mass: 'Масса голоса (дефолт: средняя масса)',
+                    brightness: 'Яркость / заметность (дефолт: характерный)',
+                    speech: 'Особенности речи (0-1, если есть)'
+                };
+                return TAG_GROUPS.filter(tg => PRIMARY_LAYERS.has(tg.layer) === onlyPrimary).map(tg => {
+                    const bucket = (tg.layer === 'archetype') ? 'archetype' : tg.id;
+                    const lim = TAG_LIMITS[bucket] || 99;
+                    const helpKey = (tg.layer === 'archetype') ? 'archetype' : tg.id;
+                    let sep = '';
+                    if (tg.layer !== prevL) {
+                        prevL = tg.layer;
+                        const warnSpan = (tg.layer === 'archetype') ? '<span class="hint tag-limit-warn" style="color:var(--amber);margin-left:8px;text-transform:none;letter-spacing:0;"></span>' : '';
+                        sep = '<div class="tag-layer-sep">' + esc(L_TITLES[tg.layer] || tg.name)
+                            + ' <span class="tag-counter" data-counter="' + esc(bucket) + '">0 / ' + lim + '</span>'
+                            + renderAxisHelpBtn(helpKey) + warnSpan + '</div>'
+                            + renderAxisHelpBox(helpKey);
+                    }
+                    const rowLbl = (tg.layer === 'archetype')
+                        ? '<span class="hint" style="min-width:155px;font-weight:600;color:#c9d6cf;">' + esc(tg.name) + ':</span>'
+                        : '';
+                    return sep + '<div class="row mt8" style="gap:4px;">' + rowLbl
+                        + tg.tags.map(t => {
+                            const isDef = V3_DEFAULTS.indexOf(t) !== -1;
+                            return '<button type="button" class="role-chip tag-chip' + (isDef ? ' on' : '') + '" data-tag="' + esc(t) + '" data-bucket="' + esc(bucket) + '" title="' + esc(TAG_HINTS[t] || '') + '" onclick="toggleStudioTag(this)">' + esc(t) + '</button>';
+                        }).join('')
+                        + '</div>';
+                }).join('');
             };
-            const tagGroupsHtml = TAG_GROUPS.map(tg => {
-                const bucket = (tg.layer === 'archetype') ? 'archetype' : tg.id;
-                const lim = TAG_LIMITS[bucket] || 99;
-                const sec = (tg.layer === 'age' || tg.layer === 'mass' || tg.layer === 'brightness') ? 'phys' : tg.layer;
-                let sep = '';
-                if (sec && sec !== _prevSec) {
-                    _prevSec = sec;
-                    let extra = '';
-                    if (sec === 'aura') extra = '<span class="tag-counter" data-counter="aura">0 / ' + (TAG_LIMITS.aura || 1) + '</span>';
-                    else if (sec === 'mode') extra = '<span class="tag-counter" data-counter="mode">0 / ' + (TAG_LIMITS.mode || 3) + '</span>';
-                    else if (sec === 'register') extra = '<span class="tag-counter" data-counter="register">0 / ' + (TAG_LIMITS.register || 2) + '</span>';
-                    else if (sec === 'archetype') extra = '<span class="tag-counter" data-counter="archetype">0 / ' + (TAG_LIMITS.archetype || 3) + '</span><span class="hint tag-limit-warn" style="color:var(--amber);margin-left:8px;text-transform:none;letter-spacing:0;"></span>';
-                    else if (sec === 'features') extra = '<span class="tag-counter" data-counter="features">0 / ' + (TAG_LIMITS.features || 3) + '</span>';
-                    sep = '<div class="tag-layer-sep">' + esc(SEC_TITLES[sec] || sec) + extra + '</div>';
-                }
-                const rowCounter = (sec === 'phys') ? ' <span class="tag-counter" data-counter="' + esc(bucket) + '">0 / ' + lim + '</span>' : '';
-                return sep + '<div class="row mt8" style="gap:4px;"><span class="hint" style="min-width:195px;font-weight:600;color:#c9d6cf;">' + esc(tg.name) + ':' + rowCounter + '</span>'
-                    + tg.tags.map(t => '<button type="button" class="role-chip tag-chip" data-tag="' + esc(t) + '" data-bucket="' + esc(bucket) + '" title="' + esc(TAG_HINTS[t] || '') + '" onclick="toggleStudioTag(this)">' + esc(t) + '</button>').join('')
-                    + '</div>';
-            }).join('');
-            html += '<div class="clip-card' + (added ? ' is-added' : '') + '" id="clip-' + esc(key) + '" data-cluster-id="' + cl.id + '">';
+            const primaryTagsHtml = buildTagRows(true);
+            const advTagsHtml = buildTagRows(false);
+            const clipMood = c.mood_hint || 'neutral';
+            const moodOpts = TAKE_MOODS.map(m => '<option value="' + esc(m.id) + '"' + (m.id === clipMood ? ' selected' : '') + '>' + esc(m.name) + '</option>').join('');
+            const existOpts = EXISTING_VOICES.map(v => '<option value="' + esc(v.id) + '">' + esc(v.name) + ' (' + esc(v.id) + (v.takes > 1 ? ', ' + v.takes + ' эмоц.' : '') + ')</option>').join('');
+            const isNoisy = (typeof c.noise_floor_db === 'number' && c.noise_floor_db > -30);
+            const narrChecked = !isNoisy;
+            const takeAdded = c.added_take || null;
+            const fbGInit = (c.gender === 'male') ? 'male' : 'female';
+            const fbOptsV3 = FALLBACK_VOICES.filter(f => f.gender === fbGInit).map(f => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
+
+            html += '<div class="clip-card' + ((added || takeAdded) ? ' is-added' : '') + '" id="clip-' + esc(key) + '" data-cluster-id="' + cl.id + '">';
             html += '<div class="row" style="justify-content:space-between;">'
                 + '<div><span class="badge">' + esc(c.id) + '</span> '
                 + '<span class="' + qualityBadgeClass(c.quality_label) + '">' + esc(c.quality_label) + '</span> '
                 + '<span class="badge added" id="clip-added-' + esc(key) + '"' + (added ? '' : ' style="display:none;"') + '>' + (added ? ('✓ В комплексе: ' + esc(added.name) + ' (' + esc(added.id) + ')') : '') + '</span> '
-                + '<span class="hint">' + c.dur + ' с · пол ' + c.noise_floor_db + ' дБ · тон ' + c.tonal_ratio + ' · F0 ' + c.f0_hz + ' Гц (' + esc(pitchBand(c.gender, c.f0_hz)) + ')</span></div>'
-                + '<button type="button" class="btn btn-primary" id="addbtn-' + esc(key) + '" onclick="toggleAddForm(\\'' + esc(key) + '\\')">' + (added ? '➕ Добавить ещё / обновить' : '➕ Добавить в комплекс') + '</button></div>';
+                + (takeAdded ? ('<span class="badge ok">🎭 Дубль ' + esc(takeAdded.emotion) + ' -> ' + esc(takeAdded.voice_name) + '</span> ') : '')
+                + '<span class="hint">' + c.dur + ' с · темп ' + esc(c.tempo_band || 'средний') + ' · пол ' + c.noise_floor_db + ' дБ · F0 ' + c.f0_hz + ' Гц (' + esc(pitchBand(c.gender, c.f0_hz)) + ')</span></div>'
+                + '<button type="button" class="btn btn-primary" id="addbtn-' + esc(key) + '" onclick="toggleAddForm(\\'' + esc(key) + '\\')">' + (added ? '➕ Добавить ещё / дубль' : '➕ Добавить в комплекс') + '</button></div>';
             html += '<audio controls src="' + encodeURI(c.audio_url) + '"></audio>';
             html += '<div class="mt8"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px;"><span class="hint">Текст образца (отредактируй при ошибке Whisper):</span>'
                 + '<div class="row" style="gap:6px;"><span class="hint" id="fixmsg-' + esc(key) + '"></span>'
                 + '<button type="button" class="btn" style="padding:2px 8px;font-size:11px;" onclick="fixWhisperText(\\'' + esc(key) + '\\')">✨ Поправить опечатки (LLM)</button></div></div>'
                 + '<textarea id="ref-' + esc(key) + '" style="width:100%;min-height:48px;">' + esc(c.text) + '</textarea></div>';
             html += '<div class="row mt8">'
-                + '<input type="text" id="testtxt-' + esc(key) + '" class="field" style="flex:1;min-width:220px;" value="Проверка нового голоса. Дорога уходила в тёмный лес, и ветер шелестел в листве.">'
+                + '<input type="text" id="testtxt-' + esc(key) + '" class="field" style="flex:1;min-width:200px;" value="Проверка нового голоса. Дорога уходила в тёмный лес, и ветер шелестел в листве.">'
                 + '<button type="button" class="btn" onclick="testClone(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', \\'espeech\\')">🧪 Тест ESpeech</button>'
                 + '<button type="button" class="btn" onclick="testClone(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', \\'qwen\\')">🧪 Тест Qwen</button>'
+                + '<button type="button" class="btn btn-primary" onclick="testClone3Emotions(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\')">🎭 Тест 3 эмоций (Qwen)</button>'
                 + '</div><div id="clonebox-' + esc(key) + '" class="mt8"></div>';
             html += '<div class="add-form" id="addform-' + esc(key) + '">'
                 + '<div class="form-grid">'
                 + '<label class="hint">Название (например, Граф Девиль):<br><input class="field" style="width:100%;" id="vname-' + esc(key) + '" value="' + esc(defaultName) + '" oninput="onVoiceNameInput(\\'' + esc(key) + '\\', this.value)"></label>'
                 + '<label class="hint">ID (авто из названия):<br><input class="field" style="width:100%;" id="vid-' + esc(key) + '" value="' + esc(clLabel ? slugifyVoiceId(clLabel) : ('usr_' + (sess.id || '').slice(-4) + '_' + (c.id || '').replace('cand_', ''))) + '" oninput="this.dataset.manual=\\'1\\'"></label>'
-                + '<label class="hint">Пол:<br><select class="field" style="width:100%;" id="vgender-' + esc(key) + '" onchange="updateFallbackOptions(\\'' + esc(key) + '\\', this.value)"><option value="male"' + (c.gender === 'male' ? ' selected' : '') + '>Мужской</option><option value="female"' + (c.gender === 'female' ? ' selected' : '') + '>Женский</option><option value="child">Детский / универсальный</option></select></label>'
+                + '<label class="hint">Пол:' + renderAxisHelpBtn('gender') + '<br><select class="field" style="width:100%;" id="vgender-' + esc(key) + '" onchange="updateFallbackOptions(\\'' + esc(key) + '\\', this.value)"><option value="male"' + (c.gender === 'male' ? ' selected' : '') + '>Мужской</option><option value="female"' + (c.gender === 'female' ? ' selected' : '') + '>Женский</option><option value="neutral">Нейтральный (ребёнок / существо / ИИ)</option></select></label>'
+                + '<label class="hint">Эмоция этого клипа:<br><select class="field" style="width:100%;" id="vemo-' + esc(key) + '">' + moodOpts + '</select></label>'
                 + '<label class="hint">Подгруппа:<br><select class="field" style="width:100%;" id="vsg-' + esc(key) + '">' + sgOpts + '</select></label>'
                 + '<label class="hint">Движок:<br><select class="field" style="width:100%;" id="veng-' + esc(key) + '"><option value="qwen" selected>Qwen (ru-stress)</option><option value="espeech">ESpeech</option></select></label>'
-                + '<label class="hint">Запасной Silero:<br><select class="field" style="width:100%;" id="vfb-' + esc(key) + '">' + fbOpts + '</select></label>'
+                + '<label class="hint">Запасной Silero:<br><select class="field" style="width:100%;" id="vfb-' + esc(key) + '">' + fbOptsV3 + '</select></label>'
                 + '</div>'
-                + '<div class="mt8"><div class="hint" style="margin-bottom:4px;">Теги характера и амплуа:</div>' + tagGroupsHtml
-                + '<div class="mt8"><input class="field" style="width:100%;" id="vtags-custom-' + esc(key) + '" placeholder="Свои теги через запятую: графиня, вредная соседка, пожарный, весёлый алкаш"></div></div>'
+                + renderAxisHelpBox('gender')
+                + '<div class="row mt8" style="align-items:center;gap:8px;">'
+                + '<label style="cursor:pointer;font-size:12.5px;color:#e5f5ec;"><input type="checkbox" id="vnarr-' + esc(key) + '"' + (narrChecked ? ' checked' : '') + '> 🎙 Подходит для диктора (3-е лицо)</label>'
+                + renderAxisHelpBtn('narrator_ok')
+                + (isNoisy ? '<span class="badge warn">⚠ Шум ' + c.noise_floor_db + ' дБ: снято по умолчанию, можно включить</span>' : '')
+                + '</div>' + renderAxisHelpBox('narrator_ok')
+                + '<div class="mt8">' + primaryTagsHtml + '</div>'
+                + '<details class="adv-axes"><summary>⚙ Доп. оси (уже стоят дефолты: реализм · без комедии · средняя масса · характерный) - развернуть</summary>'
+                + '<div class="mt8">' + advTagsHtml + '</div>'
+                + '<div class="mt8"><input class="field" style="width:100%;" id="vtags-custom-' + esc(key) + '" placeholder="Свои метки через запятую (до 3): графиня, вредная соседка, пожарный, весёлый алкаш"></div>'
                 + '<div class="row mt8"><span class="hint">Допуск автокастинга:</span>' + roleChips + '</div>'
-                + '<div class="row mt8"><button type="button" class="btn btn-primary" onclick="addVoiceToComplex(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', ' + c.f0_hz + ')">✓ Сохранить голос в комплекс</button>'
-                + '<span id="addmsg-' + esc(key) + '" class="hint"></span></div></div>';
+                + '</details>'
+                + '<div class="row mt8"><button type="button" class="btn btn-primary" onclick="addVoiceToComplex(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\', ' + c.f0_hz + ')">✓ Сохранить как новый голос</button>'
+                + '<span id="addmsg-' + esc(key) + '" class="hint"></span></div>'
+                + '<div class="take-attach-box"><div class="row" style="gap:6px;align-items:center;">'
+                + '<span class="hint" style="color:var(--amber);">Или прикрепить этот клип как эмоциональный дубль (Take) к голосу:</span>'
+                + '<select class="field" style="min-width:190px;" id="take-vid-' + esc(key) + '">' + existOpts + '</select>'
+                + '<button type="button" class="btn" onclick="addTakeToExisting(\\'' + esc(sess.id) + '\\', \\'' + esc(c.id) + '\\')">🎭 Добавить как дубль эмоции</button>'
+                + '<span id="takemsg-' + esc(key) + '" class="hint"></span>'
+                + '</div></div></div>';
             html += '</div>';
         });
         html += '</div></div>';
@@ -641,6 +759,14 @@ function toggleStudioTag(btn) {
         if (warn) warn.textContent = 'Лимит: макс. ' + lim + ' - сначала снимите лишнее';
         return;
     } else {
+        if (bucket === 'age' && others.length === 1) {
+            const i1 = AGE_ORDER.indexOf(others[0].dataset.tag);
+            const i2 = AGE_ORDER.indexOf(btn.dataset.tag);
+            if (i1 >= 0 && i2 >= 0 && Math.abs(i1 - i2) > 1) {
+                if (warn) warn.textContent = 'Возраст: можно выбрать только 2 соседние ступени (напр. молодой + зрелый)';
+                return;
+            }
+        }
         btn.classList.add('on');
         btn.dataset.pickOrder = String(_tagPickSeq++);
         if (warn) warn.textContent = '';
@@ -671,14 +797,18 @@ function fixWhisperText(key) {
 
 function toggleAddForm(key) {
     const el = document.getElementById('addform-' + key);
-    if (el) el.classList.toggle('open');
+    if (el) {
+        const opening = !el.classList.contains('open');
+        el.classList.toggle('open', opening);
+        if (opening) refreshStudioTagCounters(el);
+    }
 }
 
 function pitchBand(gender, f0) {
     const hz = parseInt(f0 || 0, 10);
     if (!hz) return 'средний';
     if (gender === 'female') return hz < 185 ? 'низкий' : (hz < 230 ? 'средний' : 'высокий');
-    if (gender === 'child') return hz < 190 ? 'средний' : 'высокий';
+    if (gender === 'child' || gender === 'neutral') return hz < 160 ? 'низкий' : (hz < 210 ? 'средний' : 'высокий');
     return hz < 110 ? 'низкий' : (hz < 150 ? 'средний' : 'высокий');
 }
 
@@ -716,6 +846,58 @@ function testClone(sid, clipId, mode) {
     }).catch(e => { box.innerHTML = '<div class="hint" style="color:var(--red);">' + esc(String(e)) + '</div>'; });
 }
 
+function testClone3Emotions(sid, clipId) {
+    const key = sid + '_' + clipId;
+    const refText = document.getElementById('ref-' + key).value;
+    const box = document.getElementById('clonebox-' + key);
+    box.innerHTML = '<div class="hint" style="color:var(--cyan);">Синтезирую 3 пробы Qwen (спокойно / злость / тихо)... ~8-12 сек</div>';
+    fetch('/voice_studio/test_emotions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, clip_id: clipId, ref_text: refText })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) {
+            box.innerHTML = '<div class="hint" style="color:var(--amber);">' + esc(d.error) + '</div>';
+            return;
+        }
+        const cards = (d.samples || []).map(s =>
+            '<div class="emo3-card"><div class="hint" style="color:var(--green);font-weight:600;">' + esc(s.label) + '</div>'
+            + '<div class="hint" style="font-size:11px;">' + esc(s.text) + '</div>'
+            + '<audio controls src="' + encodeURI(s.audio_url) + '"></audio></div>'
+        ).join('');
+        box.innerHTML = '<div class="emo3-grid">' + cards + '</div>';
+    }).catch(e => { box.innerHTML = '<div class="hint" style="color:var(--red);">' + esc(String(e)) + '</div>'; });
+}
+
+function addTakeToExisting(sid, clipId) {
+    const key = sid + '_' + clipId;
+    const vidEl = document.getElementById('take-vid-' + key);
+    const emoEl = document.getElementById('vemo-' + key);
+    const refEl = document.getElementById('ref-' + key);
+    const msg = document.getElementById('takemsg-' + key);
+    const voiceId = vidEl ? vidEl.value : '';
+    const emotion = emoEl ? emoEl.value : 'neutral';
+    const refText = refEl ? refEl.value : '';
+    if (!voiceId) { if (msg) msg.textContent = 'Выбери голос'; return; }
+    if (msg) { msg.textContent = 'Сохраняю дубль...'; msg.style.color = 'var(--cyan)'; }
+    fetch('/voice_studio/add_take', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, clip_id: clipId, voice_id: voiceId, emotion: emotion, ref_text: refText })
+    }).then(r => r.json()).then(d => {
+        if (!d.ok) {
+            if (msg) { msg.textContent = d.error || 'Ошибка'; msg.style.color = 'var(--red)'; }
+            return;
+        }
+        if (msg) {
+            msg.textContent = '✓ Дубль «' + (d.emotion_ru || d.emotion) + '» добавлен к ' + d.voice_name + ' (всего дублей: ' + d.takes_count + ')';
+            msg.style.color = 'var(--green)';
+        }
+        const clipEl = document.getElementById('clip-' + key);
+        if (clipEl) clipEl.classList.add('is-added');
+    }).catch(e => { if (msg) { msg.textContent = String(e); msg.style.color = 'var(--red)'; } });
+}
+
 function addVoiceToComplex(sid, clipId, f0) {
     const key = sid + '_' + clipId;
     const form = document.getElementById('addform-' + key);
@@ -749,7 +931,9 @@ function addVoiceToComplex(sid, clipId, f0) {
             ref_text: document.getElementById('ref-' + key).value,
             sample_text: document.getElementById('testtxt-' + key).value,
             roles: roles,
-            tags: tags
+            tags: tags,
+            emotion: (document.getElementById('vemo-' + key) || {}).value || 'neutral',
+            narrator_ok: Boolean((document.getElementById('vnarr-' + key) || {}).checked)
         })
     }).then(r => r.json()).then(d => {
         if (!d.ok) { msg.textContent = d.error; msg.style.color = 'var(--red)'; return; }
@@ -807,6 +991,16 @@ function addVoiceToComplex(sid, clipId, f0) {
                 + '<audio controls src="/sample/' + encodeURIComponent(vc.id) + '" style="max-width:340px;"></audio></div>'
                 + '<button type="button" class="btn btn-danger" onclick="deleteCustomVoice(\\'' + esc(vc.id) + '\\')">✕ Удалить</button>';
             cvBox.prepend(row);
+            updateCustomVoicesCounter();
+        }
+        if (vc.id && !EXISTING_VOICES.some(v => v.id === vc.id)) {
+            EXISTING_VOICES.unshift({ id: vc.id, name: vc.name || vc.id, gender: vc.gender || 'male', takes: 1 });
+            document.querySelectorAll('select[id^="take-vid-"]').forEach(sel => {
+                const opt = document.createElement('option');
+                opt.value = vc.id;
+                opt.textContent = (vc.name || vc.id) + ' (' + vc.id + ')';
+                sel.prepend(opt);
+            });
         }
     }).catch(e => { msg.textContent = String(e); msg.style.color = 'var(--red)'; });
 }
@@ -821,6 +1015,7 @@ function deleteCustomVoice(vid) {
         if (!d.ok) { alert(d.error || 'Не удалось удалить'); return; }
         const row = document.getElementById('cv-' + vid);
         if (row) row.remove();
+        updateCustomVoicesCounter();
     });
 }
 
@@ -869,6 +1064,16 @@ def register_studio_routes(app, on_voice_deleted=None):
             for vid, info in config.VOICE_CATALOG.items()
             if info.get("group") in ("silero", "silero_cis")
         ]
+        from src import voices as _v3
+        v3_all = _v3.load_all_voices_v3()
+        voice_takes_map = {k: len(v.get("takes") or []) for k, v in v3_all.items()}
+        existing_voices_js = [
+            {"id": k, "name": v.get("name", k), "gender": v.get("gender", "male"), "takes": voice_takes_map.get(k, 1)}
+            for k, v in config.VOICE_CATALOG.items()
+            if v.get("custom") or v.get("qwen") or v.get("espeech")
+        ]
+        take_moods_js = [{"id": m, "name": config.TAKE_MOOD_RU.get(m, m)} for m in config.TAKE_MOODS]
+        cov = _v3.coverage_matrix()
         return render_template_string(
             STUDIO_HTML,
             project_title=config.PROJECT_TITLE,
@@ -880,6 +1085,11 @@ def register_studio_routes(app, on_voice_deleted=None):
             tag_groups_js=tag_groups_js,
             tag_hints_js=tag_hints_js,
             tag_limits_js=tag_limits_js,
+            axis_help_js=config.VOICE_AXIS_HELP,
+            take_moods_js=take_moods_js,
+            existing_voices_js=existing_voices_js,
+            voice_takes_map=voice_takes_map,
+            coverage=cov,
             voice_tags_map=voice_tags_map,
             fallbacks_js=fallbacks_js,
         )
@@ -1014,5 +1224,31 @@ def register_studio_routes(app, on_voice_deleted=None):
         data = request.get_json(silent=True) or {}
         try:
             return jsonify(voice_studio.delete_session(str(data.get("session_id") or "")))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/test_emotions", methods=["POST"])
+    def vs_test_emotions():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.test_clone_3_emotions(
+                str(data.get("session_id") or ""),
+                str(data.get("clip_id") or ""),
+                str(data.get("ref_text") or ""),
+            ))
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/add_take", methods=["POST"])
+    def vs_add_take():
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(voice_studio.add_take_to_voice(
+                str(data.get("session_id") or ""),
+                str(data.get("clip_id") or ""),
+                str(data.get("voice_id") or ""),
+                str(data.get("emotion") or "neutral"),
+                str(data.get("ref_text") or ""),
+            ))
         except Exception as e:
             return jsonify(ok=False, error=str(e))

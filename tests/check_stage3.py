@@ -50,6 +50,7 @@ check(len(cands) == 1 and 5.0 <= cands[0]["dur"] <= 11.5, f"build_candidates -> 
 # 3. Изолированный тест реестра пользовательских голосов и роутов /voice_studio
 tmp = tempfile.mkdtemp(prefix="lb_stage3_")
 orig_custom_file = config.CUSTOM_VOICES_FILE
+orig_v3_dir = config.VOICES_V3_DIR
 orig_roles_file = config.VOICE_ROLES_FILE
 orig_studio_dir = config.VOICE_STUDIO_DIR
 orig_ref_dir = config.VOICES_REF_DIR
@@ -57,6 +58,7 @@ orig_smp_dir = config.VOICE_SAMPLES_DIR
 orig_save = web.save_state
 try:
     config.CUSTOM_VOICES_FILE = os.path.join(tmp, "custom_voices.json")
+    config.VOICES_V3_DIR = os.path.join(tmp, "voices_v3")
     config.VOICE_ROLES_FILE = os.path.join(tmp, "voice_roles.json")
     config.VOICE_STUDIO_DIR = os.path.join(tmp, "studio")
     config.VOICES_REF_DIR = os.path.join(tmp, "refs")
@@ -193,6 +195,7 @@ try:
             check(r_nd.returncode == 0, f"node --check {url} script#{idx}")
 finally:
     config.CUSTOM_VOICES_FILE = orig_custom_file
+    config.VOICES_V3_DIR = orig_v3_dir
     config.VOICE_ROLES_FILE = orig_roles_file
     config.VOICE_STUDIO_DIR = orig_studio_dir
     config.VOICES_REF_DIR = orig_ref_dir

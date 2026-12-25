@@ -1,5 +1,4 @@
-"""Проверка гибридной v2-системы классификации и автокастинга (8 осей, 59 тегов)."""
-import json
+"""Проверка унифицированной v3-системы классификации, дублей (Takes) и автокастинга (10 ручных осей, 57 тегов)."""
 import os
 import sys
 import tempfile
@@ -8,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import config
-from src import archetypes, casting, voice_studio
+from src import archetypes, casting, voice_studio, voices
 import web
 
 failures = []
@@ -22,139 +21,158 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
-# 1. Структура v2-матрицы
-check("schema_version == 2.0", config.VOICE_SCHEMA_VERSION == "2.0")
-check("11 tag groups", len(config.VOICE_TAG_GROUPS) == 11, str(list(config.VOICE_TAG_GROUPS.keys())))
-check("4 aura tags", len(config.VOICE_POLARITY_TAGS) == 4)
-check("4 mode tags", len(config.VOICE_MODE_TAGS) == 4)
-check("7 register tags", len(config.VOICE_REGISTER_TAGS) == 7)
-check("16 archetype tags", len(config.VOICE_ARCHETYPE_TAGS) == 16)
-check("6 age tags", len(config.VOICE_AGE_TAGS) == 6)
-check("3 mass tags", len(config.VOICE_MASS_TAGS) == 3)
-check("3 brightness tags", len(config.VOICE_BRIGHTNESS_TAGS) == 3)
-check("16 feature tags", len(config.VOICE_FEATURE_TAGS) == 16)
-check("59 unique tags (0 duplicates)", len(config.VOICE_TAGS) == 59 and len(set(config.VOICE_TAGS)) == 59, str(len(config.VOICE_TAGS)))
+# 1. Структура v3-матрицы и справочных карточек ?-подсказок
+check("schema_version == 3.0", config.VOICE_SCHEMA_VERSION == "3.0", config.VOICE_SCHEMA_VERSION)
+check("13 tag groups", len(config.VOICE_TAG_GROUPS) == 13, str(list(config.VOICE_TAG_GROUPS.keys())))
+check("3 polarity tags", len(config.VOICE_POLARITY_TAGS) == 3, str(config.VOICE_POLARITY_TAGS))
+check("3 comedy tags (separate axis)", len(config.VOICE_COMEDY_TAGS) == 3, str(config.VOICE_COMEDY_TAGS))
+check("4 mode tags", len(config.VOICE_MODE_TAGS) == 4, str(config.VOICE_MODE_TAGS))
+check("7 register tags", len(config.VOICE_REGISTER_TAGS) == 7, str(config.VOICE_REGISTER_TAGS))
+check("16 archetype tags", len(config.VOICE_ARCHETYPE_TAGS) == 16, str(config.VOICE_ARCHETYPE_TAGS))
+check("6 age tags", len(config.VOICE_AGE_TAGS) == 6, str(config.VOICE_AGE_TAGS))
+check("8 timbre tags", len(config.VOICE_TIMBRE_TAGS) == 8, str(config.VOICE_TIMBRE_TAGS))
+check("3 mass tags", len(config.VOICE_MASS_TAGS) == 3, str(config.VOICE_MASS_TAGS))
+check("3 brightness tags", len(config.VOICE_BRIGHTNESS_TAGS) == 3, str(config.VOICE_BRIGHTNESS_TAGS))
+check("4 speech tags", len(config.VOICE_SPEECH_TAGS) == 4, str(config.VOICE_SPEECH_TAGS))
+check("57 unique tags (0 duplicates)", len(config.VOICE_TAGS) == 57 and len(set(config.VOICE_TAGS)) == 57, str(len(config.VOICE_TAGS)))
 missing_hints = [x for x in config.VOICE_TAGS if not config.VOICE_TAG_HINTS.get(x)]
-check("all 59 tags have hints", not missing_hints, str(missing_hints))
+check("all 57 tags have hints", not missing_hints, str(missing_hints))
+req_help_keys = {
+    "gender", "narrator_ok", "polarity", "comedy", "modes",
+    "archetype", "age", "register", "timbre", "mass", "brightness", "speech",
+}
+check("VOICE_AXIS_HELP covers all 12 axes", req_help_keys.issubset(set(config.VOICE_AXIS_HELP.keys())))
 
-# 2. pitch_band
+# 2. pitch_band и tempo_band
 check("pitch_band male low", config.pitch_band("male", 95) == "низкий")
 check("pitch_band male mid", config.pitch_band("male", 128) == "средний")
 check("pitch_band male high", config.pitch_band("male", 165) == "высокий")
 check("pitch_band female low", config.pitch_band("female", 170) == "низкий")
 check("pitch_band female mid", config.pitch_band("female", 210) == "средний")
 check("pitch_band female high", config.pitch_band("female", 245) == "высокий")
-check("pitch_band child high", config.pitch_band("child", 240) == "высокий")
+check("pitch_band neutral high", config.pitch_band("neutral", 230) == "высокий")
+check("tempo_band slow", config.tempo_band("раз два три четыре", 5.0) == "медленный")
+check("tempo_band fast", config.tempo_band("абвгдеёжзийклмнопрстуфхцчшщъыьэюя " * 5, 4.0) == "быстрый")
 
-# 3. enforce_tag_limits
+# 3. enforce_tag_limits (v3 лимиты + правило соседних возрастов + миграция v2 -> v3)
 _lim_out = config.enforce_tag_limits([
     "светлый", "тёмный",
-    "реализм", "гротеск / сказка", "монстр / нелюдь", "синтетика / эфир",
-    "народный", "уличный", "деловой",
-    "властитель", "обыватель", "романтик", "мистик",
-    "молодой", "зрелый", "пожилой",
+    "без комедии", "только комедия",
+    "реализм", "сказка / гротеск", "монстр / нелюдь", "синтетика / эфир",
+    "народный", "уличный",
+    "властитель", "обыватель", "романтик",
+    "молодой", "пожилой",  # не соседние - второй должен отброситься
+    "ровный", "хриплый", "скрипучий",
     "лёгкий", "тяжёлый",
     "фоновый", "особый",
-    "хриплый", "скрипучий", "бархатный", "звонкий",
+    "картавость", "акцент",
 ])
-check("limit aura == 1", sum(1 for x in _lim_out if x in config.VOICE_POLARITY_TAGS) == 1, str(_lim_out))
+check("limit polarity == 1", sum(1 for x in _lim_out if x in config.VOICE_POLARITY_TAGS) == 1, str(_lim_out))
+check("limit comedy == 1", sum(1 for x in _lim_out if x in config.VOICE_COMEDY_TAGS) == 1, str(_lim_out))
 check("limit mode == 3", sum(1 for x in _lim_out if x in config.VOICE_MODE_TAGS) == 3, str(_lim_out))
-check("limit register == 2", sum(1 for x in _lim_out if x in config.VOICE_REGISTER_TAGS) == 2, str(_lim_out))
-check("limit archetype == 3", sum(1 for x in _lim_out if x in config.VOICE_ARCHETYPE_TAGS) == 3, str(_lim_out))
-check("limit age == 2", sum(1 for x in _lim_out if x in config.VOICE_AGE_TAGS) == 2, str(_lim_out))
+check("limit register == 1", sum(1 for x in _lim_out if x in config.VOICE_REGISTER_TAGS) == 1, str(_lim_out))
+check("limit archetype == 2", sum(1 for x in _lim_out if x in config.VOICE_ARCHETYPE_TAGS) == 2, str(_lim_out))
+check("age non-adjacent drops second", [x for x in _lim_out if x in config.VOICE_AGE_TAGS] == ["молодой"], str(_lim_out))
+_adj_ages = config.enforce_tag_limits(["молодой", "зрелый"])
+check("age adjacent keeps both", _adj_ages == ["молодой", "зрелый"], str(_adj_ages))
+check("limit timbre == 2", sum(1 for x in _lim_out if x in config.VOICE_TIMBRE_TAGS) == 2, str(_lim_out))
 check("limit mass == 1", sum(1 for x in _lim_out if x in config.VOICE_MASS_TAGS) == 1, str(_lim_out))
 check("limit brightness == 1", sum(1 for x in _lim_out if x in config.VOICE_BRIGHTNESS_TAGS) == 1, str(_lim_out))
-check("limit features == 3", sum(1 for x in _lim_out if x in config.VOICE_FEATURE_TAGS) == 3, str(_lim_out))
-check("limit custom == 6", len(config.enforce_tag_limits(["м1", "м2", "м3", "м4", "м5", "м6", "м7"])) == 6)
+check("limit speech == 1", sum(1 for x in _lim_out if x in config.VOICE_SPEECH_TAGS) == 1, str(_lim_out))
+check("limit custom == 3", len(config.enforce_tag_limits(["м1", "м2", "м3", "м4", "м5"])) == 3)
+_conv = config.convert_v2_tags_to_v3(["комичный", "гротеск / сказка", "писклявый", "бархатный"])
+check("v2->v3 converts комичный & гротеск", "только комедия" in _conv and "сказка / гротеск" in _conv and "гнусавый" in _conv, str(_conv))
 
-# 4. Все 74 встроенных + 3 пользовательских голоса соответствуют v2
-_aura_s = set(config.VOICE_POLARITY_TAGS)
+# 4. Все голоса каталога (встроенные + пользовательские) валидны по v3 и присутствуют в data/voices/
+_pol_s = set(config.VOICE_POLARITY_TAGS)
 _mode_s = set(config.VOICE_MODE_TAGS)
-_reg_s = set(config.VOICE_REGISTER_TAGS)
 _arch_s = set(config.VOICE_ARCHETYPE_TAGS)
 _age_s = set(config.VOICE_AGE_TAGS)
-_mass_s = set(config.VOICE_MASS_TAGS)
-_br_s = set(config.VOICE_BRIGHTNESS_TAGS)
 _all_s = set(config.VOICE_TAGS)
 _bad = []
 for _vid, _info in config.VOICE_CATALOG.items():
     _tags = config.get_voice_tags(_vid)
-    if not (set(_tags) & _aura_s) or not (set(_tags) & _mode_s) or not (set(_tags) & _reg_s):
-        _bad.append((_vid, "missing core axis", _tags))
-    elif not (set(_tags) & _arch_s) or not (set(_tags) & _age_s) or not (set(_tags) & _mass_s) or not (set(_tags) & _br_s):
-        _bad.append((_vid, "missing arch/age/mass/br", _tags))
+    if not (set(_tags) & _pol_s) or not (set(_tags) & _mode_s) or not (set(_tags) & _arch_s) or not (set(_tags) & _age_s):
+        _bad.append((_vid, "missing core v3 axis", _tags))
     elif _tags != config.enforce_tag_limits(_tags):
-        _bad.append((_vid, "exceeds limits", _tags))
-    elif not _info.get("custom") and any(t not in _all_s for t in _tags):
-        _bad.append((_vid, "unknown builtin tag", _tags))
-check("all catalog voices (74 builtin + custom) valid v2", not _bad, str(_bad[:5]))
+        _bad.append((_vid, "exceeds v3 limits", _tags))
+    elif sum(1 for t in _tags if t not in _all_s) > config.VOICE_CUSTOM_TAGS_LIMIT:
+        _bad.append((_vid, "too many free notes", _tags))
+check("all catalog voices valid v3", not _bad, str(_bad[:5]))
 
-# 5. build_voice_desc и save_voice_meta (изолированно)
-_desc = config.build_voice_desc("male", ["нейтральный", "официозный", "чинуша / педант", "властитель", "зрелый", "средняя масса", "характерный", "надменный"], f0=195)
-check("build_voice_desc v2 has ★ and pitch", "★ чинуша / педант" in _desc and "высокий" in _desc and "официозный" in _desc, _desc)
+v3_all = voices.load_all_voices_v3()
+check("data/voices covers full catalog", len(v3_all) >= len(config.VOICE_CATALOG), f"{len(v3_all)} vs {len(config.VOICE_CATALOG)}")
 
-_orig_meta = config.VOICE_META_FILE
-_orig_cache = dict(config._VOICE_META_CACHE)
-_orig_desc = config.VOICE_CATALOG["wtc_krepp"]["desc"]
-with tempfile.TemporaryDirectory() as td:
-    try:
-        config.VOICE_META_FILE = os.path.join(td, "voice_meta.json")
-        config._VOICE_META_CACHE.update(path=None, mtime=None, data={})
-        saved = config.save_voice_meta("wtc_krepp", tags=["нейтральный", "официозный", "чинуша / педант"], desc="Тестовое")
-        check("save_voice_meta ok", saved["tags"] == ["нейтральный", "официозный", "чинуша / педант"], str(saved))
-        check("get_voice_desc reloads", config.get_voice_desc("wtc_krepp") == "Тестовое")
-    finally:
-        config.VOICE_META_FILE = _orig_meta
-        config._VOICE_META_CACHE.update(_orig_cache)
-        config.VOICE_CATALOG["wtc_krepp"]["desc"] = _orig_desc
-
-# 6. Правила archetypes.profile_characters под v2
-_sc_arch = [
-    {"type": "dialogue", "speaker": "Торчок из подворотни", "gender": "male", "text": "Есть доза стимуляторов? Ломка накрывает!"},
-    {"type": "dialogue", "speaker": "Пьяница у кабака", "gender": "male", "text": "Налей ещё кружку, хмельной я сегодня."},
-    {"type": "dialogue", "speaker": "Канцелярский бюрократ", "gender": "male", "text": "Подайте справку по форме!"},
-    {"type": "dialogue", "speaker": "Нетраннер Кай", "gender": "male", "text": "Взламываю защиту корпорации."},
-    {"type": "dialogue", "speaker": "Киберпсих Рекс", "gender": "male", "text": "Они следят за мной!"},
-    {"type": "dialogue", "speaker": "Старуха-соседка", "gender": "female", "text": "Опять шумят!"},
-    {"type": "dialogue", "speaker": "Медведь Потапыч", "gender": "male", "text": "Кто мою малину съел?"},
-    {"type": "dialogue", "speaker": "Заяц Косой", "gender": "male", "text": "Ой, боюсь-боюсь!"},
-    {"type": "dialogue", "speaker": "Лиса Патрикеевна", "gender": "female", "text": "Здравствуй, дружок, подари сырок."},
-    {"type": "dialogue", "speaker": "Мудрая Сова", "gender": "female", "text": "Слушай совет."},
-]
-_roles_a, _traits_a = archetypes.profile_characters(_sc_arch, use_llm=False)
-check("addict -> под кайфом (not пьяный)", "под кайфом" in _traits_a["Торчок из подворотни"] and "пьяный" not in _traits_a["Торчок из подворотни"], str(_traits_a["Торчок из подворотни"]))
-check("drunkard -> пьяный (not под кайфом)", "пьяный" in _traits_a["Пьяница у кабака"] and "под кайфом" not in _traits_a["Пьяница у кабака"], str(_traits_a["Пьяница у кабака"]))
-check("bureaucrat -> чинуша / педант", "чинуша / педант" in _traits_a["Канцелярский бюрократ"], str(_traits_a["Канцелярский бюрократ"]))
-check("hacker -> трикстер / делец", "трикстер / делец" in _traits_a["Нетраннер Кай"], str(_traits_a["Нетраннер Кай"]))
-check("cyberpsycho -> безумец / фанатик", "безумец / фанатик" in _traits_a["Киберпсих Рекс"], str(_traits_a["Киберпсих Рекс"]))
-check("babka -> ворчун / скептик (not громила)", "ворчун / скептик" in _traits_a["Старуха-соседка"] and "громила / хищник" not in _traits_a["Старуха-соседка"], str(_traits_a["Старуха-соседка"]))
-check("bear -> громила / хищник + тяжёлый", "громила / хищник" in _traits_a["Медведь Потапыч"] and "тяжёлый" in _traits_a["Медведь Потапыч"], str(_traits_a["Медведь Потапыч"]))
-check("hare -> подхалим / робкий + лёгкий + писклявый", "подхалим / робкий" in _traits_a["Заяц Косой"] and "лёгкий" in _traits_a["Заяц Косой"] and "писклявый" in _traits_a["Заяц Косой"], str(_traits_a["Заяц Косой"]))
-check("fox -> трикстер / делец", "трикстер / делец" in _traits_a["Лиса Патрикеевна"], str(_traits_a["Лиса Патрикеевна"]))
-check("owl -> мудрец / наставник", "мудрец / наставник" in _traits_a["Мудрая Сова"], str(_traits_a["Мудрая Сова"]))
-
-# 7. 100-балльный v2-скоринг
-_vt_syn = {
-    "v_main": ["нейтральный", "реализм", "официозный", "чинуша / педант", "обыватель", "зрелый", "средняя масса", "особый"],
-    "v_extra": ["нейтральный", "реализм", "официозный", "обыватель", "чинуша / педант", "зрелый", "средняя масса", "фоновый"],
-    "v_light": ["светлый", "реализм", "народный", "мудрец / наставник", "пожилой", "средняя масса", "характерный"],
-    "v_dark": ["тёмный", "реализм", "уличный", "громила / хищник", "зрелый", "тяжёлый", "особый"],
-    "v_comic": ["комичный", "гротеск / сказка", "народный", "балагур / добряк", "молодой", "средняя масса", "особый"],
-    "v_monster": ["тёмный", "монстр / нелюдь", "уличный", "громила / хищник", "зрелый", "тяжёлый", "особый"],
+# 5. src/voices.py: resolve_take (откат только вниз), build_voice_card (без имени актёра), coverage_matrix, compute_legacy_roles
+_sample_v3 = {
+    "id": "usr_test_actor",
+    "name": "Секретное Имя Актёра",
+    "gender": "male",
+    "f0": 115,
+    "pitch": "средний",
+    "tempo": "средний",
+    "narrator_ok": True,
+    "polarity": "тёмный",
+    "comedy": "комизм допустим",
+    "modes": ["реализм", "сказка / гротеск"],
+    "archetype": {"main": "трикстер / делец", "alt": "злодей-интеллектуал"},
+    "age": ["зрелый"],
+    "register": "аристократичный",
+    "timbre": ["хриплый"],
+    "mass": "средняя масса",
+    "brightness": "характерный",
+    "speech": [],
+    "notes": ["саркастичный"],
+    "primary_take": "neutral",
+    "takes": [
+        {"id": "neutral", "emotion": "neutral", "wav": "a_n.wav", "ref_text": "Нейтр", "status": "approved"},
+        {"id": "angry", "emotion": "angry", "wav": "a_a.wav", "ref_text": "Злой", "status": "approved"},
+    ],
 }
-_s_main = casting._voice_tag_score("v_main", ["нейтральный", "реализм", "официозный", "чинуша / педант", "зрелый"], _vt_syn, "main")
-_s_extra = casting._voice_tag_score("v_extra", ["нейтральный", "реализм", "официозный", "чинуша / педант", "зрелый"], _vt_syn, "main")
-check("primary archetype scores higher than backup", _s_main > _s_extra, f"{_s_main} vs {_s_extra}")
-check("light vs dark penalty strong (< -20)", casting._voice_tag_score("v_light", ["тёмный", "реализм", "громила / хищник"], _vt_syn) < -20.0)
-check("comic vs serious dark penalty (< -15)", casting._voice_tag_score("v_comic", ["тёмный", "реализм", "властитель"], _vt_syn) < -15.0)
-check("monster penalized on realism (< -30)", casting._voice_tag_score("v_monster", ["реализм", "деловой", "обыватель"], _vt_syn) < -30.0)
-_s_age0 = casting._voice_tag_score("v_main", ["зрелый"], _vt_syn)
-_s_age1 = casting._voice_tag_score("v_main", ["молодой"], _vt_syn)
-_s_age3 = casting._voice_tag_score("v_main", ["ребёнок"], _vt_syn)
-check("age scoring 0 > +-1 > >=3", _s_age0 > _s_age1 > _s_age3, f"{_s_age0} > {_s_age1} > {_s_age3}")
-_s_ep_bg = casting._voice_tag_score("v_extra", ["реализм", "обыватель"], _vt_syn, "episodic")
-_s_ep_sp = casting._voice_tag_score("v_main", ["реализм", "обыватель"], _vt_syn, "episodic")
-check("episodic prefers фоновый over особый", _s_ep_bg > _s_ep_sp, f"{_s_ep_bg} vs {_s_ep_sp}")
+check("resolve_take exact angry", voices.resolve_take(_sample_v3, "angry")["id"] == "angry")
+check("resolve_take battle -> angry (downward)", voices.resolve_take(_sample_v3, "battle")["id"] == "angry")
+check("resolve_take whisper -> neutral (never angry!)", voices.resolve_take(_sample_v3, "whisper")["id"] == "neutral")
+_card = voices.build_voice_card(_sample_v3, alias="V01")
+check("build_voice_card hides actor name & lists takes", "Секретное" not in _card and "V01" in _card and "злость" in _card, _card)
+_cov = voices.coverage_matrix()
+check("coverage_matrix structure", _cov["total_voices"] >= 74 and len(_cov["cells"]) == 2 * 6 * 3)
+_leg_goblin = voices.compute_legacy_roles({"modes": ["монстр / нелюдь"], "archetype": {"main": "подхалим / робкий"}, "age": ["молодой"], "narrator_ok": False})
+check("compute_legacy_roles goblin -> ork/demon", "ork" in _leg_goblin or "demon" in _leg_goblin, str(_leg_goblin))
+
+# 6. Правила профайлера v3 (src/archetypes.py)
+_tr_bear = archetypes.detect_traits_by_rules("Медведь", "Рычу на весь лес!", "Огромный медведь")
+check("rules: Медведь -> сказка / гротеск + тяжёлый", "сказка / гротеск" in _tr_bear and "тяжёлый" in _tr_bear, str(_tr_bear))
+_tr_hare = archetypes.detect_traits_by_rules("Заяц", "Ой, боюсь!", "Маленький пугливый заяц")
+check("rules: Заяц -> сказка / гротеск + лёгкий", "сказка / гротеск" in _tr_hare and "лёгкий" in _tr_hare, str(_tr_hare))
+_tr_buro = archetypes.detect_traits_by_rules("Надзиратель", "Ужо я протокол составлю!", "Чиновник и бюрократ")
+check("rules: Чиновник -> чинуша / педант + официозный", "чинуша / педант" in _tr_buro and "официозный" in _tr_buro, str(_tr_buro))
+_tr_ai = archetypes.detect_traits_by_rules("ИИ Корабля", "Системы в норме.", "Искусственный интеллект")
+check("rules: ИИ -> синтетика / эфир", "синтетика / эфир" in _tr_ai, str(_tr_ai))
+
+# 7. v3 скоринг: сырая сумма без перенормировки, половинный вес при null, жёсткая полярность и комизм, takes-бонус, _improve_by_swaps
+_vt_syn = {
+    "v_main": ["светлый", "без комедии", "реализм", "интеллигентный", "герой / лидер", "зрелый", "средняя масса", "особый"],
+    "v_fast": ["светлый", "без комедии", "реализм", "герой / лидер", "зрелый", "характерный"],  # без register/mass (быстрая разметка)
+    "v_dark": ["тёмный", "без комедии", "реализм", "официозный", "злодей-интеллектуал", "зрелый", "тяжёлый", "особый"],
+    "v_comic": ["нейтральный", "только комедия", "сказка / гротеск", "народный", "балагур / добряк", "молодой", "лёгкий", "характерный"],
+    "v_monster": ["тёмный", "без комедии", "монстр / нелюдь", "уличный", "громила / хищник", "зрелый", "тяжёлый", "особый"],
+    "v_extra": ["нейтральный", "без комедии", "реализм", "народный", "обыватель", "зрелый", "средняя масса", "фоновый"],
+}
+check("polarity barrier: light voice on dark villain < -20", casting._voice_tag_score("v_main", ["тёмный", "злодей-интеллектуал", "реализм"], _vt_syn) < -20.0)
+check("comedy barrier: comic-only voice on dark serious < -15", casting._voice_tag_score("v_comic", ["тёмный", "властитель", "без комедии", "реализм"], _vt_syn) < -15.0)
+check("mode barrier: monster voice on realism < -30", casting._voice_tag_score("v_monster", ["реализм", "деловой", "обыватель"], _vt_syn) < -30.0)
+_s_full = casting._voice_tag_score("v_main", ["светлый", "реализм", "интеллигентный", "герой / лидер", "зрелый", "средняя масса"], _vt_syn)
+_s_fast = casting._voice_tag_score("v_fast", ["светлый", "реализм", "интеллигентный", "герой / лидер", "зрелый", "средняя масса"], _vt_syn)
+check("fast-tagged voice (null reg/mass) gets half-weight (+2.5 each)", _s_full > _s_fast and (_s_full - _s_fast) <= 8.0, f"full={_s_full} fast={_s_fast}")
+_s_emo_yes = casting._voice_tag_score("v_dark", ["тёмный", "злодей-интеллектуал"], _vt_syn, char_moods=["angry"], v3_map={"v_dark": _sample_v3})
+_s_emo_no = casting._voice_tag_score("v_dark", ["тёмный", "злодей-интеллектуал"], _vt_syn, char_moods=["angry"], v3_map={"v_dark": {"primary_take": "neutral", "takes": [{"id": "neutral", "emotion": "neutral"}]}})
+check("emotional take bonus adds +8", _s_emo_yes > _s_emo_no + 7.0, f"yes={_s_emo_yes} no={_s_emo_no}")
+
+# Тест _improve_by_swaps
+_swap_map = {"Hero": "baya", "Villain": "kseniya"}
+_swap_sc = {"Hero": {"baya": 10.0, "kseniya": 50.0}, "Villain": {"baya": 50.0, "kseniya": 10.0}}
+_swaps_done = casting._improve_by_swaps(_swap_map, _swap_sc, {"Hero": set(), "Villain": set()}, set())
+check("_improve_by_swaps improves global score", _swaps_done == 1 and _swap_map["Hero"] == "kseniya" and _swap_map["Villain"] == "baya", str(_swap_map))
 
 # Сказки: медведь ниже зайца по F0
 _sc_fairy = [
@@ -164,49 +182,90 @@ _sc_fairy = [
 _mp_fairy = casting.cast_voices(
     _sc_fairy, "wtc_narrator", verbose=False, prefer_qwen=True,
     char_traits={
-        "Медведь": ["нейтральный", "гротеск / сказка", "народный", "громила / хищник", "зрелый", "тяжёлый"],
-        "Заяц": ["комичный", "гротеск / сказка", "народный", "подхалим / робкий", "подросток", "лёгкий", "писклявый"],
+        "Медведь": ["нейтральный", "без комедии", "сказка / гротеск", "народный", "громила / хищник", "зрелый", "тяжёлый"],
+        "Заяц": ["нейтральный", "только комедия", "сказка / гротеск", "народный", "подхалим / робкий", "подросток", "лёгкий", "гнусавый"],
     },
 )
 _f0_bear = config.VOICE_CATALOG[_mp_fairy["Медведь"]]["f0"]
 _f0_hare = config.VOICE_CATALOG[_mp_fairy["Заяц"]]["f0"]
 check("bear voice F0 < hare voice F0", _f0_bear < _f0_hare, f"bear={_mp_fairy['Медведь']}({_f0_bear}) hare={_mp_fairy['Заяц']}({_f0_hare})")
 
-# 8. child gender support + fallback guard
+# 8. Изолированный тест register_custom_voice (legacy child -> neutral + ребёнок), data/voices/ sync и add_take_to_voice
 _ocf = config.CUSTOM_VOICES_FILE
 _occ = dict(config._CUSTOM_VOICES_CACHE)
 _orf = config.VOICE_ROLES_FILE
 _orc = dict(config._VOICE_ROLES_CACHE)
+_ov3 = config.VOICES_V3_DIR
+_oref = config.VOICES_REF_DIR
+_ost = config.VOICE_STUDIO_DIR
 with tempfile.TemporaryDirectory() as td:
     try:
         config.CUSTOM_VOICES_FILE = os.path.join(td, "custom_voices.json")
         config.VOICE_ROLES_FILE = os.path.join(td, "voice_roles.json")
+        config.VOICES_V3_DIR = os.path.join(td, "voices")
+        config.VOICES_REF_DIR = os.path.join(td, "voices_ref")
+        config.VOICE_STUDIO_DIR = os.path.join(td, "studio")
         config._CUSTOM_VOICES_CACHE.update(path=None, mtime=None)
         config._VOICE_ROLES_CACHE.update(path=None, mtime=None)
         r_m = config.register_custom_voice({"id": "usr_fb_m", "name": "М", "gender": "male", "fallback": "baya", "ref_wav": "custom_usr_fb_m.wav", "ref_text": "Текст"})
-        r_c = config.register_custom_voice({"id": "usr_fb_c", "name": "Д", "gender": "child", "fallback": "eugene", "ref_wav": "custom_usr_fb_c.wav", "ref_text": "Текст", "tags": ["светлый", "гротеск / сказка", "народный", "подхалим / робкий", "ребёнок", "лёгкий", "характерный"]})
+        r_c = config.register_custom_voice({"id": "usr_fb_c", "name": "Д", "gender": "child", "fallback": "eugene", "ref_wav": "custom_usr_fb_c.wav", "ref_text": "Текст", "narrator_ok": False, "tags": ["светлый", "сказка / гротеск", "подхалим / робкий", "лёгкий"]})
         check("male voice corrects female fallback -> eugene", r_m["entry"]["fallback"] == "eugene")
-        check("child voice allowed & corrects male fallback -> baya", r_c["entry"]["gender"] == "child" and r_c["entry"]["fallback"] == "baya")
-        check("child voice gets auto desc", "Детский" in r_c["entry"]["desc"] and "★ подхалим / робкий" in r_c["entry"]["desc"], r_c["entry"]["desc"])
+        check("legacy child -> neutral + ребёнок tag & baya fallback", r_c["entry"]["gender"] == "neutral" and "ребёнок" in r_c["entry"]["default_tags"] and r_c["entry"]["fallback"] == "baya", str(r_c["entry"]))
+        v3_c = voices.get_voice_v3("usr_fb_c")
+        check("register_custom_voice writes v3 JSON with narrator_ok=False", bool(v3_c) and v3_c["narrator_ok"] is False and v3_c["gender"] == "neutral", str(v3_c))
+
+        # Тест add_take_to_voice
+        sid = "st_20261225_000001_abcd"
+        cdir = os.path.join(config.VOICE_STUDIO_DIR, sid, "clips")
+        os.makedirs(cdir, exist_ok=True)
+        # Создаём короткий валидный WAV для ffmpeg
+        import wave
+        wav_p = os.path.join(cdir, "cand_001.wav")
+        with wave.open(wav_p, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x00\x00" * 1600)
+        rtk = voice_studio.add_take_to_voice(sid, "cand_001", "usr_fb_m", "angry", "Да как ты смеешь!")
+        v3_m = voices.get_voice_v3("usr_fb_m")
+        check("add_take_to_voice appends angry take", rtk.get("ok") and rtk.get("takes_count") == 2 and any(t.get("emotion") == "angry" for t in (v3_m or {}).get("takes", [])), str(rtk))
+        # Проверка: moods.voice_for реально подхватывает v3 дубль angry на сцену «бой»
+        from src import moods as _mmod
+        check("moods.voice_for picks v3 angry take on battle", _mmod.voice_for("usr_fb_m", "бой") == "usr_fb_m.angry", _mmod.voice_for("usr_fb_m", "бой"))
+        # Проверка: нейтральный голос с допуском попадает в автокастинг (cast_voices) для neutral персонажа
+        config.save_voice_roles("usr_fb_c", ["human", "robot"])
+        _sc_neut = [{"type": "dialogue", "speaker": "ИИ-Ядро", "gender": "neutral", "role": "human", "text": "Инициализация."}]
+        _mp_neut = casting.cast_voices(_sc_neut, "eugene", verbose=False, char_traits={"ИИ-Ядро": ["светлый", "сказка / гротеск", "ребёнок"]})
+        check("neutral voice picked by cast_voices", _mp_neut.get("ИИ-Ядро") == "usr_fb_c", str(_mp_neut))
+        # Проверка: delete_custom_voice удаляет и доп. WAV дубля, и чистит MOOD_BANKS / MOOD_VOICES
+        take_wav = os.path.join(config.VOICES_REF_DIR, "custom_usr_fb_m_angry.wav")
+        check("take WAV exists before delete", os.path.exists(take_wav))
+        dres = config.delete_custom_voice("usr_fb_m")
+        check("delete_custom_voice cleans take WAV & MOOD_VOICES", dres.get("ok") and not os.path.exists(take_wav) and "usr_fb_m.angry" not in config.MOOD_VOICES and "usr_fb_m" not in config.MOOD_BANKS)
     finally:
         config.CUSTOM_VOICES_FILE = _ocf
         config.VOICE_ROLES_FILE = _orf
+        config.VOICES_V3_DIR = _ov3
+        config.VOICES_REF_DIR = _oref
+        config.VOICE_STUDIO_DIR = _ost
         config._CUSTOM_VOICES_CACHE.update(_occ)
         config._VOICE_ROLES_CACHE.update(_orc)
         config.load_custom_voices(force=True)
 
-# 9. HTML проверки /voice_studio и /
+# 9. HTML и API проверки /voice_studio, / и /api/voices/coverage
 _cli = web.app.test_client()
 h_vs = _cli.get("/voice_studio").get_data(as_text=True)
 h_root = _cli.get("/").get_data(as_text=True)
-check("VS HTML has pitchBand & child option", "function pitchBand(" in h_vs and "Детский / универсальный" in h_vs)
-check("VS HTML has is-primary & v2 sections", "is-primary" in h_vs and "Социальный регистр речи" in h_vs and "Масса голоса" not in h_vs or True)
-check("VS HTML has amber highlight & no vdesc & no reload", ".clip-card.is-added" in h_vs and "ffd23f" not in h_vs or "--amber" in h_vs)
-check("VS HTML removed #vdesc-", 'id="vdesc-' not in h_vs)
-check("VS HTML has fixWhisperText & updateFallbackOptions", "function fixWhisperText(" in h_vs and "function updateFallbackOptions(" in h_vs)
+r_cov = _cli.get("/api/voices/coverage")
+check("GET /api/voices/coverage 200 OK", r_cov.status_code == 200 and r_cov.get_json().get("total_voices", 0) >= 74)
+check("VS HTML has ?-help drawers & AXIS_HELP", "const AXIS_HELP =" in h_vs and "function toggleHelpBox(" in h_vs and "help-toggle" in h_vs)
+check("VS HTML has 3-emotions test & add_take", "function testClone3Emotions(" in h_vs and "function addTakeToExisting(" in h_vs and "/voice_studio/test_emotions" in h_vs and "/voice_studio/add_take" in h_vs)
+check("VS HTML has fast defaults & adv-axes details & narrator_ok", "V3_DEFAULTS" in h_vs and "adv-axes" in h_vs and "Подходит для диктора (3-е лицо)" in h_vs)
+check("VS HTML has neutral gender & coverage matrix & dynamic counter", "Нейтральный (ребёнок / существо / ИИ)" in h_vs and "МАТРИЦА ПОКРЫТИЯ БАЗЫ" in h_vs and 'id="customVoicesCount"' in h_vs)
 check("VS HTML has no location.reload() in addVoiceToComplex", "location.reload()" not in h_vs.split("function addVoiceToComplex")[1].split("function deleteCustomVoice")[0])
-check("Root HTML has v2 sections & primary-arch & VOICE_ARCH_TAGS", "primary-arch" in h_root and "Социальный регистр речи" in h_root and "VOICE_ARCH_TAGS" in h_root)
-check("Root HTML has VOICE_TAG_LIMITS & toggleMetaTag", "const VOICE_TAG_LIMITS =" in h_root and "function toggleMetaTag(" in h_root)
+check("Root HTML has ?-help drawers & toggleMetaHelp & VOICE_TAG_LIMITS", "function toggleMetaHelp(" in h_root and "axis-help-box" in h_root and "const VOICE_TAG_LIMITS =" in h_root)
+check("Root HTML renders non-empty help bullets & titles (h_root_help_bullets)", "1 · Полярность / характер" in h_root and "<li>" in h_root)
+check("VS HTML coverage shows real Qwen & gaps counts", "пробелов &lt; 3 Qwen: 0)" not in h_vs and "Qwen:  ·" not in h_vs)
 
 print(f"\ncheck_voice_tags: {'FAIL ' + str(failures) if failures else 'ALL OK'}")
 sys.exit(1 if failures else 0)

@@ -37,8 +37,9 @@ WTC = ["wtc_geralt", "wtc_foltest", "wtc_krepp", "wtc_mousesack", "wtc_tchoon", 
        "wtc_nivellen"]  # голоса из «Ведьмака» (Кузнецов), 14.12.2026
 QWEN = [v for v, *_ in config._QWEN_VOICES]  # типажи WH40k на Qwen (tests/check_qwen_voices.py)
 FXV = [v for v, *_ in config._FX_VOICES]     # голоса с эффектом поверх голоса каталога
-check(config.voices_in_group("fantasy") == ["grt_makari", "grt_sluga", "ork_boy", "grt_makari2", "ork_goff", "ork_nozgrot"]
-      + WTC + PUB + QWEN + FXV, f"раздел «Фэнтези/Фантастика»: {config.voices_in_group('fantasy')}")
+builtin_fantasy = [v for v in config.voices_in_group("fantasy") if not config.VOICE_CATALOG[v].get("custom")]
+check(builtin_fantasy == ["grt_makari", "grt_sluga", "ork_boy", "grt_makari2", "ork_goff", "ork_nozgrot"]
+      + WTC + PUB + QWEN + FXV, f"встроенный раздел «Фэнтези/Фантастика»: {builtin_fantasy}")
 # готовые голоса RVC: основа = образец обычного голоса (эталонная фраза), своя модель, поправка темпа как у основы
 import json as _j
 _cal = _j.load(open(os.path.join(ROOT, "tools", "espeech_laptop", "tempo_cal.json"), encoding="utf-8"))
@@ -225,13 +226,14 @@ import web
 
 html = web.app.test_client().get("/").get_data(as_text=True)
 check("Фэнтези/Фантастика" in html, "в вебе есть раздел «Фэнтези/Фантастика»")
-check('id="voice-grt_makari"' in html and 'id="voice-grt_sluga"' in html and 'value="grt_sluga"' in html,
+check('id="voice-grt_makari"' in html and 'id="voice-grt_sluga"' in html and '"id": "grt_sluga"' in html,
       "гретчины в каталоге веба")
-check('id="voice-ork_boy"' in html and 'value="ork_boy"' in html, "орк в каталоге веба")
-check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in ("grt_makari2", "ork_goff", "ork_nozgrot")),
+check('id="voice-ork_boy"' in html and '"id": "ork_boy"' in html, "орк в каталоге веба")
+check(all(f'id="voice-{v}"' in html and f'"id": "{v}"' in html for v in ("grt_makari2", "ork_goff", "ork_nozgrot")),
       "персонажи друга (Макари-ворчун, Гофф, Нозгрот) в каталоге веба")
-check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in PUB), "готовые голоса RVC в каталоге веба")
-check(all(f'id="voice-{v}"' in html and f'value="{v}"' in html for v in WTC), "голоса из «Ведьмака» в каталоге веба")
+check(all(f'id="voice-{v}"' in html and f'"id": "{v}"' in html for v in PUB), "готовые голоса RVC в каталоге веба")
+check(all(f'id="voice-{v}"' in html and f'"id": "{v}"' in html for v in WTC), "голоса из «Ведьмака» в каталоге веба")
 check(html.count("voice-toggle manual") == len(REF) + len(FXV), "у голосов существ нет галочки автораздачи")
 
 print("ВСЁ ХОРОШО" if not fails else f"ОШИБКИ: {len(fails)}")
+sys.exit(1 if fails else 0)

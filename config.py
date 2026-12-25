@@ -119,23 +119,39 @@ VOICE_ROLES = {
 }
 VOICE_ROLES_FILE = os.path.join(DATA_DIR, "voice_roles.json")
 
-# --- Гибридная v2-система классификации и автокастинга голосов (8 осей, 59 тегов) ---
-VOICE_SCHEMA_VERSION = "2.0"
+# --- Унифицированная v3-система классификации и автокастинга голосов (Voice + Take) ---
+VOICE_SCHEMA_VERSION = "3.0"
+VOICES_V3_DIR = os.path.join(DATA_DIR, "voices")
+VOICE_EMB_DIR = os.path.join(DATA_DIR, "voice_emb")
+
+TAKE_MOODS = ("neutral", "quiet", "whisper", "tense", "angry", "battle", "joy", "comic", "sad")
+TAKE_MOOD_RU = {
+    "neutral": "спокойно",
+    "quiet": "тихо",
+    "whisper": "шёпот",
+    "tense": "напряжённо",
+    "angry": "злость",
+    "battle": "бой / крик",
+    "joy": "радость",
+    "comic": "комично",
+    "sad": "грусть",
+}
+
 VOICE_TAG_GROUPS = {
-    "aura": {
-        "layer": "aura",
-        "name": "Аура / полярность",
-        "tags": ["светлый", "нейтральный", "тёмный", "комичный"],
+    "polarity": {
+        "layer": "polarity",
+        "name": "Полярность",
+        "tags": ["светлый", "нейтральный", "тёмный"],
     },
-    "mode": {
-        "layer": "mode",
+    "comedy": {
+        "layer": "comedy",
+        "name": "Комизм",
+        "tags": ["без комедии", "комизм допустим", "только комедия"],
+    },
+    "modes": {
+        "layer": "modes",
         "name": "Жанровый режим",
-        "tags": ["реализм", "гротеск / сказка", "монстр / нелюдь", "синтетика / эфир"],
-    },
-    "register": {
-        "layer": "register",
-        "name": "Социальный регистр",
-        "tags": ["народный", "уличный", "деловой", "интеллигентный", "аристократичный", "официозный", "архаичный"],
+        "tags": ["реализм", "сказка / гротеск", "монстр / нелюдь", "синтетика / эфир"],
     },
     "arch_action": {
         "layer": "archetype",
@@ -159,8 +175,18 @@ VOICE_TAG_GROUPS = {
     },
     "age": {
         "layer": "age",
-        "name": "Возраст (1-2 смежных)",
+        "name": "Возраст (1-2 соседних)",
         "tags": ["ребёнок", "подросток", "молодой", "зрелый", "пожилой", "древний"],
+    },
+    "register": {
+        "layer": "register",
+        "name": "Регистр речи",
+        "tags": ["народный", "уличный", "деловой", "интеллигентный", "аристократичный", "официозный", "архаичный"],
+    },
+    "timbre": {
+        "layer": "timbre",
+        "name": "Тембр (физика)",
+        "tags": ["ровный", "мягкий", "звонкий", "с придыханием", "хриплый", "грубый", "скрипучий", "гнусавый"],
     },
     "mass": {
         "layer": "mass",
@@ -172,111 +198,165 @@ VOICE_TAG_GROUPS = {
         "name": "Яркость",
         "tags": ["фоновый", "характерный", "особый"],
     },
-    "features": {
-        "layer": "features",
-        "name": "Фактура и подача",
-        "tags": [
-            "хриплый", "скрипучий", "бархатный", "звонкий", "писклявый", "мягкий",
-            "спокойный", "энергичный", "уставший", "ехидный", "надменный", "грубый",
-            "слащавый", "нервный", "пьяный", "под кайфом",
-        ],
+    "speech": {
+        "layer": "speech",
+        "name": "Особенности речи",
+        "tags": ["картавость", "шепелявость", "заикание", "акцент"],
     },
 }
-VOICE_POLARITY_TAGS = tuple(VOICE_TAG_GROUPS["aura"]["tags"])
-VOICE_MODE_TAGS = tuple(VOICE_TAG_GROUPS["mode"]["tags"])
+
+VOICE_POLARITY_TAGS = tuple(VOICE_TAG_GROUPS["polarity"]["tags"])
+VOICE_COMEDY_TAGS = tuple(VOICE_TAG_GROUPS["comedy"]["tags"])
+VOICE_MODE_TAGS = tuple(VOICE_TAG_GROUPS["modes"]["tags"])
 VOICE_REGISTER_TAGS = tuple(VOICE_TAG_GROUPS["register"]["tags"])
 VOICE_ARCHETYPE_TAGS = tuple(t for g in VOICE_TAG_GROUPS.values() if g["layer"] == "archetype" for t in g["tags"])
 VOICE_AGE_TAGS = tuple(VOICE_TAG_GROUPS["age"]["tags"])
+VOICE_TIMBRE_TAGS = tuple(VOICE_TAG_GROUPS["timbre"]["tags"])
 VOICE_MASS_TAGS = tuple(VOICE_TAG_GROUPS["mass"]["tags"])
 VOICE_BRIGHTNESS_TAGS = tuple(VOICE_TAG_GROUPS["brightness"]["tags"])
-VOICE_FEATURE_TAGS = tuple(VOICE_TAG_GROUPS["features"]["tags"])
-VOICE_STYLE_TAGS = VOICE_AGE_TAGS + VOICE_MASS_TAGS + VOICE_BRIGHTNESS_TAGS + VOICE_FEATURE_TAGS
+VOICE_SPEECH_TAGS = tuple(VOICE_TAG_GROUPS["speech"]["tags"])
+VOICE_STYLE_TAGS = VOICE_AGE_TAGS + VOICE_TIMBRE_TAGS + VOICE_MASS_TAGS + VOICE_BRIGHTNESS_TAGS + VOICE_SPEECH_TAGS
 VOICE_TAGS = tuple(t for g in VOICE_TAG_GROUPS.values() for t in g["tags"])
 
+# Тезисные выдвигающиеся шпаргалки (?) для оператора под каждой осью
+VOICE_AXIS_HELP = {
+    "gender": [
+        "Мужской / Женский: естественный пол звучания голоса.",
+        "Нейтральный: бесполые ИИ, духи, роботы, абстрактные существа (детей отмечайте через Возраст: ребёнок).",
+    ],
+    "age": [
+        "Выбирайте 1 ступень или 2 соседние (например: зрелый + пожилой).",
+        "Система сама допускает шаг +-1 ступень и отсеивает голоса дальше 2 ступеней.",
+    ],
+    "archetype": [
+        "1-й клик ставит ★ Основной архетип (+25 баллов), 2-й клик - запасной (+10 баллов).",
+        "Выбирайте характер звучания, а не профессию: один голос закроет и купца, и хакера, и лису.",
+    ],
+    "polarity": [
+        "Светлый: тёплый, честный, располагающий (жёсткий штраф -35 против тёмных злодеев).",
+        "Нейтральный: универсальный ровный тон (подходит большинству ролей).",
+        "Тёмный: холодный, злой, жёсткий, пугающий (штраф -35 против добрых героев и наставников).",
+    ],
+    "comedy": [
+        "Отделено от полярности: злодей может быть и тёмным, и комичным одновременно.",
+        "Без комедии: серьёзные роли. Комизм допустим: гибкий актёр. Только комедия: клоунский/шаржевый голос (штраф -25 в драме).",
+    ],
+    "modes": [
+        "Реализм: обычные люди в любых жанрах (классика, история, детектив, sci-fi).",
+        "Сказка / гротеск: яркая театральная подача (говорящие звери, комедия, фэнтези).",
+        "Монстр / нелюдь: рык, экстремальный бас (орки, демоны, чудовища - не попадут в реализм).",
+        "Синтетика / эфир: отстранённая или модулированная речь (роботы, ИИ, призраки).",
+    ],
+    "narrator_ok": [
+        "Галочка «Диктор (3-е лицо)» влияет только на автоподбор закадрового чтеца от 3-го лица.",
+        "Вручную вы всегда можете назначить рассказчиком любой голос (хоть гоблина), а в книгах от 1-го лица фильтр отключается автоматически.",
+    ],
+    "register": [
+        "Социальный окрас речи (опционально, 0-1): народный, уличный, деловой, интеллигентный, аристократичный, официозный, архаичный.",
+        "Если голос не имеет явного окраса, оставьте пустым - штрафа за пустое поле нет.",
+    ],
+    "timbre": [
+        "Только физика звука (0-2): ровный, мягкий, звонкий, с придыханием, хриплый, грубый, скрипучий, гнусавый.",
+        "Высота (низкий/средний/высокий) и темп (медленный/средний/быстрый) считаются сами по аудио.",
+    ],
+    "mass": [
+        "Насколько крупным ощущается говорящий на слух.",
+        "Лёгкий: заяц, мышка, фея, хрупкий юноша. Средняя масса: обычный человек. Тяжёлый: медведь, великан, космодесантник.",
+    ],
+    "brightness": [
+        "Фоновый: неброский ровный голос для проходных эпизодников (можно повторять в разных главах).",
+        "Характерный (по умолчанию): живой актёрский голос для главных и второстепенных ролей.",
+        "Особый: штучный запоминающийся тембр (Вицин, Баба-Яга) - бережётся для ключевых героев и не дублируется.",
+    ],
+    "speech": [
+        "Заполнять только если у голоса есть явная особенность (картавость, шепелявость, заикание, акцент).",
+        "В кастинге используется только когда книга явно требует такую черту.",
+    ],
+}
+
 VOICE_TAG_HINTS = {
-    # Аура / полярность (4)
-    "светлый": "Добрый, тёплый, честный, располагающий голос (жёсткий штраф против тёмных злодеев)",
-    "нейтральный": "Ровный, деловой, реалистичный голос (универсален для большинства ролей)",
-    "тёмный": "Злой, холодный, опасный, враждебный голос (жёсткий штраф против светлых героев и мудрецов)",
-    "комичный": "Смешной, гротескный, шаржевый, чудаковатый голос (не ставится в серьёзную драму)",
+    # Полярность (3)
+    "светлый": "Добрый, тёплый, честный, располагающий (жёсткий штраф против тёмных злодеев)",
+    "нейтральный": "Ровный, деловой, реалистичный (универсален для большинства ролей)",
+    "тёмный": "Холодный, злой, жёсткий, пугающий (жёсткий штраф против светлых героев и наставников)",
+    # Комизм (3)
+    "без комедии": "Серьёзная подача, без шаржа и гротеска",
+    "комизм допустим": "Гибкий голос: умеет играть и серьёзно, и с иронией/юмором",
+    "только комедия": "Ярко комичный, шаржевый, смешной голос (штраф -25 в серьёзной драме)",
     # Жанровый режим (4)
-    "реализм": "Естественная речь для людей в любых жанрах: классика, история, детектив, сай-фай, быт",
-    "гротеск / сказка": "Театральная, яркая, сказочная подача: говорящие звери, комедия, фэнтези, гоблины",
-    "монстр / нелюдь": "Рык, хрип, экстремальный бас или чужеродная подача: орки, демоны, чудовища, драконы",
-    "синтетика / эфир": "Отстранённая, монотонная или потусторонняя речь: роботы, ИИ, сервиторы, призраки, рация",
-    # Социальный регистр (7)
-    "народный": "Живой, земной, без лоска: крестьянин, рабочий, солдат, трактирщик, космический механик, медведь",
-    "уличный": "Развязный, жёсткий, дворовой: бандит, пират, наёмник, злой бригадир, орк-головорез, волк",
-    "деловой": "Обычная городская речь, стандарт: обыватель, инженер, детектив, пилот, врач, купец",
-    "интеллигентный": "Чистая дикция, книжные интонации: учёный, профессор, журналист, маг-исследователь, сова",
-    "аристократичный": "Холёный, поставленный, слегка свысока: дворянин, эльф, дипломат, корп-босс, светская львица",
-    "официозный": "Чеканный, сухой, командный или дикторский: генерал, чиновник, судья, комиссар, инквизитор",
-    "архаичный": "Напевный, фольклорный, с лёгким говорком: сказитель, ведун, бабка, былинный богатырь, домовой",
-    # Архетипы: Опора и действие (4)
-    "герой / лидер": "Волевой, уверенный, ведёт за собой: рыцарь, капитан, главный следователь, протагонист",
-    "обыватель": "Понятный, без пафоса, свой парень/девушка: работяга, попутчик, горожанин, верный напарник",
-    "воин / силовик": "Суровый, выдержанный, привыкший к риску: ветеран, охранник, киллер, сталкер, наёмник",
-    "романтик": "Искренний, мягкий, эмоциональный: влюблённый, наивный новичок, поэт, юная героиня",
-    # Архетипы: Ум, власть и тайна (4)
-    "властитель": "Давит весом и привычкой приказывать: король, князь, босс синдиката, полковник, суровый отец",
-    "мудрец / наставник": "Спокойный, глубокий, видящий суть: старец, врач, опытный сыщик, учитель, учёный, сова",
-    "чинуша / педант": "Сухой, правильный, душный: чиновник, бюрократ, бухгалтер, судья, ИИ-администратор",
-    "мистик": "Отрешённый, странный, не от мира сего: маг, ведьма, пророк, призрак, псайкер, загадочный чужак",
-    # Архетипы: Хитрость, быт и комедия (4)
-    "трикстер / делец": "Вёрткий, с хитринкой, себе на уме: купец, контрабандист, хакер, жулик, лиса, фиксер",
-    "балагур / добряк": "Шумный, тёплый, душа компании: весельчак, трактирщик, добрый великан, друг-юморист",
-    "ворчун / скептик": "Колючий, недовольный, брюзгливый: вредная соседка, циничный ветеран, гном, старый мастер",
-    "подхалим / робкий": "Суетливый, угодливый, пугливый: прислужник, шестёрка, жертва, информатор, заяц, мышка",
-    # Архетипы: Тень и угроза (4)
-    "злодей-интеллектуал": "Холодный, вкрадчивый, расчётливый: интриган, тёмный маг, злой аристократ, корп-злодей",
-    "громила / хищник": "Агрессивный, давящий силой: разбойник, варвар, орк, медведь-силач, волк, тигр, демон",
-    "безумец / фанатик": "Нестабильный, одержимый, рваный: психопат, сектант, сумасшедший гений, киберпсих, культист",
-    "соблазнитель": "Томный, тягучий, манипулятивный: роковая женщина, обольститель, демон-искуситель, куртизанка",
+    "реализм": "Естественная речь для людей в любых жанрах: классика, история, детектив, sci-fi",
+    "сказка / гротеск": "Театральная, яркая, сказочная подача: говорящие звери, комедия, фэнтези",
+    "монстр / нелюдь": "Рык, хрип, экстремальный бас или чужеродная подача: орки, демоны, чудовища",
+    "синтетика / эфир": "Отстранённая, монотонная или потусторонняя речь: роботы, ИИ, сервиторы, призраки",
+    # Архетипы (16)
+    "герой / лидер": "Волевой, уверенный, ведёт за собой: рыцарь, капитан, главный следователь",
+    "обыватель": "Понятный, без пафоса, свой парень/девушка: работяга, попутчик, горожанин",
+    "воин / силовик": "Суровый, выдержанный, привыкший к риску: ветеран, охранник, киллер, сталкер",
+    "романтик": "Искренний, мягкий, эмоциональный: влюблённый, наивный новичок, поэт",
+    "властитель": "Давит весом и привычкой приказывать: король, князь, босс, полковник",
+    "мудрец / наставник": "Спокойный, глубокий, видящий суть: старец, врач, учитель, учёный, сова",
+    "чинуша / педант": "Сухой, правильный, душный: чиновник, бюрократ, бухгалтер, судья, ИИ-админ",
+    "мистик": "Отрешённый, странный, не от мира сего: маг, ведьма, пророк, призрак, псайкер",
+    "трикстер / делец": "Вёрткий, с хитринкой, себе на уме: купец, контрабандист, хакер, жулик, лиса",
+    "балагур / добряк": "Шумный, тёплый, душа компании: весельчак, трактирщик, добрый великан",
+    "ворчун / скептик": "Колючий, недовольный, брюзгливый: вредная соседка, циничный ветеран, гном",
+    "подхалим / робкий": "Суетливый, угодливый, пугливый: прислужник, жертва, информатор, заяц, мышка",
+    "злодей-интеллектуал": "Холодный, вкрадчивый, расчётливый: интриган, тёмный маг, злой аристократ",
+    "громила / хищник": "Агрессивный, давящий силой: разбойник, варвар, орк, медведь-силач, волк, демон",
+    "безумец / фанатик": "Нестабильный, одержимый, рваный: психопат, сектант, киберпсих, торчок в срыве",
+    "соблазнитель": "Томный, тягучий, манипулятивный: роковая женщина, обольститель, демон-искуситель",
     # Возраст (6)
-    "ребёнок": "Ребёнок (примерно до 13 лет) или мелкий сказочный зверёк",
+    "ребёнок": "Ребёнок (до 13 лет) или мелкий сказочный зверёк",
     "подросток": "Юный голос (14-22 года), ломкий или задорный",
     "молодой": "Молодой взрослый (20-35 лет)",
     "зрелый": "Сложившийся взрослый (35-55 лет)",
     "пожилой": "Возрастной голос (55-75 лет), дедушка/бабушка",
     "древний": "Глубоко старый, архаичный, бессмертный (75+)",
-    # Масса (3)
-    "лёгкий": "Тонкий, воздушный, мелкий образ: заяц, мышка, птичка, фея, щуплый юноша, ребёнок",
-    "средняя масса": "Обычная человеческая плотность голоса",
-    "тяжёлый": "Крупный, гулкий, массивный образ: медведь, великан, космодесантник, орк, богатырь",
-    # Яркость (3)
-    "фоновый": "Ровный, не перетягивает внимание: отлично закрывает эпизоды и массовку",
-    "характерный": "Легко узнаваемый живой тембр: хорошо идёт второстепенным и главным ролям",
-    "особый": "Очень приметный уникальный голос: беречь для главных героев и ярких типажей",
-    # Фактура и подача (16)
-    "хриплый": "Прокуренный, шероховатый, надтреснутый, с хрипотцой",
-    "скрипучий": "Сухой, старческий, скрипящий голос",
-    "бархатный": "Мягкий, густой, обволакивающий, приятный тембр",
+    # Регистр речи (7)
+    "народный": "Живой, земной, без лоска: крестьянин, рабочий, солдат, механик, медведь",
+    "уличный": "Развязный, жёсткий, дворовой: бандит, пират, наёмник, орк, волк",
+    "деловой": "Обычная городская речь, современный стандарт: инженер, детектив, врач",
+    "интеллигентный": "Чистая дикция, книжные интонации: учёный, профессор, журналист, сова",
+    "аристократичный": "Холёный, поставленный, свысока: дворянин, эльф, дипломат, корп-босс",
+    "официозный": "Чеканный, сухой, командный или дикторский: генерал, чиновник, судья, комиссар",
+    "архаичный": "Напевный, фольклорный, с лёгким говорком: сказитель, ведун, бабка, домовой",
+    # Тембр (8)
+    "ровный": "Чистый, гладкий, ровный тембр без шероховатостей",
+    "мягкий": "Нежный, ласковый, бархатный, тёплый по звучанию тембр",
     "звонкий": "Ясный, чистый, серебристый, летящий голос",
-    "писклявый": "Тонкий, писклявый, мышиный или заячий тембр",
-    "мягкий": "Нежный, ласковый, тёплый по звучанию тембр",
-    "спокойный": "Размеренная, уравновешенная, уверенная подача",
-    "энергичный": "Бойкая, бодрая, напористая, задорная подача",
-    "уставший": "Вымотанный, глухой, слегка обречённый тон",
-    "ехидный": "Насмешливый, с подколкой, ироничный, язвительный",
-    "надменный": "Высокомерный, презрительный, снисходительный тон",
-    "грубый": "Резкий, хамский, жёсткий, агрессивный тон",
-    "слащавый": "Приторный, вкрадчивый, елейный, угодливый тон",
-    "нервный": "Торопливый, дёрганый, тревожный, суетливый тон",
-    "пьяный": "Хмельной, разгульный, заплетающийся голос (кабак, классика, быт)",
-    "под кайфом": "Наркоман, торчок, на стимуляторах или ломке: дёрганый или заторможенный (киберпанк, триллер)",
+    "с придыханием": "Воздушный, интимный, томный или тихий придыхательный тембр",
+    "хриплый": "Прокуренный, шероховатый, надтреснутый, с хрипотцой",
+    "грубый": "Жёсткий, рокочущий, давящий, резкий тембр",
+    "скрипучий": "Сухой, старческий, скрипящий голос",
+    "гнусавый": "Носовой, пискляво-гнусавый, характерный комичный или назойливый тембр",
+    # Масса (3)
+    "лёгкий": "Тонкий, воздушный, мелкий образ: заяц, мышка, птичка, фея, ребёнок",
+    "средняя масса": "Обычная человеческая плотность голоса",
+    "тяжёлый": "Крупный, гулкий, массивный образ: медведь, великан, космодесантник, орк",
+    # Яркость (3)
+    "фоновый": "Ровный, не перетягивает внимание: закрывает эпизоды и массовку (можно повторять)",
+    "характерный": "Живой узнаваемый тембр: рабочая лошадка для главных и второстепенных ролей",
+    "особый": "Уникальный врезающийся в память голос: беречь для главных героев, не дублировать",
+    # Особенности речи (4)
+    "картавость": "Заметная картавость в произношении",
+    "шепелявость": "Шепелявость или присвист в речи",
+    "заикание": "Запинки, нервное заикание",
+    "акцент": "Явный региональный говор или иностранный акцент",
 }
 
 VOICE_TAG_LIMITS = {
-    "aura": 1,        # Строго 1 аура / полярность
-    "mode": 3,        # 1-3 жанровых режима допуска
-    "register": 2,    # 1-2 социальных регистра речи
-    "archetype": 3,   # 1-й = основной (★), ещё до 2 запасных
-    "age": 2,         # 1-2 смежных возраста
+    "polarity": 1,    # Строго 1 полярность
+    "comedy": 1,      # Строго 1 уровень комизма
+    "modes": 3,       # 1-3 жанровых режима
+    "archetype": 2,   # 1-й = ★ Основной, 2-й = запасной alt
+    "age": 2,         # 1-2 соседних возраста
+    "register": 1,    # 0-1 социальный регистр
+    "timbre": 2,      # 0-2 физических тембра
     "mass": 1,        # 1 масса голоса
     "brightness": 1,  # 1 уровень яркости
-    "features": 3,    # До 3 фактур/подач
+    "speech": 1,      # 0-1 дефект/особенность речи
 }
-VOICE_CUSTOM_TAGS_LIMIT = 6
+VOICE_CUSTOM_TAGS_LIMIT = 3
 _TAG_TO_BUCKET = {
     t: ("archetype" if g.get("layer") == "archetype" else gid)
     for gid, g in VOICE_TAG_GROUPS.items()
@@ -294,9 +374,26 @@ def pitch_band(gender: str, f0: int) -> str:
         return "средний"
     if gender == "female":
         return "низкий" if hz < 185 else ("средний" if hz < 230 else "высокий")
-    if gender == "child":
-        return "средний" if hz < 190 else "высокий"
+    if gender == "neutral":
+        return "низкий" if hz < 130 else ("средний" if hz < 200 else "высокий")
     return "низкий" if hz < 110 else ("средний" if hz < 150 else "высокий")
+
+
+def tempo_band(ref_text: str, dur_s: float) -> str:
+    """Авто-темп голоса в слогах в секунду по ref_text и длительности клипа."""
+    try:
+        d = float(dur_s or 0.0)
+    except Exception:
+        d = 0.0
+    if d <= 0.5 or not ref_text:
+        return "средний"
+    vowels = sum(1 for ch in str(ref_text).lower() if ch in "аеёиоуыэюяaeiouy")
+    sps = vowels / d
+    if sps < 3.8:
+        return "медленный"
+    if sps > 5.3:
+        return "быстрый"
+    return "средний"
 
 
 def enforce_tag_limits(raw) -> list:
@@ -317,6 +414,11 @@ def enforce_tag_limits(raw) -> list:
             cur = counts.get(b, 0)
             if cur >= lim:
                 continue
+            if b == "age" and cur == 1:
+                prev_age = next((x for x in out if _TAG_TO_BUCKET.get(x) == "age"), None)
+                if prev_age in VOICE_AGE_TAGS and t in VOICE_AGE_TAGS:
+                    if abs(VOICE_AGE_TAGS.index(t) - VOICE_AGE_TAGS.index(prev_age)) > 1:
+                        continue
             counts[b] = cur + 1
             out.append(t)
     return out
@@ -347,7 +449,7 @@ def normalize_tags(raw) -> list:
 CUSTOM_VOICES_FILE = os.path.join(DATA_DIR, "custom_voices.json")
 VOICE_STUDIO_DIR = os.path.join(DATA_DIR, "voice_studio")
 
-_GENDER_RU = {"male": "мужской", "female": "женский", "child": "детский"}
+_GENDER_RU = {"male": "мужской", "female": "женский", "neutral": "нейтральный", "child": "детский"}
 
 
 def _pitch_word(gender: str, f0: int) -> str:
@@ -780,8 +882,13 @@ MOOD_BANKS = {
                                                    'отметил всё в списке.')},
 }
 # Какой образец брать, если образца этого настроения у голоса нет (по порядку; ничего не нашлось: основной образец)
-MOOD_FALLBACK = {"calm": ("calm",), "tense": ("tense", "calm"), "chase": ("chase", "battle"), "battle": ("battle",),
-                 "quiet": ("quiet", "calm")}
+MOOD_FALLBACK = {
+    "calm": ("calm", "joy"),
+    "tense": ("tense", "angry", "calm"),
+    "chase": ("chase", "battle", "angry"),
+    "battle": ("battle", "angry"),
+    "quiet": ("quiet", "whisper", "sad", "calm"),
+}
 MOOD_PAUSE_MS = {"calm": 800, "tense": 700, "chase": 550, "battle": 550, "quiet": 1000}  # после авторского абзаца
 MOOD_PAUSE_EASE_MS = 1200  # после погони или боя, когда дальше спокойно или тихо
 # Образцы под настроение как отдельные голоса для ноутбука («wh_commissar.calm»): в списки голосов веба и в
@@ -1054,8 +1161,65 @@ _DEFAULT_VOICE_TAGS = {
     "wh_sister": ["нейтральный", "реализм", "официозный", "воин / силовик", "безумец / фанатик", "зрелый", "средняя масса", "характерный", "грубый", "энергичный"],
     "wh_psyker": ["нейтральный", "синтетика / эфир", "реализм", "интеллигентный", "мистик", "безумец / фанатик", "зрелый", "лёгкий", "особый", "нервный", "слащавый"],
 }
+_V2_TO_V3_TIMBRE = {
+    "бархатный": "мягкий",
+    "мягкий": "мягкий",
+    "звонкий": "звонкий",
+    "писклявый": "гнусавый",
+    "хриплый": "хриплый",
+    "скрипучий": "скрипучий",
+    "грубый": "грубый",
+    "спокойный": "ровный",
+}
+
+
+def convert_v2_tags_to_v3(tags_list: list) -> list:
+    """Конвертирует список тегов v2 (аура/режим/регистр/архетип/возраст/масса/яркость/features) в чистый v3."""
+    if not tags_list:
+        return []
+    src = [str(x or "").strip().lower() for x in tags_list if str(x or "").strip()]
+    v3_all = set(VOICE_TAGS)
+    # Если уже есть явные v3 comedy-теги или все теги уже в v3, просто нормализуем с лимитами
+    out = []
+    has_pol = False
+    has_com = False
+    for t in src:
+        if t == "комичный":
+            if not has_com:
+                out.append("только комедия")
+                has_com = True
+            continue
+        if t == "гротеск / сказка":
+            out.append("сказка / гротеск")
+            continue
+        if t in VOICE_POLARITY_TAGS:
+            has_pol = True
+            out.append(t)
+            continue
+        if t in VOICE_COMEDY_TAGS:
+            has_com = True
+            out.append(t)
+            continue
+        if t in v3_all:
+            out.append(t)
+            continue
+        if t in _V2_TO_V3_TIMBRE:
+            out.append(_V2_TO_V3_TIMBRE[t])
+            continue
+        # Манеры/состояния (пьяный, под кайфом, ехидный, надменный, нервный, уставший, слащавый, энергичный) -> notes
+        if t in ("пьяный", "под кайфом", "ехидный", "надменный", "нервный", "уставший", "слащавый"):
+            out.append(t)
+        elif t not in ("энергичный", "добрый"):
+            out.append(t)
+    if not has_pol:
+        out.insert(0, "нейтральный")
+    if not has_com:
+        out.append("комизм допустим" if "сказка / гротеск" in out else "без комедии")
+    return enforce_tag_limits(out)
+
+
 for _vid, _info in VOICE_CATALOG.items():
-    _info["default_tags"] = enforce_tag_limits(_DEFAULT_VOICE_TAGS.get(_vid, []))
+    _info["default_tags"] = convert_v2_tags_to_v3(_DEFAULT_VOICE_TAGS.get(_vid, []))
 
 _VOICE_META_CACHE = {"path": None, "mtime": None, "data": {}}
 
@@ -1127,7 +1291,15 @@ def save_voice_meta(vid: str, tags=None, desc=None, name=None) -> dict:
     if tags is not None:
         rec["tags"] = enforce_tag_limits(tags)
     if desc is not None:
-        rec["desc"] = str(desc).strip()[:400]
+        clean_desc = str(desc).strip()[:400]
+        if not clean_desc and tags is not None:
+            info_v = VOICE_CATALOG[vid]
+            clean_desc = build_voice_desc(
+                info_v.get("gender", "male"),
+                rec["tags"],
+                f0=int(info_v.get("f0") or 0),
+            )
+        rec["desc"] = clean_desc
         VOICE_CATALOG[vid]["desc"] = rec["desc"]
     if name is not None and str(name).strip():
         rec["name"] = str(name).strip()[:80]
@@ -1151,6 +1323,18 @@ def save_voice_meta(vid: str, tags=None, desc=None, name=None) -> dict:
             if name is not None and str(name).strip():
                 cdata[vid]["name"] = rec["name"]
             _write_custom_voices_raw(cdata)
+    try:
+        from src import voices as _v3
+        cur_v3 = _v3.v3_from_catalog(vid, freeze_legacy=True)
+        existing_v3 = _v3.get_voice_v3(vid)
+        if isinstance(existing_v3, dict) and existing_v3.get("takes"):
+            cur_v3["takes"] = existing_v3["takes"]
+            cur_v3["primary_take"] = existing_v3.get("primary_take") or "neutral"
+            if "narrator_ok" in existing_v3:
+                cur_v3["narrator_ok"] = bool(existing_v3["narrator_ok"])
+        _v3.save_voice_v3(cur_v3)
+    except Exception:
+        pass
     return {
         "voice": vid,
         "tags": get_voice_tags(vid),
@@ -1206,8 +1390,9 @@ def load_custom_voices(force: bool = False) -> dict:
         ref_text = str(entry.get("ref_text") or "").strip()
         if not wav_name or not ref_text:
             continue
-        gender = entry.get("gender") if entry.get("gender") in ("male", "female", "child") else "male"
-        f0 = int(entry.get("f0") or (120 if gender == "male" else (240 if gender == "child" else 210)))
+        raw_g = entry.get("gender")
+        gender = raw_g if raw_g in ("male", "female", "neutral") else ("neutral" if raw_g == "child" else "male")
+        f0 = int(entry.get("f0") or (120 if gender == "male" else (210 if gender == "female" else 170)))
         desc = str(entry.get("desc") or "Пользовательский голос из аудиокниги").strip()
         fb_g = "male" if gender == "male" else "female"
         fallback = str(entry.get("fallback") or ("eugene" if fb_g == "male" else "baya"))
@@ -1228,7 +1413,7 @@ def load_custom_voices(force: bool = False) -> dict:
         )
         v_entry["subgroup"] = sg
         v_entry["default_roles"] = [r for r in (entry.get("default_roles") or []) if r in VOICE_ROLES]
-        v_entry["default_tags"] = normalize_tags(entry.get("tags"))
+        v_entry["default_tags"] = convert_v2_tags_to_v3(entry.get("tags"))
         VOICE_CATALOG[vid] = v_entry
         valid_ids.add(vid)
 
@@ -1240,33 +1425,38 @@ def load_custom_voices(force: bool = False) -> dict:
     return {vid: VOICE_CATALOG[vid] for vid in sorted(valid_ids)}
 
 
-def build_voice_desc(gender: str, tags: list, source_name: str = "", f0: int = 0) -> str:
-    """Автоматически собирает v2-описание голоса из пола, авто-высоты F0 и выбранных осей."""
+def build_voice_desc(gender: str, tags: list, source_name: str = "", f0: int = 0, tempo: str = "") -> str:
+    """Автоматически собирает v3-описание голоса из пола, авто-высоты F0, темпа и осей."""
     clean = enforce_tag_limits(tags)
-    g_label = {"female": "Женский", "child": "Детский"}.get(gender, "Мужской")
+    g_label = {"female": "Женский", "neutral": "Нейтральный", "child": "Детский"}.get(gender, "Мужской")
     p_band = pitch_band(gender, f0) if f0 else ""
-    head = f"{g_label} ({p_band})" if p_band else g_label
+    head_bits = [x for x in (p_band, tempo) if x]
+    head = f"{g_label} ({', '.join(head_bits)})" if head_bits else g_label
     if not clean:
         return f"Пользовательский голос ({source_name})" if source_name else f"{head} голос из аудиокниги"
-    aura_s = set(VOICE_POLARITY_TAGS)
+    pol_s = set(VOICE_POLARITY_TAGS)
+    com_s = set(VOICE_COMEDY_TAGS)
     mode_s = set(VOICE_MODE_TAGS)
     reg_s = set(VOICE_REGISTER_TAGS)
     arch_s = set(VOICE_ARCHETYPE_TAGS)
     age_s = set(VOICE_AGE_TAGS)
+    tim_s = set(VOICE_TIMBRE_TAGS)
     mass_s = set(VOICE_MASS_TAGS)
     br_s = set(VOICE_BRIGHTNESS_TAGS)
-    feat_s = set(VOICE_FEATURE_TAGS)
-    aura = [t for t in clean if t in aura_s]
+    sp_s = set(VOICE_SPEECH_TAGS)
+    known = pol_s | com_s | mode_s | reg_s | arch_s | age_s | tim_s | mass_s | br_s | sp_s
+    pol = [t for t in clean if t in pol_s]
+    com = [t for t in clean if t in com_s and t != "без комедии"]
     reg = [t for t in clean if t in reg_s]
     arch = [t for t in clean if t in arch_s]
     age = [t for t in clean if t in age_s]
+    tim = [t for t in clean if t in tim_s]
     mass = [t for t in clean if t in mass_s]
     br = [t for t in clean if t in br_s]
-    feat = [t for t in clean if t in feat_s]
-    known = aura_s | mode_s | reg_s | arch_s | age_s | mass_s | br_s | feat_s
+    sp = [t for t in clean if t in sp_s]
     custom = [t for t in clean if t not in known]
     parts = [head]
-    meta = aura + age + mass + br
+    meta = pol + com + age + mass + br
     if meta:
         parts.append(", ".join(meta))
     if reg:
@@ -1274,8 +1464,8 @@ def build_voice_desc(gender: str, tags: list, source_name: str = "", f0: int = 0
     if arch:
         arch_txt = "★ " + arch[0] + ((", " + ", ".join(arch[1:])) if len(arch) > 1 else "")
         parts.append("амплуа: " + arch_txt)
-    if feat:
-        parts.append("подача: " + ", ".join(feat))
+    if tim or sp:
+        parts.append("тембр: " + ", ".join(tim + sp))
     if custom:
         parts.append("метки: " + ", ".join(custom))
     return "; ".join(parts)
@@ -1296,7 +1486,14 @@ def register_custom_voice(spec: dict) -> dict:
         raise ValueError("Укажи название голоса")
     if not ref_wav or not ref_text:
         raise ValueError("Нужны файл образца и его точный текст")
-    gender = spec.get("gender") if spec.get("gender") in ("male", "female", "child") else "male"
+    raw_g = spec.get("gender")
+    extra_tags = list(spec.get("tags") or [])
+    if raw_g == "child":
+        gender = "neutral"
+        if "ребёнок" not in extra_tags:
+            extra_tags.append("ребёнок")
+    else:
+        gender = raw_g if raw_g in ("male", "female", "neutral") else "male"
     fb_gender = "male" if gender == "male" else "female"
     subgroup = spec.get("subgroup") if spec.get("subgroup") in VOICE_SUBGROUPS else "custom"
     engine_mode = "espeech" if spec.get("engine_mode") == "espeech" else "qwen"
@@ -1304,7 +1501,7 @@ def register_custom_voice(spec: dict) -> dict:
     fallback = str(spec.get("fallback") or ("eugene" if fb_gender == "male" else "baya"))
     if fallback not in _BUILTIN_VOICE_IDS or VOICE_CATALOG[fallback].get("gender") != fb_gender:
         fallback = "eugene" if fb_gender == "male" else "baya"
-    f0_val = int(spec.get("f0") or (120 if gender == "male" else (240 if gender == "child" else 210)))
+    f0_val = int(spec.get("f0") or (120 if gender == "male" else (210 if gender == "female" else 170)))
 
     rec = {
         "name": name,
@@ -1318,17 +1515,30 @@ def register_custom_voice(spec: dict) -> dict:
         "desc": (
             str(spec.get("desc") or "").strip()
             if str(spec.get("desc") or "").strip() and not str(spec.get("desc") or "").strip().startswith("Пользовательский голос")
-            else build_voice_desc(gender, enforce_tag_limits(spec.get("tags")), source_name=str(spec.get("source_name") or "").strip(), f0=f0_val)
+            else build_voice_desc(gender, enforce_tag_limits(extra_tags), source_name=str(spec.get("source_name") or "").strip(), f0=f0_val)
         ),
         "sample_text": str(spec.get("sample_text") or ref_text[:160]).strip(),
         "default_roles": roles,
-        "tags": enforce_tag_limits(spec.get("tags")),
+        "tags": enforce_tag_limits(extra_tags),
     }
     data = _read_custom_voices_raw()
     data[vid] = rec
     _write_custom_voices_raw(data)
     load_custom_voices(force=True)
     save_voice_roles(vid, roles)
+    try:
+        from src import voices as _v3
+        v3_rec = _v3.v3_from_catalog(vid, VOICE_CATALOG[vid], freeze_legacy=False)
+        if spec.get("narrator_ok") is not None:
+            v3_rec["narrator_ok"] = bool(spec.get("narrator_ok"))
+        emo = str(spec.get("emotion") or "neutral").strip().lower()
+        if emo in TAKE_MOODS and v3_rec.get("takes"):
+            v3_rec["takes"][0]["emotion"] = emo
+            v3_rec["takes"][0]["id"] = emo
+            v3_rec["primary_take"] = emo
+        _v3.save_voice_v3(v3_rec)
+    except Exception:
+        pass
     return {"id": vid, "entry": VOICE_CATALOG[vid]}
 
 
@@ -1371,6 +1581,26 @@ def delete_custom_voice(vid: str) -> dict:
             _VOICE_ROLES_CACHE.update(path=None, mtime=None, data={})
         except OSError:
             pass
+    try:
+        from src import voices as _v3
+        old_v3 = _v3.get_voice_v3(vid)
+        base_ref = os.path.abspath(VOICES_REF_DIR)
+        if isinstance(old_v3, dict):
+            for tk in old_v3.get("takes") or []:
+                tw = os.path.basename(str(tk.get("wav") or ""))
+                if tw.startswith(f"custom_{vid}"):
+                    tp = os.path.abspath(os.path.join(base_ref, tw))
+                    if os.path.dirname(tp) == base_ref and os.path.exists(tp):
+                        try:
+                            os.remove(tp)
+                        except OSError:
+                            pass
+        _v3.delete_voice_v3(vid)
+    except Exception:
+        pass
+    MOOD_BANKS.pop(vid, None)
+    for _mk in [k for k in list(MOOD_VOICES.keys()) if k.startswith(f"{vid}.")]:
+        MOOD_VOICES.pop(_mk, None)
     load_custom_voices(force=True)
     return {"ok": True, "voice_id": vid}
 
@@ -1616,3 +1846,54 @@ os.makedirs(VOICE_STUDIO_DIR, exist_ok=True)
 os.makedirs(VOICES_REF_DIR, exist_ok=True)
 load_custom_voices()
 
+
+def sync_v3_takes_to_moods() -> int:
+    """Подгружает дополнительные эмоциональные takes из data/voices/*.json в MOOD_BANKS и MOOD_VOICES."""
+    import json as _json
+    if not os.path.isdir(VOICES_V3_DIR):
+        return 0
+    added = 0
+    for fn in sorted(os.listdir(VOICES_V3_DIR)):
+        if not fn.endswith(".json"):
+            continue
+        p = os.path.join(VOICES_V3_DIR, fn)
+        try:
+            rec = _json.load(open(p, "r", encoding="utf-8"))
+        except Exception:
+            continue
+        vid = str(rec.get("id") or "").strip()
+        if not vid or vid not in VOICE_CATALOG:
+            continue
+        primary_id = str(rec.get("primary_take") or "neutral")
+        takes = rec.get("takes") or []
+        for tk in takes:
+            if not isinstance(tk, dict):
+                continue
+            tid = str(tk.get("id") or "").strip()
+            mood = str(tk.get("emotion") or tk.get("mood") or "").strip()
+            wav = str(tk.get("wav") or "").strip()
+            rtxt = str(tk.get("ref_text") or "").strip()
+            if not tid or tid == primary_id or not wav or not rtxt or tk.get("status") == "rejected":
+                continue
+            wav_path = wav if os.path.isabs(wav) else os.path.join(VOICES_REF_DIR, os.path.basename(wav))
+            if not os.path.isfile(wav_path):
+                continue
+            bank = MOOD_BANKS.setdefault(vid, {})
+            key = tid if tid in ("calm", "tense", "chase", "battle", "quiet") else mood
+            if key and key not in bank:
+                bank[key] = (os.path.basename(wav_path), rtxt)
+                mv_key = f"{vid}.{key}"
+                if mv_key not in MOOD_VOICES:
+                    MOOD_VOICES[mv_key] = dict(
+                        VOICE_CATALOG[vid],
+                        ref_wav=wav_path,
+                        ref_text=rtxt,
+                        mood_of=vid,
+                        mood=key,
+                        subgroup=VOICE_CATALOG[vid].get("subgroup"),
+                    )
+                    added += 1
+    return added
+
+
+sync_v3_takes_to_moods()

@@ -704,21 +704,18 @@ HTML_TEMPLATE = """
                         <td class="num">{{ c.count }}</td>
                         <td>
                             <div class="cast-voice">
+                            {% set _cv = voices.get(c.voice, {}) %}
                             <select class="casting-select char-cast-select"
                                     data-row-id="cast-{{ loop.index0 }}"
                                     data-char="{{ c.name }}"
                                     data-label="{{ 'Рассказчик' if c.name == 'narrator' else c.name }}"
                                     data-voice="{{ c.voice }}"
+                                    data-hydrated="0"
+                                    onmousedown="hydrateCastSelect(this)"
+                                    onfocus="hydrateCastSelect(this)"
+                                    onblur="dehydrateCastSelect(this)"
                                     onchange="onCastVoiceChange(this)">
-                                {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
-                                <optgroup label="{{ sginfo.name }}" data-sg="{{ sgid }}">
-                                    {% for vid, info in subgroup_voices[sgid] %}
-                                    <option value="{{ vid }}" {{ 'selected' if c.voice == vid }}>
-                                        {{ '👨' if info.gender == 'male' else '👩' }} {{ info.name }}, {{ info.pitch }}
-                                    </option>
-                                    {% endfor %}
-                                </optgroup>
-                                {% endfor %}
+                                <option value="{{ c.voice }}" selected>{{ '👨' if _cv.get('gender') == 'male' else ('👩' if _cv.get('gender') == 'female' else '⚪') }} {{ _cv.get('name', c.voice) }}, {{ _cv.get('pitch', '') }}</option>
                             </select>
                             <button type="button" class="btn-play cast-play" onclick="playCastSample(this)"
                                     title="Послушать эталонный образец голоса" aria-label="Послушать образец голоса">▶</button>
@@ -777,14 +774,14 @@ HTML_TEMPLATE = """
                                 <td class="idx">{{ loop.index }}</td>
                                 <td class="{{ 'spk-narr' if item.type == 'narrator' else 'spk-char' }}">{{ item.speaker or 'Рассказчик' }}</td>
                                 <td>
-                                    <select class="casting-select small" onchange="updateLineVoice(this, this.value)">
-                                        {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
-                                        <optgroup label="{{ sginfo.name }}" data-sg="{{ sgid }}">
-                                            {% for vid, info in subgroup_voices[sgid] %}
-                                            <option value="{{ vid }}" {{ 'selected' if item.voice == vid }}>{{ info.name }}</option>
-                                            {% endfor %}
-                                        </optgroup>
-                                        {% endfor %}
+                                    <select class="casting-select small line-voice-select"
+                                            data-voice="{{ item.voice }}"
+                                            data-hydrated="0"
+                                            onmousedown="hydrateLineVoiceSelect(this)"
+                                            onfocus="hydrateLineVoiceSelect(this)"
+                                            onblur="dehydrateLineVoiceSelect(this)"
+                                            onchange="this.dataset.voice=this.value; updateLineVoice(this, this.value)">
+                                        <option value="{{ item.voice }}" selected>{{ voices.get(item.voice, {}).get('name', item.voice) }}</option>
                                     </select>
                                 </td>
                                 {% if moods %}<td>{% if item.type != 'chapter_title' %}
@@ -921,34 +918,7 @@ HTML_TEMPLATE = """
                             {% set ns_ap = namespace(done=False) %}{% for tg in cur_tags %}{% if not ns_ap.done and tg in voice_arch_tags %}{% set ns_ap.done = True %}<span class="badge-tag primary-arch" title="Основной архетип: {{ voice_tag_hints.get(tg, '') }}">★ {{ tg }}</span>{% else %}<span class="badge-tag" title="{{ voice_tag_hints.get(tg, '') }}">{{ tg }}</span>{% endif %}{% endfor %}
                             <button type="button" class="btn-action-small" style="font-size:10.5px;padding:1px 7px;" onclick="toggleVoiceMetaEdit('{{ vid }}')">&#127991; Теги / описание</button>
                         </div>
-                        <div class="voice-meta-edit" id="meta-edit-{{ vid }}" style="display:none;margin-top:6px;padding:8px;border:1px solid var(--line-dim);border-radius:4px;background:rgba(0,0,0,0.22);">
-                            <input type="text" class="field" style="width:100%;font-size:11.5px;margin-bottom:6px;" id="meta-desc-{{ vid }}" value="{{ info.desc }}" data-orig-desc="{{ info.desc }}" placeholder="Описание для режиссёра кастинга (оставь прежним или пустым для автообновления)">
-                            {% set ns_layer = namespace(prev='', first_arch=None) %}
-                            {% for _t in cur_tags %}{% if ns_layer.first_arch is none and _t in voice_arch_tags %}{% set ns_layer.first_arch = _t %}{% endif %}{% endfor %}
-                            {% for tgid, tginfo in voice_tag_groups.items() %}
-                            {% set cur_layer = tginfo.get('layer', 'archetype') %}
-                            {% set cur_bucket = 'archetype' if cur_layer == 'archetype' else tgid %}
-                            {% set help_key = 'archetype' if cur_layer == 'archetype' else tgid %}
-                            {% if cur_layer != ns_layer.prev %}
-                            {% set ns_layer.prev = cur_layer %}
-                            {% set ah = voice_axis_help.get(help_key) %}
-                            {% set sec_title = {'polarity': '1 · Полярность / характер', 'comedy': '2 · Комизм (отдельно от полярности)', 'modes': '3 · Жанровый режим', 'archetype': '4 · Архетип 4×4 (1-й = ★ Основной, до 1 запасного)', 'age': '5 · Возраст (1-2 соседних)', 'register': '6 · Регистр речи (0-1)', 'timbre': '7 · Физика тембра (0-2)', 'mass': '8 · Масса голоса', 'brightness': '9 · Яркость / заметность', 'speech': '10 · Особенности речи (0-1)'}.get(cur_layer, tginfo.name) %}
-                            <div class="tag-layer-sep">{{ sec_title }} <span class="tag-counter" data-counter="{{ cur_bucket }}">0 / {{ voice_tag_limits[cur_bucket] }}</span>{% if ah %}<button type="button" class="help-toggle" title="Подсказка по категории" onclick="toggleMetaHelp(this, '{{ help_key }}')">?</button>{% endif %}{% if cur_layer == 'archetype' %}<span class="hint meta-limit-warn" style="color:var(--amber);margin-left:8px;text-transform:none;letter-spacing:0;"></span>{% endif %}</div>
-                            {% if ah %}<div class="axis-help-box" data-help-for="{{ help_key }}"><ul>{% for it in ah %}<li>{{ it }}</li>{% endfor %}</ul></div>{% endif %}
-                            {% endif %}
-                            <div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px;">
-                                {% if cur_layer == 'archetype' %}<span class="roles-label" style="min-width:165px;">{{ tginfo.name }}:</span>{% endif %}
-                                {% for tg in tginfo.tags %}
-                                <button type="button" class="role-chip meta-tag-chip {{ 'on' if tg in cur_tags }} {{ 'is-primary' if (cur_layer == 'archetype' and tg == ns_layer.first_arch) }}" data-vid="{{ vid }}" data-tag="{{ tg }}" data-bucket="{{ cur_bucket }}"{% if cur_layer == 'archetype' and tg == ns_layer.first_arch %} data-pick-order="0"{% endif %} title="{{ voice_tag_hints.get(tg, '') }}" onclick="toggleMetaTag(this)">{{ tg }}</button>
-                                {% endfor %}
-                            </div>
-                            {% endfor %}
-                            <div class="row" style="gap:6px;margin-top:6px;">
-                                <input type="text" class="field" style="flex:1;font-size:11.5px;" id="meta-custom-tags-{{ vid }}" value="{{ cur_tags|reject('in', all_preset_tags)|join(', ') }}" placeholder="Свои теги через запятую">
-                                <button type="button" class="btn-action-small" onclick="saveVoiceMeta('{{ vid }}')">Сохранить</button>
-                                <span class="hint" id="meta-msg-{{ vid }}"></span>
-                            </div>
-                        </div>
+                        <div class="voice-meta-edit" id="meta-edit-{{ vid }}" style="display:none;margin-top:6px;padding:8px;border:1px solid var(--line-dim);border-radius:4px;background:rgba(0,0,0,0.22);"></div>
                         <div class="voice-roles-row" id="roles-{{ vid }}">
                             <span class="roles-label">Допуск автокастинга:</span>
                             {% set cur_roles = voice_roles_map.get(vid, []) %}
@@ -1146,7 +1116,7 @@ HTML_TEMPLATE = """
             resize();
             window.addEventListener('resize', resize);
             if (still) { for (let k = 0; k < 60; k++) frame(); return; }
-            setInterval(() => { if (!document.hidden) frame(); }, 90);
+            setInterval(() => { if (!document.hidden && document.hasFocus()) frame(); }, 150);
         })();
 
         // Состояние сервера в шапке
@@ -1774,6 +1744,126 @@ HTML_TEMPLATE = """
             wrap.innerHTML = parts.join('');
         }
 
+        const _VOICE_BY_ID = {};
+        VOICE_CATALOG_GROUPS.forEach(sg => {
+            sg.voices.forEach(v => { _VOICE_BY_ID[v.id] = Object.assign({ sgId: sg.id, sgName: sg.name }, v); });
+        });
+
+        function formatCastOptionLabel(v, others, sgOn, isSel) {
+            const gIcon = v.gender === 'male' ? '👨 ' : (v.gender === 'female' ? '👩 ' : '⚪ ');
+            const base = gIcon + v.name + ', ' + v.pitch;
+            if (others && others.length > 0) {
+                const names = others.length <= 2
+                    ? others.map(o => o.label).join(', ')
+                    : others[0].label + ' +' + (others.length - 1);
+                return '● ' + base + ' [занят: ' + names + ']';
+            }
+            if (!sgOn && isSel) return base + ' [группа скрыта]';
+            return base;
+        }
+
+        function renderSingleCastOption(sel, curVid, myOthers) {
+            const v = _VOICE_BY_ID[curVid];
+            const opt = document.createElement('option');
+            opt.value = curVid;
+            opt.selected = true;
+            if (v) {
+                opt.textContent = formatCastOptionLabel(v, myOthers, isSubgroupEnabled(v.sgId), true);
+            } else {
+                opt.textContent = curVid;
+            }
+            sel.innerHTML = '';
+            sel.appendChild(opt);
+            sel.value = curVid;
+            sel.dataset.hydrated = '0';
+        }
+
+        function hydrateCastSelect(sel, force) {
+            if (!sel || (!force && sel.dataset.hydrated === '1')) return;
+            const myRowId = sel.dataset.rowId;
+            const curVid = sel.dataset.voice || sel.value;
+            const usageMap = window._lastCastUsageMap || buildUsageMap(Array.from(document.querySelectorAll('.char-cast-select')));
+            const frag = document.createDocumentFragment();
+            VOICE_CATALOG_GROUPS.forEach(sg => {
+                const sgOn = isSubgroupEnabled(sg.id);
+                const opts = [];
+                sg.voices.forEach(v => {
+                    const isSel = (v.id === curVid);
+                    const others = (usageMap[v.id] || []).filter(o => o.rowId !== myRowId);
+                    if (!sgOn && !isSel) return;
+                    if (hideUsedVoices && others.length > 0 && !isSel) return;
+                    const opt = document.createElement('option');
+                    opt.value = v.id;
+                    if (isSel) opt.selected = true;
+                    opt.textContent = formatCastOptionLabel(v, others, sgOn, isSel);
+                    opts.push(opt);
+                });
+                if (opts.length > 0) {
+                    const og = document.createElement('optgroup');
+                    og.label = sg.name;
+                    opts.forEach(o => og.appendChild(o));
+                    frag.appendChild(og);
+                }
+            });
+            sel.innerHTML = '';
+            sel.appendChild(frag);
+            sel.value = curVid;
+            sel.dataset.hydrated = '1';
+        }
+
+        function dehydrateCastSelect(sel) {
+            if (!sel || sel.dataset.hydrated !== '1') return;
+            const curVid = sel.value || sel.dataset.voice;
+            sel.dataset.voice = curVid;
+            const usageMap = window._lastCastUsageMap || {};
+            const myOthers = (usageMap[curVid] || []).filter(o => o.rowId !== sel.dataset.rowId);
+            renderSingleCastOption(sel, curVid, myOthers);
+        }
+
+        function hydrateLineVoiceSelect(sel) {
+            if (!sel || sel.dataset.hydrated === '1') return;
+            const curVid = sel.dataset.voice || sel.value;
+            const frag = document.createDocumentFragment();
+            VOICE_CATALOG_GROUPS.forEach(sg => {
+                const sgOn = isSubgroupEnabled(sg.id);
+                const opts = [];
+                sg.voices.forEach(v => {
+                    const isSel = (v.id === curVid);
+                    if (!sgOn && !isSel) return;
+                    const opt = document.createElement('option');
+                    opt.value = v.id;
+                    if (isSel) opt.selected = true;
+                    opt.textContent = v.name;
+                    opts.push(opt);
+                });
+                if (opts.length > 0) {
+                    const og = document.createElement('optgroup');
+                    og.label = sg.name;
+                    opts.forEach(o => og.appendChild(o));
+                    frag.appendChild(og);
+                }
+            });
+            sel.innerHTML = '';
+            sel.appendChild(frag);
+            sel.value = curVid;
+            sel.dataset.hydrated = '1';
+        }
+
+        function dehydrateLineVoiceSelect(sel) {
+            if (!sel || sel.dataset.hydrated !== '1') return;
+            const curVid = sel.value || sel.dataset.voice;
+            sel.dataset.voice = curVid;
+            const v = _VOICE_BY_ID[curVid];
+            const opt = document.createElement('option');
+            opt.value = curVid;
+            opt.selected = true;
+            opt.textContent = v ? v.name : curVid;
+            sel.innerHTML = '';
+            sel.appendChild(opt);
+            sel.value = curVid;
+            sel.dataset.hydrated = '0';
+        }
+
         function refreshCastingUI() {
             const castSelects = Array.from(document.querySelectorAll('.char-cast-select'));
             const usageMap = buildUsageMap(castSelects);
@@ -1797,47 +1887,18 @@ HTML_TEMPLATE = """
                 }
             }
 
-            // Пересборка optgroup/option в каждом select через DocumentFragment
+            window._lastCastUsageMap = usageMap;
+
+            // Ленивая сборка option: неактивные select держат ровно 1 текущий <option> (экономит ~21 000 DOM-узлов!)
             castSelects.forEach(sel => {
                 const myRowId = sel.dataset.rowId;
                 const curVid = sel.dataset.voice || sel.value;
-                const frag = document.createDocumentFragment();
-                VOICE_CATALOG_GROUPS.forEach(sg => {
-                    const sgOn = isSubgroupEnabled(sg.id);
-                    const opts = [];
-                    sg.voices.forEach(v => {
-                        const isSel = (v.id === curVid);
-                        const others = (usageMap[v.id] || []).filter(o => o.rowId !== myRowId);
-                        if (!sgOn && !isSel) return;
-                        if (hideUsedVoices && others.length > 0 && !isSel) return;
-                        const opt = document.createElement('option');
-                        opt.value = v.id;
-                        if (isSel) opt.selected = true;
-                        const base = (v.gender === 'male' ? '👨 ' : '👩 ') + v.name + ', ' + v.pitch;
-                        if (others.length > 0) {
-                            const names = others.length <= 2
-                                ? others.map(o => o.label).join(', ')
-                                : others[0].label + ' +' + (others.length - 1);
-                            opt.textContent = '● ' + base + ' [занят: ' + names + ']';
-                        } else if (!sgOn && isSel) {
-                            opt.textContent = base + ' [группа скрыта]';
-                        } else {
-                            opt.textContent = base;
-                        }
-                        opts.push(opt);
-                    });
-                    if (opts.length > 0) {
-                        const og = document.createElement('optgroup');
-                        og.label = sg.name;
-                        opts.forEach(o => og.appendChild(o));
-                        frag.appendChild(og);
-                    }
-                });
-                sel.innerHTML = '';
-                sel.appendChild(frag);
-                sel.value = curVid;
-
                 const myOthers = (usageMap[curVid] || []).filter(o => o.rowId !== myRowId);
+                if (document.activeElement === sel && sel.dataset.hydrated === '1') {
+                    hydrateCastSelect(sel, true);
+                } else {
+                    renderSingleCastOption(sel, curVid, myOthers);
+                }
                 sel.classList.toggle('is-dup', myOthers.length > 0);
                 const hadSaved = !!(sel.closest('td').querySelector('.cast-save-ok'));
                 renderDupWrap(sel, myOthers, hadSaved);
@@ -2210,6 +2271,11 @@ HTML_TEMPLATE = """
         const VOICE_TAG_LIMITS = {{ voice_tag_limits|tojson }};
         const VOICE_ARCH_TAGS = {{ voice_arch_tags|tojson }};
         const VOICE_AGE_ORDER = ['ребёнок', 'подросток', 'молодой', 'зрелый', 'пожилой', 'древний'];
+        const VOICE_TAG_GROUPS_LIST = {{ voice_tag_groups_js|tojson }};
+        const VOICE_TAG_HINTS = {{ voice_tag_hints|tojson }};
+        const VOICE_AXIS_HELP = {{ voice_axis_help|tojson }};
+        const ALL_PRESET_TAGS_SET = new Set({{ all_preset_tags|tojson }});
+        const VOICE_META_INIT = {{ voice_meta_init_js|tojson }};
 
         let _metaPickSeq = 1;
         function refreshMetaTagCounters(box) {
@@ -2281,10 +2347,75 @@ HTML_TEMPLATE = """
             btn.classList.toggle('open', opening);
         }
 
+        function _escAttr(s) {
+            return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function buildVoiceMetaEdit(vid) {
+            const meta = VOICE_META_INIT[vid] || { tags: [], desc: '' };
+            const curTags = Array.isArray(meta.tags) ? meta.tags : [];
+            const curSet = new Set(curTags);
+            const archSet = new Set(VOICE_ARCH_TAGS);
+            const firstArch = curTags.find(t => archSet.has(t)) || null;
+            const customTags = curTags.filter(t => !ALL_PRESET_TAGS_SET.has(t));
+            const SEC_TITLES = {
+                polarity: '1 · Полярность / характер',
+                comedy: '2 · Комизм (отдельно от полярности)',
+                modes: '3 · Жанровый режим',
+                archetype: '4 · Архетип 4×4 (1-й = ★ Основной, до 1 запасного)',
+                age: '5 · Возраст (1-2 соседних)',
+                register: '6 · Регистр речи (0-1)',
+                timbre: '7 · Физика тембра (0-2)',
+                mass: '8 · Масса голоса',
+                brightness: '9 · Яркость / заметность',
+                speech: '10 · Особенности речи (0-1)'
+            };
+            let html = '<input type="text" class="field" style="width:100%;font-size:11.5px;margin-bottom:6px;" id="meta-desc-' + _escAttr(vid) + '" value="' + _escAttr(meta.desc || '') + '" data-orig-desc="' + _escAttr(meta.desc || '') + '" placeholder="Описание для режиссёра кастинга (оставь прежним или пустым для автообновления)">';
+            let prevLayer = '';
+            VOICE_TAG_GROUPS_LIST.forEach(tg => {
+                const curLayer = tg.layer || 'archetype';
+                const curBucket = curLayer === 'archetype' ? 'archetype' : tg.id;
+                const helpKey = curLayer === 'archetype' ? 'archetype' : tg.id;
+                if (curLayer !== prevLayer) {
+                    prevLayer = curLayer;
+                    const ah = VOICE_AXIS_HELP[helpKey];
+                    const lim = VOICE_TAG_LIMITS[curBucket] || 99;
+                    html += '<div class="tag-layer-sep">' + _escAttr(SEC_TITLES[curLayer] || tg.name)
+                        + ' <span class="tag-counter" data-counter="' + _escAttr(curBucket) + '">0 / ' + lim + '</span>'
+                        + (Array.isArray(ah) && ah.length ? '<button type="button" class="help-toggle" title="Подсказка по категории" onclick="toggleMetaHelp(this, \\'' + _escAttr(helpKey) + '\\')">?</button>' : '')
+                        + (curLayer === 'archetype' ? '<span class="hint meta-limit-warn" style="color:var(--amber);margin-left:8px;text-transform:none;letter-spacing:0;"></span>' : '')
+                        + '</div>';
+                    if (Array.isArray(ah) && ah.length) {
+                        html += '<div class="axis-help-box" data-help-for="' + _escAttr(helpKey) + '"><ul>' + ah.map(it => '<li>' + _escAttr(it) + '</li>').join('') + '</ul></div>';
+                    }
+                }
+                html += '<div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px;">';
+                if (curLayer === 'archetype') {
+                    html += '<span class="roles-label" style="min-width:165px;">' + _escAttr(tg.name) + ':</span>';
+                }
+                tg.tags.forEach(t => {
+                    const isOn = curSet.has(t);
+                    const isPrim = (curLayer === 'archetype' && t === firstArch);
+                    html += '<button type="button" class="role-chip meta-tag-chip' + (isOn ? ' on' : '') + (isPrim ? ' is-primary' : '') + '" data-vid="' + _escAttr(vid) + '" data-tag="' + _escAttr(t) + '" data-bucket="' + _escAttr(curBucket) + '"' + (isPrim ? ' data-pick-order="0"' : '') + ' title="' + _escAttr(VOICE_TAG_HINTS[t] || '') + '" onclick="toggleMetaTag(this)">' + _escAttr(t) + '</button>';
+                });
+                html += '</div>';
+            });
+            html += '<div class="row" style="gap:6px;margin-top:6px;">'
+                + '<input type="text" class="field" style="flex:1;font-size:11.5px;" id="meta-custom-tags-' + _escAttr(vid) + '" value="' + _escAttr(customTags.join(', ')) + '" placeholder="Свои теги через запятую">'
+                + '<button type="button" class="btn-action-small" onclick="saveVoiceMeta(\\'' + _escAttr(vid) + '\\')">Сохранить</button>'
+                + '<span class="hint" id="meta-msg-' + _escAttr(vid) + '"></span>'
+                + '</div>';
+            return html;
+        }
+
         function toggleVoiceMetaEdit(vid) {
             const box = document.getElementById('meta-edit-' + vid);
             if (!box) return;
             const opening = (box.style.display === 'none' || !box.style.display);
+            if (opening && box.dataset.rendered !== '1') {
+                box.innerHTML = buildVoiceMetaEdit(vid);
+                box.dataset.rendered = '1';
+            }
             box.style.display = opening ? 'block' : 'none';
             if (opening) refreshMetaTagCounters(box);
         }
@@ -2315,6 +2446,7 @@ HTML_TEMPLATE = """
                 const descView = document.getElementById('voice-desc-' + vid);
                 if (descView && d.desc !== undefined) descView.textContent = d.desc;
                 if (descEl && d.desc !== undefined) { descEl.value = d.desc; descEl.dataset.origDesc = d.desc; }
+                VOICE_META_INIT[vid] = { tags: d.tags || [], desc: d.desc !== undefined ? d.desc : (VOICE_META_INIT[vid] ? VOICE_META_INIT[vid].desc : '') };
                 const tagsView = document.getElementById('voice-tags-view-' + vid);
                 if (tagsView) {
                     const escHtml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -2662,6 +2794,8 @@ def index():
         voice_roles=config.VOICE_ROLES,
         voice_roles_map=config.all_voice_roles(),
         voice_tag_groups=config.VOICE_TAG_GROUPS,
+        voice_tag_groups_js=[{"id": k, "layer": v.get("layer", "archetype"), "name": v["name"], "tags": list(v["tags"])} for k, v in config.VOICE_TAG_GROUPS.items()],
+        voice_meta_init_js={vid: {"tags": config.get_voice_tags(vid), "desc": info.get("desc", "")} for vid, info in config.VOICE_CATALOG.items()},
         voice_tag_hints=config.VOICE_TAG_HINTS,
         voice_tag_limits=config.VOICE_TAG_LIMITS,
         voice_axis_help=config.VOICE_AXIS_HELP,

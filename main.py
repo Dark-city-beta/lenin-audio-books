@@ -430,6 +430,23 @@ def run_pipeline(
         shutil.rmtree(run_dir, ignore_errors=True)
         fail(str(e))
 
+    try:
+        from src.tts_engine import prune_audio_cache
+        pruned = prune_audio_cache(
+            engine.cache_dir,
+            max_gb=getattr(config, "AUDIO_CACHE_MAX_GB", 30.0),
+            max_days=getattr(config, "AUDIO_CACHE_MAX_DAYS", 60),
+        )
+        if pruned["removed_fallback"] or pruned["removed_lru"]:
+            freed_mb = pruned["freed_bytes"] / (1024 ** 2)
+            print(
+                f"[Кэш] Очистка LRU: убрано fallback={pruned['removed_fallback']}, "
+                f"старых={pruned['removed_lru']} (освобождено {freed_mb:.1f} МБ)",
+                flush=True,
+            )
+    except Exception:
+        pass
+
     # Если после очистки текста озвучивать почти нечего, это сломанная книга, а не готовая аудиокнига
     speakable = sum(1 for e in script if e.get("text", "").strip() and e.get("type") != "chapter_title")
     if speakable >= 10 and len(generated_files) < 0.5 * speakable:

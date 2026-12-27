@@ -140,7 +140,8 @@ class Guard:
 
     @staticmethod
     def mark(cache_file: str, heard: str, drops: List[list]) -> None:
-        json.dump({"heard": heard, "drops": drops}, open(cache_file + ".asr", "w", encoding="utf-8"), ensure_ascii=False)
+        with open(cache_file + ".asr", "w", encoding="utf-8") as _af:
+            json.dump({"heard": heard, "drops": drops}, _af, ensure_ascii=False)
 
     def submit(self, item: Dict) -> None:
         self.q.put(item)

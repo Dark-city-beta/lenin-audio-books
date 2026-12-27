@@ -27,6 +27,8 @@ import gc
 import hashlib
 import io
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import re
 import sys
@@ -117,14 +119,25 @@ os.makedirs(VOICES, exist_ok=True)
 os.makedirs(LOGS, exist_ok=True)
 
 _log_lock = threading.Lock()
+_file_logger = logging.getLogger("espeech_server_file")
+_file_logger.setLevel(logging.INFO)
+_file_logger.propagate = False
+if not _file_logger.handlers:
+    _fh = RotatingFileHandler(
+        os.path.join(LOGS, "espeech_server.log"),
+        maxBytes=5 * 1024 * 1024,
+        backupCount=2,
+        encoding="utf-8",
+    )
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    _file_logger.addHandler(_fh)
 
 
 def log(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
     with _log_lock:
         print(line, flush=True)
-        with open(os.path.join(LOGS, "espeech_server.log"), "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        _file_logger.info(line)
 
 
 # ─── Модели ────────────────────────────────────────────────────────────
@@ -811,3 +824,4 @@ if __name__ == "__main__":
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     log(f"сервер ESpeech слушает http://{HOST}:{PORT}")
     srv.serve_forever()
+

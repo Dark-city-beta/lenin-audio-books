@@ -68,7 +68,8 @@ def _load(path: Optional[str]) -> Dict:
     if not path:
         return {}
     try:
-        return json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as _mf:
+            return json.load(_mf)
     except (OSError, ValueError):
         return {}
 

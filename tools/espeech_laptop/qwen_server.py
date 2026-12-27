@@ -35,6 +35,8 @@ import gc
 import hashlib
 import io
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import re
 import threading
@@ -77,14 +79,25 @@ VOW = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
 os.makedirs(LOGS, exist_ok=True)
 
 _log_lock = threading.Lock()
+_file_logger = logging.getLogger("qwen_server_file")
+_file_logger.setLevel(logging.INFO)
+_file_logger.propagate = False
+if not _file_logger.handlers:
+    _fh = RotatingFileHandler(
+        os.path.join(LOGS, "qwen_server.log"),
+        maxBytes=5 * 1024 * 1024,
+        backupCount=2,
+        encoding="utf-8",
+    )
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    _file_logger.addHandler(_fh)
 
 
 def log(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
     with _log_lock:
         print(line, flush=True)
-        with open(os.path.join(LOGS, "qwen_server.log"), "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        _file_logger.info(line)
 
 
 # ─── Видеокарта: один постоянный поток ─────────────────────────────────
@@ -182,17 +195,51 @@ def _vram_mib():
     return {"allocated": int(torch.cuda.memory_allocated() / 2**20), "reserved": int(torch.cuda.memory_reserved() / 2**20)}
 
 
+def _process_commit_gb() -> float:
+    """Текущий commit (PrivateUsage) этого процесса на Windows в ГБ."""
+    try:
+        class _PMC_EX(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_ulong),
+                ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            ]
+        pmc = _PMC_EX()
+        pmc.cb = ctypes.sizeof(pmc)
+        hproc = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+            return max(pmc.PrivateUsage, pmc.PagefileUsage) / (1024 ** 3)
+    except Exception:
+        pass
+    return 0.0
+
+
 def _idle_watchdog():
     while True:
         time.sleep(30)
         if _g.get("model") is not None and _last_activity > 0 and (time.time() - _last_activity) > IDLE_OFFLOAD_SEC:
             if _gpu_busy.acquire(blocking=False):
+                should_restart = False
                 try:
                     if _g.get("model") is not None and (time.time() - _last_activity) > IDLE_OFFLOAD_SEC:
                         if on_gpu(_unload_model):
-                            log(f"простой {IDLE_OFFLOAD_SEC // 60} мин: модель Qwen выгружена из VRAM ({_state['vram']})")
+                            commit_gb = _process_commit_gb()
+                            log(f"простой {IDLE_OFFLOAD_SEC // 60} мин: модель Qwen выгружена из VRAM ({_state['vram']}), commit={commit_gb:.2f} ГБ")
+                            if commit_gb > 2.5:
+                                log("сброс commit-арены Windows: мягкий перезапуск qwen_server через qwen_loop.cmd")
+                                should_restart = True
                 finally:
                     _gpu_busy.release()
+                if should_restart:
+                    os._exit(0)
 
 
 # ─── Текст ─────────────────────────────────────────────────────────────
@@ -460,3 +507,4 @@ if __name__ == "__main__":
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     log(f"сервер Qwen слушает http://{HOST}:{PORT} (ленивая загрузка в VRAM + выгрузка через {IDLE_OFFLOAD_SEC // 60} мин простоя)")
     srv.serve_forever()
+

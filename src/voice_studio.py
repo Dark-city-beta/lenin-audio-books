@@ -267,14 +267,14 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
         if max_min and max_min > 0:
             cmd += ["-t", str(max_min * 60.0)]
         cmd += ["-ac", "1", "-ar", "16000", wav_16k]
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, timeout=300)
 
         # 2. Whisper сегментация и текст
         _update_status(sid, 30, "Распознавание речи (Whisper)", "Запускаю faster-whisper на CPU...")
         asr_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_asr.py")
         r = subprocess.run(
             [config.ASR_PYTHON, asr_script, wav_16k, asr_json, config.ASR_MODEL, str(config.ASR_THREADS)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=1800,
         )
         if r.returncode != 0:
             raise RuntimeError(f"Whisper error: {(r.stderr or r.stdout)[-400:]}")
@@ -288,7 +288,7 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
 
         raw_pcm = subprocess.run(
             ["ffmpeg", "-v", "error", "-i", wav_16k, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
-            capture_output=True, check=True,
+            capture_output=True, check=True, timeout=180,
         ).stdout
         full_arr = np.frombuffer(raw_pcm, dtype=np.float32)
 
@@ -336,7 +336,7 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
                  "-i", source_path, "-ac", "1", "-ar", "48000", out_wav],
-                check=True,
+                check=True, timeout=60,
             )
             rec["id"] = cid
             rec["wav_name"] = f"{cid}.wav"
@@ -711,7 +711,8 @@ def test_clone_clip(sid: str, clip_id: str, ref_text: str, test_text: str, engin
         }
 
     engine_mode = "qwen" if engine_mode == "qwen" else "espeech"
-    wav_bytes = open(clip_path, "rb").read()
+    with open(clip_path, "rb") as _cf:
+        wav_bytes = _cf.read()
     vname = f"studio_{sid}_{clip_safe}_{engine_mode}"
     payload = {
         "name": vname,
@@ -789,7 +790,7 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
     dest_wav = os.path.join(config.VOICES_REF_DIR, dest_name)
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", clip_path, "-ac", "1", "-ar", "48000", dest_wav],
-        check=True,
+        check=True, timeout=60,
     )
 
     spec = {
@@ -830,7 +831,7 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
     sample_mp3 = os.path.join(config.VOICE_SAMPLES_DIR, f"{vid}.mp3")
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", sample_src, "-ac", "1", "-b:a", "96k", sample_mp3],
-        check=True,
+        check=True, timeout=60,
     )
     # Сохраняем отметку added_voice_id прямо в session.json, чтобы клип подсвечивался всегда
     sess_path = os.path.join(sdir, "session.json")
@@ -894,7 +895,8 @@ def test_clone_3_emotions(sid: str, clip_id: str, ref_text: str) -> Dict:
             "error": "Ноутбук Qwen/ESpeech сейчас не подключён. Подключи его на главной странице.",
         }
 
-    wav_bytes = open(clip_path, "rb").read()
+    with open(clip_path, "rb") as _cf:
+        wav_bytes = _cf.read()
     vname = f"studio_{sid}_{clip_safe}_qwen"
     payload = {
         "name": vname,
@@ -954,7 +956,7 @@ def add_take_to_voice(sid: str, clip_id: str, voice_id: str, emotion: str, ref_t
     dest_wav = os.path.join(config.VOICES_REF_DIR, dest_name)
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", clip_path, "-ac", "1", "-ar", "48000", dest_wav],
-        check=True,
+        check=True, timeout=60,
     )
 
     from src import voices as _v3

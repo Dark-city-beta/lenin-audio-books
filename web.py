@@ -3,6 +3,7 @@ import re
 import json
 
 
+import threading
 import time
 import urllib.request
 from flask import Flask, render_template_string, request, jsonify, send_file
@@ -1027,9 +1028,9 @@ HTML_TEMPLATE = """
             <div class="narrator-banner row spread">
                 <div>
                     📖 Основной голос рассказчика (авторский текст):
-                    <strong>{{ voices[narrator].name }} ({{ '👨 Мужской' if voices[narrator].gender == 'male' else '👩 Женский' }})</strong>
+                    <strong id="narratorBannerName">{{ voices[narrator].name }} ({{ '👨 Мужской' if voices[narrator].gender == 'male' else '👩 Женский' }})</strong>
                 </div>
-                <span class="badge-engine {{ voices[narrator].engine }}">{{ voice_groups[voices[narrator].group].name }}</span>
+                <span class="badge-engine {{ voices[narrator].engine }}" id="narratorBannerBadge">{{ voice_groups[voices[narrator].group].name }}</span>
             </div>
             <p class="hint" style="margin-bottom: 10px;">
                 Галочка: голос участвует в автоматической раздаче персонажам. Главным героям достаются самые непохожие голоса.
@@ -2447,6 +2448,21 @@ HTML_TEMPLATE = """
                             r.checked = (r.value === data.synth);
                         });
                     }
+                    if (data.narrator_switched && data.narrator) {
+                        const nbName = document.getElementById('narratorBannerName');
+                        const nbBadge = document.getElementById('narratorBannerBadge');
+                        if (nbName) {
+                            const gIcon = data.narrator_gender === 'female' ? '👩 Женский' : '👨 Мужской';
+                            nbName.textContent = (data.narrator_name || data.narrator) + ' (' + gIcon + ')';
+                        }
+                        if (nbBadge) {
+                            nbBadge.className = 'badge-engine ' + (data.narrator_engine || '');
+                            nbBadge.textContent = data.narrator_group_name || '';
+                        }
+                        document.querySelectorAll('.btn-narrator').forEach(b => b.classList.remove('active'));
+                        const activeBtn = document.getElementById('narrator-btn-' + data.narrator);
+                        if (activeBtn) activeBtn.classList.add('active');
+                    }
                     syncLiveQwenUI(!!data.live_qwen_only);
                     saveCastingFilterState();
                     syncFilterControlsUI();
@@ -3288,13 +3304,37 @@ HTML_TEMPLATE = """
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
 PERSISTED = ("file", "file_name", "narrator", "excluded", "disabled_subgroups", "export_format", "jingle_style", "speed", "analysis_mode",
              "analysis_job", "synth_job", "loaded_analysis", "import_note", "series", "universe", "synth", "live_qwen_only", "moods")
+_state_lock = threading.RLock()
+
+
+def _default_live_narrator() -> str:
+    """Живой Qwen-рассказчик по умолчанию, когда Silero заблокирован."""
+    if "wtc_narrator" in config.VOICE_CATALOG:
+        return "wtc_narrator"
+    for vid, info in config.VOICE_CATALOG.items():
+        if info.get("subgroup") == "narrators" and info.get("qwen"):
+            return vid
+    for vid, info in config.VOICE_CATALOG.items():
+        if info.get("qwen") and not info.get("rvc"):
+            return vid
+    return config.DEFAULT_NARRATOR_VOICE
 
 
 def save_state() -> None:
-    data = {k: (sorted(state[k]) if isinstance(state.get(k), set) else state.get(k)) for k in PERSISTED}
-    with open(STATE_FILE + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-    os.replace(STATE_FILE + ".tmp", STATE_FILE)
+    with _state_lock:
+        data = {k: (sorted(state[k]) if isinstance(state.get(k), set) else state.get(k)) for k in PERSISTED}
+        tmp = f"{STATE_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, STATE_FILE)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def load_state() -> None:
@@ -3318,6 +3358,8 @@ def load_state() -> None:
         state["live_qwen_only"] = {"silero", "silero_cis"}.issubset(state["disabled_subgroups"])
     if state.get("narrator") not in config.VOICE_CATALOG:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
+    if _is_silero_locked() and _is_silero_voice(state["narrator"]):
+        state["narrator"] = _default_live_narrator()
     if state.get("file") and os.path.exists(_script_path(state["file"])):
         _load_script_into_state(_script_path(state["file"]))
 
@@ -3916,8 +3958,20 @@ def stress_common_route():
 
 
 def _save_script() -> None:
-    with open(_script_path(state["file"]), "w", encoding="utf-8") as f:
-        json.dump(state["script"], f, ensure_ascii=False, indent=2)
+    with _state_lock:
+        path = _script_path(state["file"])
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state["script"], f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
 
 @app.route('/update_character_voice', methods=['POST'])
@@ -4352,6 +4406,7 @@ def toggle_subgroup(sgid):
 @app.route('/voice_preset/<preset_id>', methods=['POST'])
 def voice_preset(preset_id):
     body = _json_body()
+    narrator_switched = False
     if preset_id == "live_qwen":
         if body.get("toggle") and _is_silero_locked():
             state["live_qwen_only"] = False
@@ -4369,17 +4424,30 @@ def voice_preset(preset_id):
                     state["excluded"].difference_update(config.voices_in_subgroup(sgid))
             state["synth"] = "espeech"
             state["live_qwen_only"] = True
+            if _is_silero_voice(state.get("narrator", "")):
+                new_narr = _default_live_narrator()
+                if new_narr != state.get("narrator"):
+                    state["narrator"] = new_narr
+                    narrator_switched = True
     elif preset_id == "all_voices":
         state["live_qwen_only"] = False
         state["disabled_subgroups"].clear()
         state["excluded"].clear()
     else:
         return jsonify(ok=False, error="Неизвестный пресет голосов")
+    narr_id = state.get("narrator", config.DEFAULT_NARRATOR_VOICE)
+    narr_info = config.VOICE_CATALOG.get(narr_id, {})
     return jsonify(
         ok=True,
         preset=preset_id,
         synth=state.get("synth", "espeech"),
         live_qwen_only=_is_silero_locked(),
+        narrator=narr_id,
+        narrator_switched=narrator_switched,
+        narrator_name=narr_info.get("name", narr_id),
+        narrator_gender=narr_info.get("gender", "male"),
+        narrator_engine=narr_info.get("engine", ""),
+        narrator_group_name=config.VOICE_GROUPS.get(narr_info.get("group", ""), {}).get("name", ""),
         disabled_subgroups=sorted(state["disabled_subgroups"]),
         excluded=sorted(state["excluded"]),
     )

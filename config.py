@@ -6,7 +6,9 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.9.1"
+VERSION = "0.9.2"
+AUDIO_CACHE_MAX_GB = 30.0
+AUDIO_CACHE_MAX_DAYS = 60
 PROJECT_TITLE = "Lenin Audio Books"
 PROJECT_NAME = f"{PROJECT_TITLE} {VERSION}"
 
@@ -1868,7 +1870,8 @@ def sync_v3_takes_to_moods() -> int:
             continue
         p = os.path.join(VOICES_V3_DIR, fn)
         try:
-            rec = _json.load(open(p, "r", encoding="utf-8"))
+            with open(p, "r", encoding="utf-8") as _f:
+                rec = _json.load(_f)
         except Exception:
             continue
         vid = str(rec.get("id") or "").strip()

@@ -4,11 +4,10 @@
 """
 import os
 import re
-import secrets
 from flask import jsonify, render_template_string, request, send_file
 
 import config
-from src import espeech_link, voice_studio
+from src import voice_studio
 
 STUDIO_HTML = """<!DOCTYPE html>
 <html lang="ru">

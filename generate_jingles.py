@@ -254,7 +254,7 @@ def _loudnorm(x, target=JINGLE_LUFS, ceiling=0.89):
             wf.setframerate(SR)
             wf.writeframes((x * 32767).astype(np.int16).tobytes())
         out = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "ebur128", "-f", "null", "-"],
-                             capture_output=True, text=True).stderr
+                             capture_output=True, text=True, timeout=60).stderr
     finally:
         os.unlink(path)
     lufs = float([l for l in out.splitlines() if l.strip().startswith("I:")][-1].split()[1])

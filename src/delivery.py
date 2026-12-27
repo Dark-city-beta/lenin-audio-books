@@ -16,7 +16,7 @@ import config
 def _duration_sec(path: str) -> float:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
-        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
     ).stdout.strip()
     return float(out or 0)
 
@@ -92,6 +92,6 @@ def split_for_telegram(path: str, chapters_json: Optional[str] = None,
         if ext.lower() in (".m4b", ".m4a", ".mp4"):
             cmd += ["-f", "mp4"]
         cmd.append(part_path)
-        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
         parts.append({"path": part_path, "index": i + 1, "total": total, "label": label})
     return parts

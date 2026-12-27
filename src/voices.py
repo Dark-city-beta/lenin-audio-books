@@ -265,7 +265,8 @@ def load_all_voices_v3(force: bool = False) -> Dict[str, Dict]:
             if not fn.endswith(".json"):
                 continue
             try:
-                rec = json.load(open(os.path.join(d, fn), "r", encoding="utf-8"))
+                with open(os.path.join(d, fn), "r", encoding="utf-8") as _vf:
+                    rec = json.load(_vf)
                 vid = str(rec.get("id") or "").strip()
                 if vid:
                     out[vid] = rec

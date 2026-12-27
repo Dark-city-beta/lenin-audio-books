@@ -88,8 +88,8 @@ class TTSEngine:
         self._models: Dict[str, object] = {}
         self._accentor = None
 
-        # Основная модель грузится сразу, чтобы ошибка была видна в начале
-        self.model = self._get_model("silero")
+        # В режиме ESpeech/Qwen модель Silero не нужна: грузим её лениво только при реальном обращении
+        self.model = self._get_model("silero") if self.synth != "espeech" else None
 
         self.cache_dir = getattr(config, "CACHE_DIR", os.path.join(config.OUTPUT_DIR, "cache"))
         os.makedirs(self.cache_dir, exist_ok=True)
@@ -201,7 +201,9 @@ class TTSEngine:
             return ""
         if voice not in self._ref_tags:
             info = self.voice_info(voice)
-            h = hashlib.sha256(open(ref, "rb").read() + info["ref_text"].encode("utf-8"))
+            with open(ref, "rb") as _rf:
+                ref_bytes = _rf.read()
+            h = hashlib.sha256(ref_bytes + info["ref_text"].encode("utf-8"))
             extra = {k: info[k] for k in ("pause", "rvc", "qwen", "fx") if info.get(k)}
             if extra:  # другая модель RVC, паузы, Qwen или эффект = другие реплики; у голосов без них ключ прежний
                 h.update(json.dumps(extra, ensure_ascii=False, sort_keys=True).encode("utf-8"))
@@ -280,9 +282,43 @@ class TTSEngine:
                 self._store(audio, cache_file)
                 return cache_file, voice, False
             self._store(audio, cache_file)
+            if info.get("qwen") and self.last_engine == "qwen":
+                stale_fb = cache_file[:-4] + ".espeech.wav"
+                if os.path.exists(stale_fb):
+                    try:
+                        os.remove(stale_fb)
+                    except OSError:
+                        pass
         else:
             self._store(self._synthesize(text, voice, precleaned=True), cache_file)
         return cache_file, voice, False
+
+    def _line_engine_key(self, voice: str):
+        """Ключ группировки реплик для минимизации переключений VRAM (0: qwen, 1: espeech, 2: rvc)."""
+        info = self.voice_info(voice)
+        base = info.get("fx_base") or voice
+        binfo = self.voice_info(base)
+        if binfo.get("qwen"):
+            return (0, base)
+        if binfo.get("rvc"):
+            rvc_cfg = binfo.get("rvc") or {}
+            model_name = rvc_cfg.get("model", "") if isinstance(rvc_cfg, dict) else str(rvc_cfg)
+            return (2, f"{model_name}|{base}")
+        return (1, base)
+
+    def _is_line_cached(self, cleaned_text: str, voice: str) -> bool:
+        """Быстрая проверка, готова ли реплика уже в кэше (без обращения к ноутбуку)."""
+        info = self.voice_info(voice)
+        fx = info.get("fx")
+        base = info.get("fx_base") or (self.silero_voice(voice) if fx and self.synth != "espeech" else None)
+        if fx and base:
+            base_cache = self._cache_path(base, cleaned_text)
+            if not self._cache_ok(base_cache):
+                return False
+            key = hashlib.sha256(f"fx:{fx}|{os.path.basename(base_cache)}".encode("utf-8")).hexdigest()
+            return self._cache_ok(os.path.join(self.cache_dir, f"{key}.wav"))
+        eff_voice = voice if self.synth == "espeech" else self.silero_voice(voice)
+        return self._cache_ok(self._cache_path(eff_voice, cleaned_text))
 
     def generate_audio_for_script(
         self,
@@ -328,6 +364,8 @@ class TTSEngine:
             if guard:
                 print("[Проверка] реплики ESpeech проверяются распознаванием речи (пропуски слов)", flush=True)
         self.qwen_fallback = 0  # счёт запасных клонов за эту книгу
+        # Подготовка списка задач в исходном порядке сценария (сохраняем scene_pending и пропуски)
+        tasks = []
         for i, entry in enumerate(script):
             part_id = entry["part_id"]
             voice = entry["voice"]
@@ -357,12 +395,71 @@ class TTSEngine:
                 continue
             scene_start = bool(entry.get("scene_start")) or scene_pending
             scene_pending = False
+            tasks.append({
+                "orig_idx": len(tasks),
+                "script_idx": i,
+                "part_id": part_id,
+                "voice": voice,
+                "text": text,
+                "cleaned_text": cleaned_text,
+                "speaker": speaker,
+                "is_thought": is_thought,
+                "filepath": filepath,
+                "entry_type": entry["type"],
+                "pid": entry.get("pid"),
+                "scene_start": scene_start,
+                "mood": mood,
+            })
+
+        # В режиме ESpeech/Qwen группируем некэшированные реплики по движку и голосу:
+        # убирает перезагрузки VRAM между Qwen / ESpeech / RVC и не вытесняет кэш голосов Qwen.
+        exec_order = list(range(len(tasks)))
+        if self.synth == "espeech" and len(tasks) > 1:
+            cached_flags = [self._is_line_cached(t["cleaned_text"], t["voice"]) for t in tasks]
+            eng_keys = [self._line_engine_key(t["voice"]) for t in tasks]
+            uncached_idxs = [idx for idx, c in enumerate(cached_flags) if not c]
+            if len(uncached_idxs) > 1:
+                distinct_keys = {eng_keys[idx] for idx in uncached_idxs}
+                if len(distinct_keys) > 1:
+                    first_seen = {}
+                    for idx in uncached_idxs:
+                        vk = eng_keys[idx]
+                        if vk not in first_seen:
+                            first_seen[vk] = idx
+                    exec_order.sort(key=lambda idx: (
+                        0 if cached_flags[idx] else 1,
+                        (0, 0) if cached_flags[idx] else (eng_keys[idx][0], first_seen[eng_keys[idx]]),
+                        idx,
+                    ))
+                    by_bucket = {0: 0, 1: 0, 2: 0}
+                    for idx in uncached_idxs:
+                        by_bucket[eng_keys[idx][0]] = by_bucket.get(eng_keys[idx][0], 0) + 1
+                    print(
+                        f"[TTS 0.4] Группировка синтеза по движку и голосу: "
+                        f"кэш={len(tasks) - len(uncached_idxs)}, qwen={by_bucket[0]}, "
+                        f"espeech={by_bucket[1]}, rvc={by_bucket[2]}",
+                        flush=True,
+                    )
+
+        generated_slots: List[Optional[Dict]] = [None] * len(tasks)
+        work_total = len(tasks)
+        for step_num, tidx in enumerate(exec_order, 1):
+            t = tasks[tidx]
+            part_id = t["part_id"]
+            voice = t["voice"]
+            text = t["text"]
+            cleaned_text = t["cleaned_text"]
+            speaker = t["speaker"]
+            is_thought = t["is_thought"]
+            filepath = t["filepath"]
+            scene_start = t["scene_start"]
+            mood = t["mood"]
 
             text_preview = cleaned_text[:50] + "..." if len(cleaned_text) > 50 else cleaned_text
             if progress_callback:
-                progress_callback(i + 1, total, speaker, voice, text_preview)
+                progress_callback(step_num, work_total, speaker, voice, text_preview)
             else:
-                print(f"  [{i+1}/{total}] {speaker} ({voice}) | \"{text_preview}\"", flush=True)
+                print(f"  [{step_num}/{work_total}] {speaker} ({voice}) | \"{text_preview}\"", flush=True)
 
             try:
                 cache_file, used_voice, from_cache = self.render_line(cleaned_text, voice)
@@ -376,12 +473,12 @@ class TTSEngine:
                     guard.submit(dict(part_id=part_id, cache_file=check, text=cleaned_text,
                                       voice=fx_base or used_voice, filepath=filepath,
                                       fx_voice=used_voice if fx_base else None, fx_file=cache_file))
-                generated_files.append({
+                generated_slots[tidx] = {
                     # громкость сборщик выравнивает по голосу: у всех образцов голоса она общая
                     "part_id": part_id, "filepath": filepath, "voice": moods_mod.base_voice(used_voice),
-                    "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
+                    "type": t["entry_type"], "is_thought": is_thought, "text": text, "pid": t["pid"],
                     "scene_start": scene_start, "mood": mood,
-                })
+                }
             except Exception as e:
                 if isinstance(e, ESpeechUnavailable):
                     raise  # без ноутбука книгу не продолжить: не вставляем тишину вместо реплик
@@ -389,11 +486,13 @@ class TTSEngine:
                 print(f"  ОШИБКА при генерации part_{part_id}: {e}", flush=True)
                 silence = np.zeros(self.sample_rate, dtype=np.float32)
                 sf.write(filepath, silence, self.sample_rate)  # только в часть книги, НЕ в кэш
-                generated_files.append({
+                generated_slots[tidx] = {
                     "part_id": part_id, "filepath": filepath, "voice": moods_mod.base_voice(voice),
-                    "type": entry["type"], "is_thought": is_thought, "text": text, "pid": entry.get("pid"),
+                    "type": t["entry_type"], "is_thought": is_thought, "text": text, "pid": t["pid"],
                     "scene_start": scene_start, "mood": mood,
-                })
+                }
+
+        generated_files = [g for g in generated_slots if g is not None]
 
         if guard:
             self._repair_drops(guard)
@@ -414,7 +513,8 @@ class TTSEngine:
                 print("[Проверка] жду распознавание последних реплик...", flush=True)
             guard.finish()
             fixed, left = 0, []
-            for it in guard.suspects:
+            suspects = sorted(guard.suspects, key=lambda it: self._line_engine_key(it["voice"]))
+            for it in suspects:
                 best_drops, best_file = it["drops"], None
                 print(f"  [Проверка] part_{it['part_id']}: пропало " + "; ".join(f"«{d[0]}» (слышно «{d[1]}»)" for d in it["drops"]), flush=True)
                 for k in range(getattr(config, "ASR_MAX_RETRY", 2)):
@@ -575,7 +675,8 @@ class TTSEngine:
             path = os.path.join(ref_dir, f"{voice}.wav")
             text = clean_for_tts(config.ESPEECH_REF_TEXT)
             self._espeech_ref(path, text, voice)
-        wav = open(path, "rb").read()
+        with open(path, "rb") as _wf:
+            wav = _wf.read()
         # Настройки голоса по записи (config._FANTASY_EXTRA): pause и модель RVC. Входят в хэш, только если
         # заданы, так что у остальных голосов хэш прежний; та же формула на ноутбуке (espeech_server.voice_hash)
         extra = {k: info[k] for k in ("pause", "rvc", "qwen") if info.get(k)}
@@ -640,7 +741,8 @@ class TTSEngine:
             return {}
         path = os.path.join(self.cache_dir, "voice_tempo.json")
         try:
-            data = json.load(open(path, encoding="utf-8"))
+            with open(path, encoding="utf-8") as _tf:
+                data = json.load(_tf)
         except (OSError, ValueError):
             data = {}
         ref_voice = getattr(config, "TEMPO_REFERENCE_VOICE", "ru_alexandr")
@@ -669,7 +771,8 @@ class TTSEngine:
                "stretch": round(1 / tm, 3) if abs(tm - 1) > tol else 1.0}
         data[voice] = res
         tmp = path + ".tmp"
-        json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        with open(tmp, "w", encoding="utf-8") as _tf:
+            json.dump(data, _tf, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
         print(f"[TTS] темп голоса {voice}: сам {res['natural']:.2f} от рассказчика, ступень {res['rate']}"
               f" -> {res['tempo']:.2f}" + (f", остаток atempo x{res['stretch']:.3f}" if res["stretch"] != 1.0 else ""),
@@ -690,7 +793,8 @@ class TTSEngine:
             rate = SILERO_RATES[SILERO_RATES.index(rate) + 1]
         marker = path + ".tempo"
         try:
-            note = json.load(open(marker, encoding="utf-8"))
+            with open(marker, encoding="utf-8") as _mf:
+                note = json.load(_mf)
         except (OSError, ValueError):
             note = {}
         if self._cache_ok(path) and note.get("rate") == rate and note.get("v") == TEMPO_VERSION:
@@ -700,8 +804,8 @@ class TTSEngine:
         span = self._speech_span(audio, self.sample_rate)
         syl = sum(ch in "аеёиоуыэюяАЕЁИОУЫЭЮЯ" for ch in text)
         tempo = syl / span / config.ESPEECH_REF_RATE if span else 1.0
-        json.dump({"v": TEMPO_VERSION, "rate": rate, "tempo": round(tempo, 3)},
-                  open(marker, "w", encoding="utf-8"), ensure_ascii=False)
+        with open(marker, "w", encoding="utf-8") as _mf:
+            json.dump({"v": TEMPO_VERSION, "rate": rate, "tempo": round(tempo, 3)}, _mf, ensure_ascii=False)
         print(f"[ESpeech] образец {voice}: ступень {rate}, темп {tempo:.2f} от рассказчика", flush=True)
 
     def _synthesize_espeech(self, text: str, voice: str, attempt: int = 0) -> torch.Tensor:
@@ -1313,3 +1417,69 @@ def save_voice_sample(engine: "TTSEngine", voice: str, path: str) -> str:
     finally:
         os.remove(wav)
     return path
+
+
+def prune_audio_cache(
+    cache_dir: str,
+    max_gb: float = 30.0,
+    max_days: int = 60,
+    dry_run: bool = False,
+) -> Dict[str, object]:
+    """LRU-очистка аудиокэша: удаляет устаревшие .espeech.wav при наличии основного .wav,
+    файлы старше max_days и самые старые .wav сверх лимита max_gb (вместе с их .asr).
+    Папка espeech_refs/ и json-метаданные не трогаются."""
+    res = {"removed_fallback": 0, "removed_lru": 0, "freed_bytes": 0, "remaining_bytes": 0}
+    if not cache_dir or not os.path.isdir(cache_dir):
+        return res
+    now = time.time()
+    max_age_sec = max(0, int(max_days)) * 86400 if max_days else 0
+    max_bytes = int(max(0.0, float(max_gb)) * (1024 ** 3)) if max_gb else 0
+
+    wavs = []
+    for entry in os.scandir(cache_dir):
+        if not entry.is_file():
+            continue
+        name = entry.name
+        if not name.endswith(".wav"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if name.endswith(".espeech.wav"):
+            main_wav = os.path.join(cache_dir, name[:-len(".espeech.wav")] + ".wav")
+            if os.path.exists(main_wav):
+                res["removed_fallback"] += 1
+                res["freed_bytes"] += st.st_size
+                if not dry_run:
+                    try:
+                        os.remove(entry.path)
+                    except OSError:
+                        pass
+                continue
+        wavs.append((st.st_mtime, st.st_size, entry.path))
+
+    wavs.sort(key=lambda x: x[0])  # от самых старых к новым
+    total_bytes = sum(x[1] for x in wavs)
+
+    def _drop_wav(path: str, size: int) -> None:
+        nonlocal total_bytes
+        res["removed_lru"] += 1
+        res["freed_bytes"] += size
+        total_bytes -= size
+        if not dry_run:
+            for p in (path, path + ".asr"):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+
+    for mtime, size, path in wavs:
+        too_old = bool(max_age_sec and (now - mtime) > max_age_sec)
+        over_limit = bool(max_bytes and total_bytes > max_bytes)
+        if too_old or over_limit:
+            _drop_wav(path, size)
+
+    res["remaining_bytes"] = max(0, total_bytes)
+    return res

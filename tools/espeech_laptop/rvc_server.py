@@ -20,6 +20,8 @@ import ctypes
 import gc
 import io
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import re
 import sys
@@ -54,11 +56,26 @@ LOG = os.path.join(LOGS, "rvc_server.log")
 _safe = re.compile(r"^[A-Za-z0-9_.-]{1,60}$")
 
 
+_log_lock = threading.Lock()
+_file_logger = logging.getLogger("rvc_server_file")
+_file_logger.setLevel(logging.INFO)
+_file_logger.propagate = False
+if not _file_logger.handlers:
+    _fh = RotatingFileHandler(
+        LOG,
+        maxBytes=5 * 1024 * 1024,
+        backupCount=2,
+        encoding="utf-8",
+    )
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    _file_logger.addHandler(_fh)
+
+
 def log(msg: str) -> None:
     line = f"{time.strftime('%d.%m %H:%M:%S')} {msg}"
-    print(line, flush=True)
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    with _log_lock:
+        print(line, flush=True)
+        _file_logger.info(line)
 
 
 VC = None  # ленивая инициализация VoiceConverter при первом /convert (экономит ~3.5 ГБ commit RAM в простое)
@@ -215,3 +232,4 @@ if __name__ == "__main__":
     threading.Thread(target=_idle_watchdog, daemon=True).start()
     log(f"сервер RVC слушает http://{HOST}:{PORT} (выгрузка из VRAM через {IDLE_OFFLOAD_SEC // 60} мин простоя), модели: {', '.join(models()) or 'нет'}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+

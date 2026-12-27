@@ -799,7 +799,8 @@ def resolve(script: List[Dict], accentor: Callable, cache_path: Optional[str] = 
     cache: Dict[str, list] = {}
     if cache_path and os.path.exists(cache_path):
         try:
-            cache = json.load(open(cache_path, encoding="utf-8"))
+            with open(cache_path, encoding="utf-8") as _hf:
+                cache = json.load(_hf)
         except (OSError, ValueError):
             cache = {}
 

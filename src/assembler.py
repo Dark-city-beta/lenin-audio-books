@@ -310,7 +310,7 @@ class AudioAssembler:
         try:
             sf.write(src, data, self.sample_rate, subtype="PCM_16")
             proc = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-af", f"atempo={tempo:.6f}", dst],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
             if proc.returncode == 0 and os.path.exists(dst):
                 return self._read_mono(dst)
             print(f"  [ПРЕДУПРЕЖДЕНИЕ] не удалось поменять темп отбивки: {proc.stderr[-200:]}", flush=True)
@@ -337,7 +337,7 @@ class AudioAssembler:
         else:
             cmd += ["-c:a", "aac", "-b:a", self.m4b_bitrate, "-ac", "1", "-movflags", "+faststart", "-f", "mp4"]
         cmd.append(out_path)
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=3600)
         if proc.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) < 1000:
             print(f"  [ПРЕДУПРЕЖДЕНИЕ] ffmpeg не собрал {kind.upper()}: {proc.stderr[-400:]}", flush=True)
             return False

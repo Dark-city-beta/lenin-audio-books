@@ -40,6 +40,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
+# Снижаем приоритет процесса (BELOW_NORMAL), чтобы рабочий стол Windows и браузер не зависали
+try:
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+except Exception:
+    pass
+
 import numpy as np
 import soundfile as sf
 import torch
@@ -132,16 +138,31 @@ ACC = RUAccent()
 ACC.load(omograph_model_size="turbo3.1", use_dictionary=True, tiny_mode=False)
 GPU = threading.Lock()  # видеокарта одна: синтез строго по очереди
 ACC_LOCK = threading.Lock()  # RUAccent общий для /tts и /accent
-IDLE_OFFLOAD_SEC = 900  # через 15 мин простоя ESpeech переносим MODEL/VOCODER на CPU, освобождая VRAM
+IDLE_OFFLOAD_SEC = 300  # через 5 мин простоя ESpeech переносим MODEL/VOCODER на CPU, освобождая VRAM
 _last_espeech_gpu = 0.0
 _espeech_on_gpu = False
+_qwen_cooldown_until = 0.0
+QWEN_COOLDOWN_SEC = 180  # пауза после ошибки памяти/связи Qwen (чтобы не дёргать файл подкачки на каждой реплике)
+
+
+def _move_module_all(mod, device: str):
+    """Переносит модуль, все его подмодули и незарегистрированные буферы на device без рассинхрона CPU/CUDA."""
+    mod.to(device)
+    for sub in mod.modules():
+        for attr in ("freqs_cis", "pos_emb", "pe", "mel_basis", "hann_window"):
+            val = getattr(sub, attr, None)
+            if isinstance(val, torch.Tensor) and str(val.device) != device:
+                try:
+                    setattr(sub, attr, val.to(device))
+                except Exception:
+                    pass
 
 
 def _offload_espeech_to_cpu():
     global _espeech_on_gpu
     if torch.cuda.is_available():
-        MODEL.to("cpu")
-        VOCODER.to("cpu")
+        _move_module_all(MODEL, "cpu")
+        _move_module_all(VOCODER, "cpu")
         gc.collect()
         torch.cuda.empty_cache()
     _espeech_on_gpu = False
@@ -151,8 +172,10 @@ def _ensure_espeech_on_gpu():
     global _espeech_on_gpu, _last_espeech_gpu
     _last_espeech_gpu = time.time()
     if not _espeech_on_gpu and torch.cuda.is_available():
-        MODEL.to("cuda")
-        VOCODER.to("cuda")
+        _move_module_all(MODEL, "cuda")
+        _move_module_all(VOCODER, "cuda")
+        MODEL.eval()
+        VOCODER.eval()
         _espeech_on_gpu = True
 
 
@@ -203,17 +226,38 @@ _voices = {}  # имя -> {"hash", "ref_audio", "ref_text"}
 _safe = re.compile(r"[^A-Za-z0-9_.-]")
 
 
+def _load_voice_meta(name: str) -> None:
+    """Быстрая индексация голоса при старте без тяжёлой нарезки аудио (ленивая подготовка в _ensure_voice_ready)."""
+    meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
+    cal = _tempo_cal().get(name)
+    k = float(cal["k"]) if (cal and cal.get("hash") == meta["hash"]) else 1.0
+    _voices[name] = {
+        "hash": meta["hash"], "meta": meta, "ready": False,
+        "ref_audio": None, "ref_text": meta.get("stressed") or meta.get("text") or "",
+        "ref_s": 0.0, "k": k,
+        "pause": float(meta.get("pause") or 1.0), "rvc": meta.get("rvc"), "qwen": meta.get("qwen"),
+    }
+
+
 def _load_voice(name: str) -> None:
     meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
     ref_audio, ref_text = preprocess_ref_audio_text(os.path.join(VOICES, name + ".wav"),
                                                     hybrid(meta["text"], meta["stressed"]), show_info=lambda *a: None)
     k = voice_k(ref_audio, ref_text)
     cal = _tempo_cal().get(name)
-    if cal and cal.get("hash") == meta["hash"]:  # калибровка по реальному выводу (scripts	empo_calibrate.py)
+    if cal and cal.get("hash") == meta["hash"]:  # калибровка по реальному выводу (scripts\tempo_calibrate.py)
         k = float(cal["k"])
-    _voices[name] = {"hash": meta["hash"], "ref_audio": ref_audio, "ref_text": ref_text,
+    _voices[name] = {"hash": meta["hash"], "meta": meta, "ready": True, "ref_audio": ref_audio, "ref_text": ref_text,
                      "ref_s": sf.info(ref_audio).duration, "k": k,
                      "pause": float(meta.get("pause") or 1.0), "rvc": meta.get("rvc"), "qwen": meta.get("qwen")}
+
+
+def _ensure_voice_ready(name: str) -> dict:
+    v = _voices[name]
+    if not v.get("ready"):
+        _load_voice(name)
+        v = _voices[name]
+    return v
 
 
 def voice_hash(wav: bytes, text: str, extra: dict) -> str:
@@ -535,6 +579,7 @@ def synth_markup(v: dict, markup: str, floor_cfg: dict = None, tempo: dict = Non
         if k < len(plan) - 1:
             parts.append(np.zeros(int(pause * v.get("pause", 1.0) * sr), dtype=np.float32))
         ratios.append(ratio)
+        time.sleep(0.15)  # отдаём квант видеокарте Windows/браузеру между кусками
     parts.append(np.zeros(int(0.2 * sr), dtype=np.float32))  # хвост: конец реплики обрезает Lenin
     return np.concatenate(parts), sr, len(plan), max(ratios, key=lambda r: abs(r - 1))
 
@@ -544,11 +589,10 @@ def synth_markup(v: dict, markup: str, floor_cfg: dict = None, tempo: dict = Non
 for fn in sorted(os.listdir(VOICES)):
     if fn.endswith(".json"):
         try:
-            _load_voice(fn[:-5])
+            _load_voice_meta(fn[:-5])
         except Exception as e:
             log(f"образец {fn}: {e}")
-log(f"образцов голосов: {len(_voices)}; темп к рассказчику: "
-    + ", ".join(f"{k} {v['k']:.2f}" for k, v in sorted(_voices.items()) if v["k"] < 0.995))
+log(f"проиндексировано образцов голосов (лениво): {len(_voices)}")
 
 # ─── Не засыпать, пока идёт озвучка ────────────────────────────────────
 
@@ -614,6 +658,17 @@ class Handler(BaseHTTPRequestHandler):
         _last_request = time.time()
         try:
             req = self._body()
+            if self.path.startswith("/unload"):
+                with GPU:
+                    on_gpu(_offload_espeech_to_cpu)
+                rvc_unload()
+                qwen_unload()
+                log("выгрузка всех моделей из VRAM по запросу /unload")
+                return self._json(200, {"ok": True})
+            if self.path.startswith("/qwen_reset"):
+                global _qwen_cooldown_until
+                _qwen_cooldown_until = 0.0
+                return self._json(200, {"ok": True})
             if self.path.startswith("/voice"):
                 return self._voice(req)
             if self.path.startswith("/tts"):
@@ -638,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
         with GPU:
             on_gpu(_load_voice, name)  # ESpeech-клон нужен и голосу Qwen: это его запасной путь
         log(f"образец голоса {name}: {sf.info(io.BytesIO(wav)).duration:.1f} с, {_voices[name]['ref_text']!r}")
-        if extra.get("qwen"):
+        if extra.get("qwen") and time.time() >= _qwen_cooldown_until:
             try:
                 qwen_push(name)
             except (OSError, RuntimeError) as e:  # передастся при первой реплике (qwen_tts)
@@ -646,6 +701,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "hash": h})
 
     def _tts(self, req: dict) -> None:
+        global _qwen_cooldown_until
         name = _safe.sub("_", req["voice"])[:60]
         if name not in _voices:
             return self._json(404, {"error": f"нет образца голоса {name}"})
@@ -653,37 +709,46 @@ class Handler(BaseHTTPRequestHandler):
         t1 = time.time()
         engine = "espeech"
         if v.get("qwen"):
-            try:
-                # Перед Qwen освобождаем VRAM от ESpeech и RVC, чтобы модели не толкались на 8 ГБ GPU
-                if _espeech_on_gpu:
-                    with GPU:
-                        on_gpu(_offload_espeech_to_cpu)
-                rvc_unload()
-                # Разметка Silero как есть: правила только для Qwen (междометия, аббревиатуры, растянутые слова)
-                # уже применены в Lenin, src/qwen_text.py (ответы владельца проекта 14.12.2026)
-                qmarkup = req.get("stressed") or req["text"]
-                item = {"voice": name, "stressed": qmarkup, "seed": int(req.get("seed") or 0)}
-                if req.get("chunk") is not None:  # 0 = абзац целиком одним дублем (Lenin, 16.12.2026)
-                    item["chunk"] = int(req["chunk"])
-                r = qwen_tts([item])[0]
-                if not r.get("wav_b64"):
-                    raise RuntimeError("пустой звук")
-                body = base64.b64decode(r["wav_b64"])
-                _qwen_stats["lines"] += 1
-                log(f"{name}: Qwen {r['sec']:.1f} с звука за {time.time() - t1:.1f} с, попыток {r['tries']} | {qmarkup[:90]}")
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("X-Engine", "qwen")
-                self.send_header("X-Suspect", json.dumps(r.get("suspect") or []))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            except (OSError, RuntimeError, ValueError) as e:
-                _qwen_stats["fallback"] += 1
+            if time.time() < _qwen_cooldown_until:
                 engine = "espeech-fallback"
-                log(f"Qwen не озвучил {name} ({type(e).__name__}: {e}): запасной ESpeech-клон")
+            else:
+                try:
+                    # Перед Qwen освобождаем VRAM от ESpeech и RVC (только если Qwen не в кулдауне)
+                    if _espeech_on_gpu:
+                        with GPU:
+                            on_gpu(_offload_espeech_to_cpu)
+                    rvc_unload()
+                    # Разметка Silero как есть: правила только для Qwen (междометия, аббревиатуры, растянутые слова)
+                    # уже применены в Lenin, src/qwen_text.py (ответы владельца проекта 14.12.2026)
+                    qmarkup = req.get("stressed") or req["text"]
+                    item = {"voice": name, "stressed": qmarkup, "seed": int(req.get("seed") or 0)}
+                    if req.get("chunk") is not None:  # 0 = абзац целиком одним дублем (Lenin, 16.12.2026)
+                        item["chunk"] = int(req["chunk"])
+                    r = qwen_tts([item])[0]
+                    if not r.get("wav_b64"):
+                        raise RuntimeError("пустой звук")
+                    body = base64.b64decode(r["wav_b64"])
+                    _qwen_stats["lines"] += 1
+                    log(f"{name}: Qwen {r['sec']:.1f} с звука за {time.time() - t1:.1f} с, попыток {r['tries']} | {qmarkup[:90]}")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("X-Engine", "qwen")
+                    self.send_header("X-Suspect", json.dumps(r.get("suspect") or []))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                except (OSError, RuntimeError, ValueError) as e:
+                    _qwen_stats["fallback"] += 1
+                    engine = "espeech-fallback"
+                    err_low = str(e).lower()
+                    if any(k in err_low for k in ("1455", "подкачк", "виртуальн", "memory", "allocation", "10054", "10061", "refused")):
+                        _qwen_cooldown_until = time.time() + QWEN_COOLDOWN_SEC
+                        log(f"Qwen недоступен ({type(e).__name__}: {e}) - пауза попыток на {QWEN_COOLDOWN_SEC} с, озвучка ровно идёт на ESpeech")
+                    else:
+                        log(f"Qwen не озвучил {name} ({type(e).__name__}: {e}): запасной ESpeech-клон")
         with GPU:
+            v = on_gpu(_ensure_voice_ready, name)
             if not _espeech_on_gpu:
                 qwen_unload()
                 rvc_unload()

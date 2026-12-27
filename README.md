@@ -2,11 +2,11 @@
 
 ![Lenin Audio Books](assets/banner.jpg)
 
-# 🎙️ Lenin Audio Books - v0.9.0 [CYBER-EDITION]
+# 🎙️ Lenin Audio Books - v0.9.1 [CYBER-EDITION]
 
 **Offline Multi-Voice Neural Audiobook & Audio-Drama Studio**
 
-[![Version](https://img.shields.io/badge/version-v0.9.0-ff4b45?style=for-the-badge)](config.py)
+[![Version](https://img.shields.io/badge/version-v0.9.1-ff4b45?style=for-the-badge)](config.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-58f58a?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![TTS](https://img.shields.io/badge/TTS-Qwen3--TTS%20%7C%20ESpeech%20%7C%20RVC-ffd23f?style=for-the-badge)](src/tts_engine.py)
 [![Offline](https://img.shields.io/badge/mode-100%25%20Offline-4fd8ff?style=for-the-badge)](#architecture)
@@ -63,7 +63,7 @@
 
 ---
 
-## ✨ Highlights in v0.9.0
+## ✨ Highlights in v0.9.1
 
 - **Voice Studio (`/voice_studio`) in CYBER-EDITION:** Extract speakers from audiobooks (Whisper + ECAPA clustering), audition clones, auto-tag with v3 taxonomy, and clean temporary sessions with one click.
 - **Qwen3-TTS First & Silero Lock:** `synth=espeech` (Qwen3-TTS / ESpeech) is now the persisted default across web, worker, and bot; glowing **"Только живые (Qwen)"** toggle locks out robotic Silero voices.

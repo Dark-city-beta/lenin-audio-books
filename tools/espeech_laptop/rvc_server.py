@@ -16,6 +16,7 @@ API:
 """
 import base64
 import concurrent.futures
+import ctypes
 import gc
 import io
 import json
@@ -29,6 +30,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
+
+# Снижаем приоритет процесса (BELOW_NORMAL), чтобы рабочий стол Windows и браузер не зависали
+try:
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+except Exception:
+    pass
 
 import numpy as np
 import soundfile as sf
@@ -56,7 +63,7 @@ def log(msg: str) -> None:
 
 VC = None  # ленивая инициализация VoiceConverter при первом /convert (экономит ~3.5 ГБ commit RAM в простое)
 LOCK = threading.Lock()
-IDLE_OFFLOAD_SEC = 900  # выгрузка RVC/HuBERT из VRAM через 15 мин простоя
+IDLE_OFFLOAD_SEC = 300  # выгрузка RVC/HuBERT из VRAM через 5 мин простоя
 _last_used = 0.0
 # Перевод голоса только в одном постоянном потоке (11.12.2026): каждый запрос HTTP-сервер обрабатывает в новом
 # потоке, и PyTorch/CUDA оставлял за каждым таким потоком память (сервер дорос до 6,6 ГБ). Как в espeech_server.py.
@@ -141,6 +148,7 @@ def convert(name: str, x: np.ndarray, sr: int, pitch: int, index_rate: float, pr
                         torch.cuda.empty_cache()
                 except Exception:
                     pass
+                time.sleep(0.12)
                 return np.asarray(out, dtype=np.float32), vc_inst.tgt_sr
             except Exception as e:
                 last_err = e

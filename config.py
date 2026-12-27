@@ -6,7 +6,7 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 PROJECT_TITLE = "Lenin Audio Books"
 PROJECT_NAME = f"{PROJECT_TITLE} {VERSION}"
 

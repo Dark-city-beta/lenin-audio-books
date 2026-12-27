@@ -30,6 +30,7 @@ API:
 import base64
 import collections
 import concurrent.futures
+import ctypes
 import gc
 import hashlib
 import io
@@ -40,6 +41,15 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+
+# Снижаем приоритет процесса, чтобы рабочий стол Windows и браузер не зависали во время синтеза
+try:
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+except Exception:
+    pass
 
 # OPENBLAS_NUM_THREADS=1 проверено 13.12.2026 и НЕ включено: резерв выделенной памяти меньше на 1,1 ГБ (буферы
 # OpenBLAS на 16 потоков, это не оперативка), но синтез медленнее в 2 парах прогонов из 3, в среднем на 7%
@@ -61,7 +71,8 @@ CHUNK_PAUSE = 0.30   # пауза между кусками одной репл�
 TRIES = 3            # попыток на кусок, если длина звука не похожа на длину текста
 LEN_OK = (0.45, 2.2) # допустимое отношение длины речи к ожидаемой по слогам и темпу образца
 MAX_VOICES = 24      # образцов в памяти (самые давние выпадают)
-IDLE_OFFLOAD_SEC = 900  # через 15 мин простоя выгружаем модель из VRAM (при новом запросе вернётся сама)
+IDLE_OFFLOAD_SEC = 300  # через 5 мин простоя выгружаем модель из VRAM (при новом запросе вернётся сама)
+MIN_COMMIT_GB = 4.0     # минимум свободной виртуальной памяти Windows перед загрузкой Qwen (защита от 1455)
 VOW = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
 os.makedirs(LOGS, exist_ok=True)
 
@@ -91,13 +102,51 @@ _gpu_busy = threading.Lock()
 _last_activity = 0.0
 
 
+def _avail_commit_gb() -> float:
+    """Свободная виртуальная память (RAM + файл подкачки) в ГБ, чтобы не упираться в os error 1455."""
+    try:
+        class _MEMSTAT(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        st = _MEMSTAT()
+        st.dwLength = ctypes.sizeof(st)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return st.ullAvailPageFile / (1024 ** 3)
+    except Exception:
+        pass
+    return 99.0
+
+
 def _load():
+    avail = _avail_commit_gb()
+    if avail < MIN_COMMIT_GB:
+        raise MemoryError(
+            f"Недостаточно свободной виртуальной памяти Windows для Qwen ({avail:.1f} ГБ < {MIN_COMMIT_GB:.1f} ГБ)"
+        )
     import torch
     from qwen_tts import Qwen3TTSModel
     t0 = time.time()
     _g["torch"] = torch
-    _g["model"] = Qwen3TTSModel.from_pretrained(SNAP, device_map="cuda:0", dtype=torch.bfloat16,
-                                                attn_implementation="sdpa")
+    try:
+        _g["model"] = Qwen3TTSModel.from_pretrained(
+            SNAP, device_map="cuda:0", dtype=torch.bfloat16,
+            attn_implementation="sdpa", low_cpu_mem_usage=True,
+        )
+    except Exception:
+        _g["model"] = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        raise
     return time.time() - t0, torch.cuda.get_device_name(0)
 
 
@@ -384,6 +433,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"missing": missing})
         t1 = time.time()
         res = synth_items(items)
+        time.sleep(0.12)  # короткая пауза для композитора Windows DWM/браузера
         took = time.time() - t1
         out, audio = [], 0.0
         for it, r in zip(items, res):

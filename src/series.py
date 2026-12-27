@@ -114,7 +114,7 @@ def fixed_voices(name: str) -> Dict[str, str]:
     return {n: c["voice"] for n, c in known_characters(name).items() if c.get("voice")}
 
 
-def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = None) -> int:
+def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = None, force_voices: bool = False) -> int:
     """Дописывает персонажей книги и их голоса в серию. Возвращает число новых персонажей."""
     if not name:
         return 0
@@ -137,8 +137,19 @@ def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = No
                 c = chars[spk] = {"gender": entry.get("gender") or "male", "aliases": [], "voice": entry.get("voice"), "lines": 0, "books": []}
                 new += 1
             c["lines"] = c.get("lines", 0) + n
-            if not c.get("voice"):
-                c["voice"] = entry.get("voice")
+            cur_v = c.get("voice")
+            new_v = entry.get("voice")
+            if new_v:
+                cur_info = config.VOICE_CATALOG.get(cur_v) if cur_v else None
+                new_info = config.VOICE_CATALOG.get(new_v)
+                is_silero_upgrade = bool(
+                    cur_info and new_info
+                    and cur_info.get("subgroup") in ("silero", "silero_cis")
+                    and new_info.get("subgroup") not in ("silero", "silero_cis")
+                )
+                is_canon = str(entry.get("cast_reason") or "").startswith("канон вселенной")
+                if force_voices or not cur_v or cur_v not in config.VOICE_CATALOG or is_silero_upgrade or is_canon:
+                    c["voice"] = new_v
             info = (roster or {}).get(spk) or {}
             # В серию только имена собственные: «Брат» или «Воин» в другой книге может быть кем угодно
             proper = {a for a in info.get("aliases", []) if any(_is_proper(t) for t in a.split())}

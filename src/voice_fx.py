@@ -152,7 +152,13 @@ def finish(y, ref):
     return y.astype(np.float32)
 
 
-CHAINS = {"demonl1": fx_demonl1, "magos3b": fx_magos3b, "psy3b": fx_psy3b, "titan3b": fx_titan3b, "nec3b": fx_nec3b}
+def fx_sigillite(x):  # деликатная телепатия Сигиллита: мягкий предзвук мысли перед фразой, кристальная дикция
+    pre = reverb(x[::-1].copy(), 1.25, 1.0, 0, 3600, 32)[::-1]
+    dry = np.concatenate([np.zeros(len(pre) - len(x)), x])
+    return reverb(mix((1.0, dry), (0.14, pre)), 0.65, 0.07, 10, 5200, 33)
+
+
+CHAINS = {"demonl1": fx_demonl1, "magos3b": fx_magos3b, "psy3b": fx_psy3b, "titan3b": fx_titan3b, "nec3b": fx_nec3b, "sigillite": fx_sigillite}
 
 
 def apply(x: np.ndarray, chain: str, sr: int = SR) -> np.ndarray:

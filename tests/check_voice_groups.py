@@ -74,8 +74,10 @@ for line in html.splitlines():
 orig_save = web.save_state
 orig_dis = set(web.state.get("disabled_subgroups") or set())
 orig_excl = set(web.state.get("excluded") or set())
+orig_lq = web.state.get("live_qwen_only")
 try:
     web.save_state = lambda: None
+    web.state["live_qwen_only"] = False
     web.state["disabled_subgroups"] = set()
     web.state["excluded"] = set()
 
@@ -93,14 +95,31 @@ try:
     r_cis_off = client.post("/toggle_subgroup/silero_cis").get_json()
     check(r_cis_off.get("ok") is True and cis_vids.issubset(set(r_cis_off.get("excluded", []))),
           "отключение silero_cis исключает все 29 голосов СНГ из автокастинга")
-    r_sil_block = client.post("/toggle_subgroup/silero").get_json()
-    check(r_sil_block.get("ok") is False, "защита: нельзя отключить все базовые голоса (silero_cis + silero)")
+    r_sil_off = client.post("/toggle_subgroup/silero").get_json()
+    check(r_sil_off.get("ok") is True and "silero" in r_sil_off.get("disabled_subgroups", []),
+          "отключение silero разрешено, пока остаются живые голоса Qwen")
+    # Защита срабатывает только когда отключаются вообще все категории с голосами автокастинга
+    r_all_block = client.post("/toggle_subgroup/silero").get_json()
+    check(r_all_block.get("ok") is True and r_all_block.get("enabled") is True,
+          "повторное включение silero работает")
+    # Отключаем все остальные категории, оставляя только silero
+    for sg_other in list(config.VOICE_SUBGROUPS.keys()):
+        if sg_other not in ("silero", "silero_cis") and sg_other not in web.state["disabled_subgroups"]:
+            client.post(f"/toggle_subgroup/{sg_other}")
+    # Теперь пробуем выключить silero, когда остальные категории отключены
+    r_last_block = client.post("/toggle_subgroup/silero").get_json()
+    check(r_last_block.get("ok") is False,
+          "защита: нельзя отключить последнюю оставшуюся категорию голосов автокастинга")
+    web.state["disabled_subgroups"].clear()
+    web.state["excluded"].clear()
+    client.post("/toggle_subgroup/silero_cis")
     r_cis_on = client.post("/toggle_subgroup/silero_cis").get_json()
     check(r_cis_on.get("ok") is True and cis_vids.isdisjoint(set(r_cis_on.get("excluded", []))),
           "включение silero_cis возвращает все 29 голосов СНГ")
 finally:
     web.state["disabled_subgroups"] = orig_dis
     web.state["excluded"] = orig_excl
+    web.state["live_qwen_only"] = orig_lq
     web.save_state = orig_save
 
 # 5. Нет длинного тире U+2014 в изменённых местах

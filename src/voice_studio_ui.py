@@ -15,37 +15,111 @@ STUDIO_HTML = """<!DOCTYPE html>
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Студия голосов из аудиокниг - {{ project_title }}</title>
+    <title>Студия голосов - {{ project_title }} v{{ version }}</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg: #020804; --inset: rgba(0, 14, 6, 0.72); --line: #1f8a4c; --line-dim: rgba(88, 245, 138, 0.25);
-            --line-faint: rgba(88, 245, 138, 0.14); --text: #d6f5df; --muted: #7aa889;
-            --green: #58f58a; --green-dim: #2fb861; --amber: #ffd23f; --cyan: #4fd8ff;
-            --red: #ff5c5c; --orange: #ff9b3d; --ink: #031208;
-            --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+            color-scheme: dark;
+            --bg: #020805;
+            --panel: #06140b;
+            --panel-2: #081a0f;
+            --inset: rgba(0, 0, 0, 0.38);
+            --line: #2b8a4b;
+            --line-dim: #17492a;
+            --line-faint: #0f2e1a;
+            --green: #58f58a;
+            --green-dim: #3fb866;
+            --text: #d3ecd9;
+            --muted: #7d9a86;
+            --amber: #ffd23f;
+            --orange: #ff9b3d;
+            --red: #ff4b45;
+            --cyan: #4fd8ff;
+            --violet: #c98bff;
+            --ink: #021a0b;
+            --mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;
+            --sans: 'IBM Plex Sans', 'Segoe UI', Roboto, Arial, sans-serif;
+            --cut: 14px;
         }
-        * { box-sizing: border-box; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html { background: var(--bg); }
         body {
-            margin: 0; background: var(--bg); color: var(--text);
-            font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+            font-family: var(--sans);
+            font-size: 14px;
+            line-height: 1.45;
+            background: radial-gradient(130% 90% at 50% 0%, #06200f 0%, #031009 45%, var(--bg) 100%) fixed;
+            color: var(--text);
+            padding: 22px 16px 40px;
             min-height: 100vh;
-            background-image: radial-gradient(circle at 20% 0%, rgba(31, 138, 76, 0.16), transparent 45%);
         }
-        .container { max-width: 1120px; margin: 0 auto; padding: 20px 16px 60px; }
-        .top {
-            display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-            border: 1px solid var(--line); background: rgba(0, 10, 4, 0.85); padding: 14px 18px; margin-bottom: 18px;
+        /* Фон: матрица, виньетка, CRT-строки (как на главной) */
+        #matrix { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; opacity: 0.7; }
+        body::before {
+            content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 40;
+            background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
         }
-        .top h1 { margin: 0; font-family: var(--mono); font-size: 20px; color: var(--green); }
-        .top .sub { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+        body::after {
+            content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 41;
+            background: repeating-linear-gradient(to bottom, transparent 0, transparent 2px, rgba(0, 0, 0, 0.16) 3px, transparent 4px);
+        }
+        .container { position: relative; z-index: 1; max-width: 980px; margin: 0 auto; }
+        a { color: var(--cyan); }
+        b, strong { color: #fff; font-weight: 600; }
+
+        /* Шапка CYBER-EDITION (идентична главной) */
+        .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin-bottom: 22px; }
+        .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .logo { width: 54px; height: 54px; border-radius: 6px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255, 75, 69, 0.6), 0 0 18px rgba(255, 75, 69, 0.45); }
+        .top h1 {
+            font-family: var(--mono); font-weight: 600; font-size: 28px; line-height: 1.15; letter-spacing: 0.5px;
+            color: var(--red); text-shadow: 0 0 8px rgba(255, 75, 69, 0.65), 0 0 22px rgba(255, 75, 69, 0.25);
+        }
+        .top h1 .name { text-transform: uppercase; }
+        .top h1 .edition { white-space: nowrap; }
+        .subtitle {
+            font-family: var(--mono); font-size: 13px; color: var(--green); margin-top: 6px; letter-spacing: 0.3px;
+            text-shadow: 0 0 6px rgba(88, 245, 138, 0.45);
+        }
+        .top-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+        .cursor { display: inline-block; margin-left: 4px; animation: blink 1.1s steps(1) infinite; }
+        @keyframes blink { 50% { opacity: 0; } }
+        .sys {
+            font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; line-height: 1.55;
+            white-space: nowrap; flex-shrink: 0; padding-top: 2px;
+        }
+        .sys b { color: var(--text); font-weight: 500; }
+        .sys .ok { color: var(--green); }
+        .sys .bad { color: var(--red); }
+        .sys .granted { color: var(--green); margin-top: 6px; text-shadow: 0 0 6px rgba(88, 245, 138, 0.5); }
+        .sys .granted span { color: var(--green-dim); }
+
+        /* Карточки со срезанными углами (как на главной) */
         .card {
-            border: 1px solid var(--line); background: rgba(0, 10, 4, 0.82); padding: 16px 18px; margin-bottom: 16px;
+            position: relative; margin-bottom: 20px; padding: 22px 24px;
+            background: var(--line);
+            clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
         }
+        .card::before {
+            content: ""; position: absolute; inset: 1px; z-index: 0;
+            background: radial-gradient(120% 100% at 50% 0%, #0b2615 0%, var(--panel) 55%, #040e08 100%);
+            clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+            box-shadow: inset 0 0 40px rgba(88, 245, 138, 0.06);
+        }
+        .card::after {
+            content: ""; position: absolute; inset: 6px; z-index: 0; pointer-events: none;
+            border: 1px solid rgba(88, 245, 138, 0.09);
+        }
+        .card > * { position: relative; z-index: 1; }
         .card h2 {
-            margin: 0 0 12px; font-family: var(--mono); font-size: 15px; color: var(--green);
-            text-transform: uppercase; letter-spacing: 0.6px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+            font-family: var(--mono); font-size: 16px; font-weight: 500; color: #e6f7ea;
+            text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 16px;
+            display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+            text-shadow: 0 0 6px rgba(88, 245, 138, 0.3);
         }
+        .card h2 i { font-style: normal; color: var(--green-dim); }
         .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
         .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; }
         .hint { font-size: 12px; color: var(--muted); }
@@ -53,52 +127,84 @@ STUDIO_HTML = """<!DOCTYPE html>
             background: rgba(0, 0, 0, 0.55); color: var(--text); border: 1px solid var(--line-dim);
             padding: 6px 9px; font-family: var(--mono); font-size: 12.5px;
         }
-        .field:focus, select:focus, textarea:focus { outline: none; border-color: var(--green); }
+        .field:focus, select:focus, textarea:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 1px rgba(88, 245, 138, 0.3); }
+
+        /* Кнопки в скобках [ ... ] как на главной */
         .btn {
             font-family: var(--mono); font-size: 12.5px; color: var(--text); text-decoration: none;
-            padding: 6px 11px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); cursor: pointer;
-            display: inline-block;
+            padding: 5px 10px; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-dim); cursor: pointer;
+            display: inline-block; transition: border-color 0.2s, color 0.2s, background 0.2s, box-shadow 0.2s;
         }
-        .btn:hover:not(:disabled) { border-color: var(--amber); color: #fff; }
+        .btn::before { content: "[ "; color: var(--amber); }
+        .btn::after { content: " ]"; color: var(--amber); }
+        .btn:hover:not(:disabled) { border-color: var(--amber); color: #fff; background: rgba(255, 210, 63, 0.07); }
         .btn:disabled { opacity: 0.45; cursor: not-allowed; }
         .btn-primary {
-            border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.1); font-weight: 600;
+            border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.10); font-weight: 600;
+            box-shadow: 0 0 10px rgba(88, 245, 138, 0.16);
         }
-        .btn-primary:hover:not(:disabled) { background: var(--green); color: var(--ink); }
+        .btn-primary::before, .btn-primary::after { color: var(--green); }
+        .btn-primary:hover:not(:disabled) {
+            background: var(--green); color: var(--ink); border-color: var(--green);
+            box-shadow: 0 0 16px rgba(88, 245, 138, 0.5);
+        }
+        .btn-primary:hover:not(:disabled)::before,
+        .btn-primary:hover:not(:disabled)::after { color: var(--ink); }
         .btn-danger {
-            border-color: rgba(255, 92, 92, 0.5); color: var(--red); background: rgba(255, 92, 92, 0.06);
+            border-color: rgba(255, 75, 69, 0.5); color: var(--red); background: rgba(255, 75, 69, 0.06);
         }
-        .btn-danger:hover:not(:disabled) { border-color: var(--red); background: rgba(255, 92, 92, 0.18); }
+        .btn-danger::before, .btn-danger::after { color: var(--red); }
+        .btn-danger:hover:not(:disabled) { border-color: var(--red); color: #fff; background: rgba(255, 75, 69, 0.20); }
+        .btn-nav-cta {
+            display: inline-flex; align-items: center; gap: 7px;
+            font-family: var(--mono); font-size: 12.5px; font-weight: 600; letter-spacing: 0.6px;
+            text-transform: uppercase; text-decoration: none; color: var(--amber);
+            padding: 7px 14px;
+            background: linear-gradient(90deg, rgba(255, 155, 61, 0.20) 0%, rgba(255, 210, 63, 0.12) 100%);
+            border: 1px solid var(--amber);
+            box-shadow: 0 0 14px rgba(255, 155, 61, 0.30), inset 0 0 12px rgba(255, 210, 63, 0.12);
+            clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+            transition: background 0.18s, color 0.18s, box-shadow 0.18s, transform 0.12s;
+        }
+        .btn-nav-cta:hover { background: var(--amber); color: var(--ink); box-shadow: 0 0 22px rgba(255, 210, 63, 0.65); transform: translateY(-1px); }
+
         .badge {
             font-family: var(--mono); font-size: 11px; padding: 2px 7px; border: 1px solid var(--line-dim);
-            color: var(--muted); white-space: nowrap;
+            background: rgba(0, 0, 0, 0.45); color: var(--muted); white-space: nowrap;
         }
         .badge.ok { color: var(--green); border-color: rgba(88, 245, 138, 0.45); background: rgba(88, 245, 138, 0.08); }
         .badge.warn { color: var(--amber); border-color: rgba(255, 210, 63, 0.45); background: rgba(255, 210, 63, 0.08); }
-        .badge.bad { color: var(--red); border-color: rgba(255, 92, 92, 0.45); background: rgba(255, 92, 92, 0.08); }
+        .badge.bad { color: var(--red); border-color: rgba(255, 75, 69, 0.45); background: rgba(255, 75, 69, 0.08); }
         .badge.cyan { color: var(--cyan); border-color: rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08); }
+        .badge.added { background: rgba(255, 210, 63, 0.18); color: var(--amber); border-color: var(--amber); font-weight: 700; }
+
+        .upload-area {
+            border: 3px double var(--line); padding: 18px 16px; text-align: center;
+            background: rgba(0, 0, 0, 0.34); box-shadow: inset 0 0 24px rgba(88, 245, 138, 0.06);
+        }
         .browse-box {
-            max-height: 240px; overflow-y: auto; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.45);
-            padding: 6px; margin-top: 8px;
+            max-height: 250px; overflow-y: auto; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.48);
+            padding: 6px; margin-top: 8px; scrollbar-color: var(--line-dim) rgba(0,0,0,0.4); scrollbar-width: thin;
         }
         .b-item {
-            display: flex; justify-content: space-between; align-items: center; padding: 5px 8px;
+            display: flex; justify-content: space-between; align-items: center; padding: 6px 9px;
             border-bottom: 1px solid var(--line-faint); cursor: pointer; font-family: var(--mono); font-size: 12.5px;
+            transition: background 0.15s;
         }
-        .b-item:hover { background: rgba(88, 245, 138, 0.08); }
-        .b-item.selected { background: rgba(88, 245, 138, 0.16); border-left: 3px solid var(--green); }
-        .progress-outer { border: 1px solid var(--line); height: 18px; padding: 2px; background: rgba(0,0,0,0.5); margin: 10px 0; }
-        .progress-inner { height: 100%; width: 0%; background: var(--green); transition: width 0.3s; }
+        .b-item:hover { background: rgba(88, 245, 138, 0.08); color: #fff; }
+        .b-item.selected { background: rgba(88, 245, 138, 0.16); border-left: 3px solid var(--green); color: #fff; }
+        .progress-outer { border: 1px solid var(--line); height: 18px; padding: 2px; background: rgba(0,0,0,0.55); margin: 10px 0; }
+        .progress-inner { height: 100%; width: 0%; background: var(--green); box-shadow: 0 0 10px rgba(88, 245, 138, 0.45); transition: width 0.3s; }
         .log-box {
             max-height: 180px; overflow-y: auto; background: rgba(0,0,0,0.55); border: 1px solid var(--line-dim);
             padding: 8px 10px; font-family: var(--mono); font-size: 11.5px; color: var(--green-dim);
+            scrollbar-color: var(--line-dim) rgba(0,0,0,0.4); scrollbar-width: thin;
         }
         .cluster-card {
-            border: 1px solid var(--line-dim); background: var(--inset); padding: 12px 14px; margin-bottom: 12px;
+            border: 1px solid var(--line-dim); background: var(--inset); padding: 14px 16px; margin-bottom: 14px;
+            box-shadow: inset 0 0 18px rgba(88, 245, 138, 0.04);
         }
-        .cluster-card.has-added {
-            border-color: rgba(255, 210, 63, 0.78); background: rgba(66, 52, 10, 0.28);
-        }
+        .cluster-card.has-added { border-color: rgba(255, 210, 63, 0.78); background: rgba(66, 52, 10, 0.28); }
         .cluster-card.collapsed .cluster-body { display: none; }
         .cluster-card.collapsed .cluster-head { border-bottom: none; padding-bottom: 0; margin-bottom: 0; }
         .cluster-head {
@@ -106,46 +212,40 @@ STUDIO_HTML = """<!DOCTYPE html>
             border-bottom: 1px solid var(--line-faint); padding-bottom: 8px; margin-bottom: 10px;
         }
         .clip-card {
-            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.35); padding: 10px 12px; margin-bottom: 8px;
+            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.38); padding: 10px 12px; margin-bottom: 8px;
         }
         .clip-card.is-added {
             border-color: rgba(255, 210, 63, 0.72); border-left: 4px solid var(--amber); background: rgba(78, 60, 12, 0.34);
         }
-        .badge.added {
-            background: rgba(255, 210, 63, 0.18); color: var(--amber); border-color: var(--amber); font-weight: 700;
-        }
         audio { width: 100%; margin-top: 6px; filter: hue-rotate(80deg) saturate(0.9); }
-        .add-form {
-            border-top: 1px dashed var(--line-dim); margin-top: 10px; padding-top: 10px; display: none;
-        }
+        .add-form { border-top: 1px dashed var(--line-dim); margin-top: 10px; padding-top: 10px; display: none; }
         .add-form.open { display: block; }
-        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
-        .role-chip {
-            font-family: var(--mono); font-size: 11px; padding: 2px 7px; cursor: pointer;
-            border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.45); color: var(--muted);
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+        .form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+        .role-chip, .tag-chip {
+            font-family: var(--mono); font-size: 11px; padding: 3px 8px; border: 1px solid var(--line-dim);
+            background: rgba(0,0,0,0.45); color: var(--muted); cursor: pointer; transition: border-color 0.15s, color 0.15s, background 0.15s;
         }
-        .role-chip.on { border-color: var(--cyan); color: var(--cyan); background: rgba(79, 216, 255, 0.14); }
-        .tag-chip[data-tag="светлый"].on { border-color: #58f58a; color: #58f58a; background: rgba(88, 245, 138, 0.16); }
-        .tag-chip[data-tag="нейтральный"].on { border-color: #93c5fd; color: #bfdbfe; background: rgba(96, 165, 250, 0.16); }
-        .tag-chip[data-tag="тёмный"].on { border-color: #f87171; color: #fecaca; background: rgba(239, 68, 68, 0.18); }
-        .tag-chip[data-tag="комизм допустим"].on, .tag-chip[data-tag="только комедия"].on { border-color: #fbbf24; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
-        .help-toggle {
-            display: inline-flex; align-items: center; justify-content: center;
-            width: 17px; height: 17px; border-radius: 50%; margin-left: 5px;
-            font-family: var(--mono); font-size: 10px; font-weight: 700; cursor: pointer;
-            border: 1px solid var(--line-dim); background: rgba(0,0,0,0.45); color: var(--cyan);
-            vertical-align: middle; padding: 0;
+        .role-chip:hover, .tag-chip:hover { border-color: var(--cyan); color: #fff; }
+        .role-chip.on, .tag-chip.on { border-color: var(--cyan); color: var(--cyan); background: rgba(79, 216, 255, 0.15); }
+        .tag-group-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+        .tag-group-title { font-family: var(--mono); font-size: 10.5px; color: var(--muted); min-width: 140px; }
+        .help-btn {
+            display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+            border-radius: 50%; border: 1px solid var(--cyan); color: var(--cyan); background: rgba(79, 216, 255, 0.08);
+            font-family: var(--mono); font-size: 10px; font-weight: 700; cursor: pointer; margin-left: 5px;
+            vertical-align: middle; padding: 0; line-height: 1;
         }
-        .help-toggle:hover, .help-toggle.open { border-color: var(--cyan); background: rgba(79, 216, 255, 0.18); color: #fff; }
+        .help-btn:hover, .help-btn.open { background: var(--cyan); color: #04120c; }
         .axis-help-box {
-            display: none; margin: 5px 0 6px; padding: 7px 10px; font-size: 11.5px; line-height: 1.45;
+            display: none; margin: 5px 0 6px; padding: 8px 10px; font-size: 11.5px; line-height: 1.45;
             background: rgba(6, 24, 28, 0.92); border: 1px solid rgba(79, 216, 255, 0.4); color: #d3e9f2;
         }
         .axis-help-box.open { display: block; }
-        .axis-help-box ul { margin: 4px 0 0 16px; padding: 0; }
+        .axis-help-box ul { margin: 4px 0 0 15px; padding: 0; }
         .axis-help-box li { margin-bottom: 2px; }
-        .adv-axes { margin-top: 8px; border: 1px dashed var(--line-dim); padding: 6px 10px; background: rgba(0,0,0,0.22); }
-        .adv-axes summary { cursor: pointer; font-family: var(--mono); font-size: 11.5px; color: var(--cyan); user-select: none; }
+        .v3-extra-box { margin-top: 8px; border: 1px solid var(--line-faint); background: rgba(0, 0, 0, 0.25); padding: 6px 10px; }
+        .v3-extra-box > summary { cursor: pointer; font-family: var(--mono); font-size: 11.5px; color: var(--cyan); user-select: none; }
         .take-attach-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(255, 210, 63, 0.45); background: rgba(45, 36, 8, 0.22); }
         .emo3-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 6px; }
         .emo3-card { border: 1px solid var(--line-faint); padding: 6px 8px; background: rgba(0,0,0,0.4); }
@@ -160,28 +260,61 @@ STUDIO_HTML = """<!DOCTYPE html>
         .tag-counter.full { color: var(--amber); font-weight: 700; }
         .list-row {
             display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
-            padding: 8px 10px; border: 1px solid var(--line-faint); background: rgba(0,0,0,0.35); margin-top: 6px;
+            padding: 10px 12px; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.38); margin-top: 8px;
         }
-        .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
-        .tab.on { border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.12); }
+        .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+        .tab.on { border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.14); box-shadow: 0 0 10px rgba(88, 245, 138, 0.25); }
+        .tab.on::before, .tab.on::after { color: var(--green); }
+        .foot { position: relative; z-index: 1; max-width: 980px; margin: 6px auto 0; font-family: var(--mono); font-size: 11px; color: var(--line); text-align: center; letter-spacing: 0.5px; }
+
+        /* Тёмные скроллбары как на главной */
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.45); }
+        ::-webkit-scrollbar-thumb { background: var(--line-dim); border: 2px solid rgba(0, 0, 0, 0.45); }
+        ::-webkit-scrollbar-thumb:hover { background: var(--line); }
+
+        @media (max-width: 720px) {
+            .top { flex-direction: column; }
+            .sys { text-align: left; white-space: normal; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+            .sys .granted { margin-top: 0; width: 100%; }
+            .top h1 { font-size: 21px; }
+            .logo { width: 44px; height: 44px; }
+            .subtitle { font-size: 11px; }
+            .card { padding: 18px 16px; --cut: 10px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .cursor { animation: none; }
+            * { transition: none !important; }
+        }
     </style>
 </head>
 <body>
+<canvas id="matrix" aria-hidden="true"></canvas>
 <div class="container">
-    <div class="top">
-        <div>
-            <h1>🎙 Студия голосов из аудиокниг</h1>
-            <div class="sub">Whisper сегментация · замер музыки/шума и F0 · ECAPA кластеризация · клон ESpeech / Qwen</div>
+    <header class="top">
+        <div class="brand">
+            <img class="logo" src="/favicon.svg" alt="" width="54" height="54">
+            <div>
+                <h1><span class="name">{{ project_title }}</span> v{{ version }} <span class="edition">[CYBER-EDITION]</span></h1>
+                <p class="subtitle">VOICE STUDIO // WHISPER SEGMENTATION &amp; ECAPA CLUSTERING // QWEN CLONE<span class="cursor">_</span></p>
+                <div class="top-nav">
+                    <a href="/" class="btn-nav-cta">← Назад к озвучке книг</a>
+                    <span class="badge warn" id="espeechBadge">ESpeech ноутбук: проверяю...</span>
+                </div>
+            </div>
         </div>
-        <div class="row">
-            <span class="badge warn" id="espeechBadge">ESpeech ноутбук: проверяю...</span>
-            <a href="/" class="btn">← Назад к книгам</a>
+        <div class="sys" id="sysPanel">
+            <div>ПАМЯТЬ: <b id="sysMem">...</b></div>
+            <div>ЗАГРУЗКА CPU: <b id="sysCpu">...</b></div>
+            <div>IP: <b id="sysIp">{{ host_ip }}</b></div>
+            <div>QWEN: <b id="sysLlm">...</b></div>
+            <div class="granted">«ACCESS GRANTED» <span>VOICE STUDIO: ACTIVE</span></div>
         </div>
-    </div>
+    </header>
 
     <!-- 1. Источник -->
     <div class="card">
-        <h2><span>1. Источник аудиокниги</span></h2>
+        <h2><span>1. Источник аудиокниги <i>/ Audio source</i></span></h2>
         <div class="tabs">
             <button type="button" class="btn tab on" id="tabServer" onclick="switchSrcTab('server')">Выбрать на сервере</button>
             <button type="button" class="btn tab" id="tabUpload" onclick="switchSrcTab('upload')">Загрузить файл</button>
@@ -200,8 +333,10 @@ STUDIO_HTML = """<!DOCTYPE html>
         </div>
 
         <div id="srcUpload" style="display:none;">
-            <input type="file" id="uploadAudioInput" accept=".mp3,.m4b,.m4a,.wav,.ogg,.flac,.opus" class="field">
-            <div class="hint mt8">Файл сохранится в рабочей папке сессии на сервере Freeman.</div>
+            <div class="upload-area">
+                <input type="file" id="uploadAudioInput" accept=".mp3,.m4b,.m4a,.wav,.ogg,.flac,.opus" class="field">
+                <div class="hint mt8">Файл сохранится в рабочей папке сессии на сервере Freeman.</div>
+            </div>
         </div>
 
         <div class="row mt12">
@@ -231,7 +366,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 
     <!-- 2. Прогресс -->
     <div class="card" id="progressCard" style="display:none;">
-        <h2><span>2. Разбор аудиокниги</span><span class="badge cyan" id="progStage">Ожидание</span></h2>
+        <h2><span>2. Разбор аудиокниги <i>/ Analysis</i></span><span class="badge cyan" id="progStage">Ожидание</span></h2>
         <div class="progress-outer"><div class="progress-inner" id="progBar"></div></div>
         <div class="log-box" id="progLog"></div>
     </div>
@@ -269,7 +404,7 @@ STUDIO_HTML = """<!DOCTYPE html>
     <!-- 4. Активный стол добавления голосов -->
     <div class="card">
         <h2>
-            <span>4. Добавленные на столе (<span id="customVoicesCount">{{ workbench_voices|length }}</span>)</span>
+            <span>4. Добавленные на столе (<span id="customVoicesCount">{{ workbench_voices|length }}</span>) <i>/ Workbench</i></span>
             <button type="button" class="btn btn-primary" id="btnFinishWorkbench" onclick="finishAndClearWorkbench()" title="Сохранить все голоса в комплексе, очистить рабочий стол и удалить временные нарезки аудиокниг с диска">✓ Применить и очистить стол</button>
         </h2>
         <div id="workbenchNotice" class="hint" style="display:none;margin-bottom:8px;padding:7px 10px;border:1px solid var(--green);background:rgba(88,245,138,0.10);color:var(--green);"></div>
@@ -330,7 +465,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 
     <!-- 5. Временные сессии парсинга -->
     <div class="card">
-        <h2><span>5. Временные сессии парсинга (<span id="sessionsCount">{{ sessions|length }}</span>)</span></h2>
+        <h2><span>5. Временные сессии парсинга (<span id="sessionsCount">{{ sessions|length }}</span>) <i>/ Sessions</i></span></h2>
         <div id="sessionsBox">
             {% if sessions %}
             {% for s in sessions %}
@@ -1145,15 +1280,68 @@ function refreshEspeechBadge() {
         b.textContent = d.ok ? 'ESpeech ноутбук: ОНЛАЙН' : 'ESpeech ноутбук: ОФЛАЙН';
     }).catch(() => {});
 }
+(function initMatrix() {
+    const cv = document.getElementById('matrix');
+    if (!cv || !cv.getContext) return;
+    const ctx = cv.getContext('2d');
+    const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const size = 15;
+    let cols = [], w = 0, h = 0;
+    function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        w = window.innerWidth; h = window.innerHeight;
+        cv.width = w * dpr; cv.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const n = Math.ceil(w / size);
+        cols = Array.from({ length: n }, () => ({ y: Math.random() * h, v: 0.4 + Math.random() * 0.9, on: Math.random() < 0.8 }));
+        ctx.fillStyle = '#020805'; ctx.fillRect(0, 0, w, h);
+    }
+    function frame() {
+        ctx.fillStyle = 'rgba(2, 8, 5, 0.07)';
+        ctx.fillRect(0, 0, w, h);
+        ctx.font = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--mono');
+        cols.forEach((c, i) => {
+            if (!c.on) return;
+            const bright = Math.random() < 0.06;
+            ctx.fillStyle = bright ? 'rgba(150, 255, 180, 0.85)' : 'rgba(60, 190, 100, 0.55)';
+            ctx.fillText(Math.random() < 0.5 ? '0' : '1', i * size, c.y);
+            c.y += size * c.v;
+            if (c.y > h + size) { c.y = -size * Math.random() * 20; c.on = Math.random() < 0.8; }
+        });
+    }
+    resize();
+    window.addEventListener('resize', resize);
+    if (still) { for (let k = 0; k < 60; k++) frame(); return; }
+    setInterval(() => { if (!document.hidden && document.hasFocus()) frame(); }, 150);
+})();
+
+function refreshSys() {
+    fetch('/sysinfo').then(r => r.json()).then(d => {
+        const m = document.getElementById('sysMem');
+        const c = document.getElementById('sysCpu');
+        const ip = document.getElementById('sysIp');
+        const llm = document.getElementById('sysLlm');
+        if (m) m.textContent = d.mem;
+        if (c) c.textContent = d.cpu;
+        if (ip && d.ip) ip.textContent = d.ip;
+        if (llm) {
+            llm.textContent = d.llm ? 'ONLINE' : 'OFFLINE';
+            llm.className = d.llm ? 'ok' : 'bad';
+        }
+    }).catch(() => {});
+}
+refreshSys();
+setInterval(() => { if (!document.hidden) refreshSys(); }, 10000);
+
 refreshEspeechBadge();
 browseServer('/mnt/city17');
 </script>
+<footer class="foot">{{ project_title|upper }} v{{ version }} // VOICE STUDIO // OFFLINE NEURAL PIPELINE</footer>
 </body>
 </html>
 """
 
 
-def register_studio_routes(app, on_voice_deleted=None):
+def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
     @app.route("/voice_studio")
     def voice_studio_page():
         config.load_custom_voices()
@@ -1185,6 +1373,8 @@ def register_studio_routes(app, on_voice_deleted=None):
         return render_template_string(
             STUDIO_HTML,
             project_title=config.PROJECT_TITLE,
+            version=getattr(config, "VERSION", "0.9.0"),
+            host_ip=(request.host.split(":")[0] if request.host else "192.168.31.200"),
             custom_voices=custom,
             workbench_voices=workbench_voices,
             archived_voices=archived_voices,
@@ -1292,11 +1482,16 @@ def register_studio_routes(app, on_voice_deleted=None):
     def vs_add_voice():
         data = request.get_json(silent=True) or {}
         try:
-            return jsonify(voice_studio.add_voice_from_clip(
+            res = voice_studio.add_voice_from_clip(
                 str(data.get("session_id") or ""),
                 str(data.get("clip_id") or ""),
                 data,
-            ))
+            )
+            if res.get("ok") and callable(on_voice_changed):
+                vid = (res.get("voice") or {}).get("id") or str(data.get("id") or "").strip().lower()
+                if vid:
+                    on_voice_changed(vid)
+            return jsonify(res)
         except Exception as e:
             return jsonify(ok=False, error=str(e))
 

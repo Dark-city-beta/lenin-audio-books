@@ -16,6 +16,7 @@ API:
 """
 import base64
 import concurrent.futures
+import gc
 import io
 import json
 import os
@@ -25,6 +26,9 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+os.environ.setdefault("OMP_NUM_THREADS", "2")
 
 import numpy as np
 import soundfile as sf
@@ -39,8 +43,6 @@ os.makedirs(LOGS, exist_ok=True)
 os.chdir(APPLIO)  # Applio ищет свои модели (contentvec, rmvpe) от своей папки
 sys.path.insert(0, APPLIO)
 
-from rvc.infer.infer import VoiceConverter  # noqa: E402
-
 LOG = os.path.join(LOGS, "rvc_server.log")
 _safe = re.compile(r"^[A-Za-z0-9_.-]{1,60}$")
 
@@ -52,11 +54,52 @@ def log(msg: str) -> None:
         f.write(line + "\n")
 
 
-VC = VoiceConverter()
+VC = None  # ленивая инициализация VoiceConverter при первом /convert (экономит ~3.5 ГБ commit RAM в простое)
 LOCK = threading.Lock()
+IDLE_OFFLOAD_SEC = 900  # выгрузка RVC/HuBERT из VRAM через 15 мин простоя
+_last_used = 0.0
 # Перевод голоса только в одном постоянном потоке (11.12.2026): каждый запрос HTTP-сервер обрабатывает в новом
 # потоке, и PyTorch/CUDA оставлял за каждым таким потоком память (сервер дорос до 6,6 ГБ). Как в espeech_server.py.
 GPU_EXEC = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
+
+
+def _get_vc():
+    global VC
+    if VC is None:
+        from rvc.infer.infer import VoiceConverter
+        VC = VoiceConverter()
+    return VC
+
+
+def _unload_rvc():
+    if VC is None:
+        return False
+    import torch
+    changed = bool(VC.net_g is not None or VC.hubert_model is not None or VC.loaded_model)
+    VC.net_g = None
+    VC.vc = None
+    VC.hubert_model = None
+    VC.loaded_model = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        try:
+            torch.cuda.ipc_collect()
+        except Exception:
+            pass
+    return changed
+
+
+def _idle_watchdog():
+    while True:
+        time.sleep(30)
+        if _last_used > 0 and (time.time() - _last_used) > IDLE_OFFLOAD_SEC:
+            if VC is not None and (VC.net_g is not None or VC.hubert_model is not None) and LOCK.acquire(blocking=False):
+                try:
+                    if GPU_EXEC.submit(_unload_rvc).result():
+                        log(f"простой {IDLE_OFFLOAD_SEC // 60} мин: модели RVC выгружены из VRAM")
+                finally:
+                    LOCK.release()
 
 
 def models() -> list:
@@ -77,16 +120,38 @@ def convert(name: str, x: np.ndarray, sr: int, pitch: int, index_rate: float, pr
     if peak > 1:
         a16 /= peak
     with LOCK:
-        VC.get_vc(pth, 0)
-        if not VC.hubert_model:
-            VC.load_hubert("contentvec")
-            VC.last_embedder_model = "contentvec"
-        out = VC.vc.pipeline(model=VC.hubert_model, net_g=VC.net_g, sid=0, audio=a16, pitch=int(pitch),
-                             f0_method="rmvpe", file_index=index if os.path.exists(index) else "",
-                             index_rate=float(index_rate), pitch_guidance=VC.use_f0, volume_envelope=1.0,
-                             version=VC.version, protect=float(protect), f0_autotune=False,
-                             f0_autotune_strength=1.0, proposed_pitch=False, proposed_pitch_threshold=155.0)
-        return np.asarray(out, dtype=np.float32), VC.tgt_sr
+        global _last_used
+        _last_used = time.time()
+        last_err = None
+        for attempt in range(2):
+            try:
+                vc_inst = _get_vc()
+                vc_inst.get_vc(pth, 0)
+                if not vc_inst.hubert_model:
+                    vc_inst.load_hubert("contentvec")
+                    vc_inst.last_embedder_model = "contentvec"
+                out = vc_inst.vc.pipeline(model=vc_inst.hubert_model, net_g=vc_inst.net_g, sid=0, audio=a16, pitch=int(pitch),
+                                     f0_method="rmvpe", file_index=index if os.path.exists(index) else "",
+                                     index_rate=float(index_rate), pitch_guidance=vc_inst.use_f0, volume_envelope=1.0,
+                                     version=vc_inst.version, protect=float(protect), f0_autotune=False,
+                                     f0_autotune_strength=1.0, proposed_pitch=False, proposed_pitch_threshold=155.0)
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                return np.asarray(out, dtype=np.float32), vc_inst.tgt_sr
+            except Exception as e:
+                last_err = e
+                is_oom = "out of memory" in str(e).lower() or "cuda" in str(e).lower()
+                if is_oom:
+                    _unload_rvc()
+                    if attempt == 0:
+                        log(f"{name}: CUDA OOM, очистил VRAM и повторяю попытку...")
+                        continue
+                raise
+        raise last_err
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -103,12 +168,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/health"):
+            loaded = os.path.basename(os.path.dirname(VC.loaded_model or "")) if VC is not None else None
             return self._json(200, {"ok": True, "models": models(),
-                                    "loaded": os.path.basename(os.path.dirname(VC.loaded_model or "")) or None})
+                                    "loaded": loaded or None})
         self._json(404, {"error": "нет такого адреса"})
 
     def do_POST(self):
         try:
+            if self.path.startswith("/unload"):
+                with LOCK:
+                    done = GPU_EXEC.submit(_unload_rvc).result()
+                if done:
+                    log("выгрузка RVC из VRAM по запросу /unload")
+                return self._json(200, {"ok": True, "unloaded": done})
             if not self.path.startswith("/convert"):
                 return self._json(404, {"error": "нет такого адреса"})
             n = int(self.headers.get("Content-Length") or 0)
@@ -132,5 +204,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    log(f"сервер RVC слушает http://{HOST}:{PORT}, модели: {', '.join(models()) or 'нет'}")
+    threading.Thread(target=_idle_watchdog, daemon=True).start()
+    log(f"сервер RVC слушает http://{HOST}:{PORT} (выгрузка из VRAM через {IDLE_OFFLOAD_SEC // 60} мин простоя), модели: {', '.join(models()) or 'нет'}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

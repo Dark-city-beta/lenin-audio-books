@@ -1,3 +1,4 @@
+import re
 """
 Lenin Audio Books 0.4: автокастинг голосов персонажей.
 
@@ -39,13 +40,15 @@ def _tier(vid: str, prefer_qwen: bool = False, allow_atypical: bool = False):
     if prefer_qwen:
         if info.get("qwen"):
             prio = 0
-        elif info["engine"] == "silero":
+        elif info["engine"] == "espeech_ref":
             prio = 1
-        elif info["engine"] == "silero_cis":
+        elif info["engine"] == "silero":
             prio = 2
-        else:
+        elif info["engine"] == "silero_cis":
             prio = 3
-        return (int(atypical), prio)
+        else:
+            prio = 4
+        return (prio, int(atypical))
     return (int(atypical), ENGINE_PRIORITY.get(info["engine"], 9))
 
 
@@ -72,23 +75,49 @@ def _auto(info: Dict) -> bool:
     return info.get("auto_cast", True)
 
 
-def voice_pool(gender: str, narrator_voice: str, excluded_voices: Optional[List[str]] = None) -> List[str]:
+def voice_pool(
+    gender: str,
+    narrator_voice: str,
+    excluded_voices: Optional[List[str]] = None,
+    disabled_subgroups: Optional[set] = None,
+    prefer_qwen: bool = False,
+) -> List[str]:
     """Голоса для автокастинга заданного пола в порядке раздачи."""
     catalog = config.VOICE_CATALOG
     excluded = set(excluded_voices or [])
+    dis_sg = set(disabled_subgroups or ())
     narrator = catalog.get(narrator_voice, {})
     reserved = {narrator_voice}
     allowed_g = ("neutral",) if gender == "neutral" else (gender, "neutral")
-    cands = [v for v, i in catalog.items()
-             if i["gender"] in allowed_g and i.get("auto_cast", True) and v not in excluded and v not in reserved]
+    cands = []
+    if prefer_qwen:
+        cands = [
+            v for v, i in catalog.items()
+            if i["gender"] in allowed_g and i.get("qwen")
+            and i.get("subgroup") not in dis_sg
+            and v not in excluded and v not in reserved
+        ]
+    if not cands:
+        cands = [
+            v for v, i in catalog.items()
+            if i["gender"] in allowed_g and i.get("auto_cast", True)
+            and i.get("subgroup") not in dis_sg
+            and v not in excluded and v not in reserved
+        ]
     if not cands:  # всё отключено: берём любые включённые голоса этого пола, кроме голосов рассказчика
-        cands = [v for v, i in catalog.items()
-                 if i["gender"] in allowed_g and v not in excluded and v not in reserved and _auto(i)]
+        cands = [
+            v for v, i in catalog.items()
+            if i["gender"] in allowed_g and i.get("subgroup") not in dis_sg
+            and v not in excluded and v not in reserved and (_auto(i) or (prefer_qwen and i.get("qwen")))
+        ]
     if not cands:  # совсем ничего: любые включённые голоса
-        cands = [v for v, i in catalog.items() if v not in excluded and v not in reserved and _auto(i)] or [narrator_voice]
+        cands = [
+            v for v, i in catalog.items()
+            if v not in excluded and v not in reserved and (_auto(i) or (prefer_qwen and i.get("qwen")))
+        ] or [narrator_voice]
 
     refs = [narrator["f0"]] if narrator.get("gender") == gender and "f0" in narrator else []
-    return _distinct_order(cands, refs)
+    return _distinct_order(cands, refs, prefer_qwen=prefer_qwen)
 
 
 def _talks_with(script: List[Dict]) -> Dict[str, Counter]:
@@ -518,6 +547,190 @@ def _llm_director_cast(
     return picks, reasons
 
 
+
+# --- Канонические голоса по умолчанию для выбранной вселенной ---
+# Ключ верхнего уровня = id вселенной из universes/ (например "warhammer40k").
+# Ангрон (wh40k_angron) намеренно не закреплён - добавим после утверждения голоса.
+UNIVERSE_CANONICAL_VOICES: Dict[str, Dict[str, List[str]]] = {
+    "warhammer40k": {
+        "wh40k_emperor": [
+            "император", "император человечества", "повелитель человечества",
+            "бог-император", "бог император", "владыка человечества",
+        ],
+        "wh40k_malcador": [
+            "малкадор", "сигиллит", "малкадор сигиллит", "малкадор-сигиллит",
+            "регент терры", "первый лорд терры",
+        ],
+        "wh40k_lion": [
+            "лев эль'джонсон", "лев эль джонсон", "лев эльджонсон",
+            "лион эль'джонсон", "лион эль джонсон", "эль'джонсон", "эль джонсон", "лев",
+        ],
+        "wh40k_fulgrim": ["фулгрим", "феникиец", "примарх фулгрим"],
+        "wh40k_perturabo": ["пертурабо", "повелитель железа", "примарх пертурабо"],
+        "wh40k_khan": [
+            "джагатай хан", "джагатай-хан", "джагатай", "ягатай хан", "ягатай",
+            "великий хан", "каган", "примарх джагатай",
+        ],
+        "wh40k_russ": [
+            "леман русс", "леман рус", "русс", "волчий король",
+            "палач императора", "примарх русс", "примарх леман русс",
+        ],
+        "wh40k_dorn": [
+            "рогал дорн", "дорн", "преторианец терры", "примарх дорн", "примарх рогал дорн",
+        ],
+        "wh40k_curze": [
+            "конрад керз", "керз", "ночной призрак", "примарх керз",
+        ],
+        "wh40k_sanguinius": [
+            "сангвиний", "великий ангел", "крылатый примарх", "примарх сангвиний",
+        ],
+        "wh40k_ferrus": [
+            "феррус манус", "феррус", "железнорукий", "горгон", "примарх феррус",
+        ],
+        "wh40k_guilliman": [
+            "робут жиллиман", "робуте жиллиман", "жиллиман", "жилиман",
+            "гиллиман", "робут гиллиман", "владыка ультрамара", "примарх жиллиман",
+        ],
+        "wh40k_mortarion": [
+            "мортарион", "бледный король", "повелитель смерти", "примарх мортарион",
+        ],
+        "wh40k_magnus": [
+            "магнус красный", "магнус", "алый король", "магнус рыжий",
+            "повелитель просперо", "примарх магнус",
+        ],
+        "wh40k_horus": [
+            "хорус луперкаль", "хорус", "гор луперкаль", "гор", "луперкаль",
+            "воитель хорус", "воитель гор", "примарх хорус", "примарх гор",
+        ],
+        "wh40k_lorgar": [
+            "лоргар аврелиан", "лоргар", "аврелиан", "уризен", "примарх лоргар",
+        ],
+        "wh40k_vulkan": [
+            "вулкан", "владыка драконов", "примарх вулкан",
+        ],
+        "wh40k_corax": [
+            "корвус коракс", "коракс", "повелитель воронов", "примарх коракс",
+        ],
+        "wh40k_alpharius": [
+            "альфарий", "омегон", "альфарий омегон", "альфарий / омегон",
+            "альфарий-омегон", "примарх альфарий",
+        ],
+    }
+}
+
+_CANON_LEAD_TITLES = ("примарх", "лорд", "владыка", "магистр", "отец", "воитель", "брат")
+_CANON_NON_SELF_PREFIXES = (
+    "сын", "сыны", "воин", "жрец", "слуга", "капитан", "сержант", "офицер",
+    "легионер", "десантник", "гвардеец", "страж", "гонец", "посланник",
+    "чемпион", "ветеран", "командир", "магистр ордена", "апотекарий", "капеллан",
+)
+
+
+def _norm_canon_name(text: str) -> str:
+    s = (text or "").lower().replace("ё", "е")
+    s = re.sub(r"\([^)]*\)", " ", s)
+    s = s.replace("’", "'").replace("`", "'").replace("«", " ").replace("»", " ")
+    s = re.sub(r"[^a-zа-я0-9'\s/-]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def match_universe_voice(
+    speaker: str,
+    universe: str,
+    excluded: Optional[set] = None,
+    disabled_subgroups: Optional[set] = None,
+    narrator_voice: str = "",
+) -> Optional[str]:
+    """Возвращает каноничный voice_id для персонажа в выбранной вселенной, если голос доступен."""
+    table = UNIVERSE_CANONICAL_VOICES.get((universe or "").strip())
+    if not table or not speaker:
+        return None
+    norm = _norm_canon_name(speaker)
+    if not norm:
+        return None
+    # Защита от ролей вида "сын Хоруса", "воин Льва", "жрец Императора"
+    for bad in _CANON_NON_SELF_PREFIXES:
+        if norm == bad or norm.startswith(bad + " "):
+            return None
+
+    # Снимаем ведущие титулы вроде "примарх Магнус" -> "магнус"
+    stripped = norm
+    for tit in _CANON_LEAD_TITLES:
+        if stripped.startswith(tit + " "):
+            stripped = stripped[len(tit) + 1:].strip()
+
+    excl = excluded or set()
+    dis_sg = disabled_subgroups or set()
+
+    def _usable(vid: str) -> bool:
+        info = config.VOICE_CATALOG.get(vid)
+        if not info or vid in excl or vid == narrator_voice:
+            return False
+        if info.get("subgroup") in dis_sg:
+            return False
+        return True
+
+    # 1. Точное совпадение с нормализованным именем или именем без титула
+    for vid, aliases in table.items():
+        if not _usable(vid):
+            continue
+        for al in aliases:
+            na = _norm_canon_name(al)
+            if norm == na or stripped == na:
+                return vid
+
+    # 2. Составное имя (например "Магнус Красный, повелитель Просперо"): ищем точное вхождение многословного алиаса
+    for vid, aliases in table.items():
+        if not _usable(vid):
+            continue
+        for al in aliases:
+            na = _norm_canon_name(al)
+            if " " in na and (norm.startswith(na + " ") or stripped.startswith(na + " ")):
+                return vid
+    return None
+
+
+def apply_universe_canonical_voices(
+    script: List[Dict],
+    universe: str,
+    characters: Optional[List[Dict]] = None,
+    narrator_voice: str = "",
+    excluded_voices: Optional[List[str]] = None,
+    disabled_subgroups: Optional[List[str]] = None,
+) -> Dict[str, str]:
+    """Применяет канонические голоса вселенной к уже разобранному сценарию. Возвращает {имя: voice_id}."""
+    if not script or (universe or "").strip() not in UNIVERSE_CANONICAL_VOICES:
+        return {}
+    excl = set(excluded_voices or [])
+    dis_sg = set(disabled_subgroups or [])
+    applied: Dict[str, str] = {}
+    seen_speakers = []
+    for e in script:
+        if e.get("type") == "dialogue":
+            spk = e.get("speaker") or ""
+            if spk and spk not in seen_speakers:
+                seen_speakers.append(spk)
+    for spk in seen_speakers:
+        vid = match_universe_voice(spk, universe, excluded=excl, disabled_subgroups=dis_sg, narrator_voice=narrator_voice)
+        if vid:
+            applied[spk] = vid
+    if not applied:
+        return {}
+    for e in script:
+        if e.get("type") == "dialogue":
+            spk = e.get("speaker") or ""
+            if spk in applied:
+                e["voice"] = applied[spk]
+                e["cast_reason"] = f"канон вселенной ({universe})"
+    if characters:
+        for c in characters:
+            nm = c.get("name") or ""
+            if nm in applied:
+                c["voice"] = applied[nm]
+                c["cast_reason"] = f"канон вселенной ({universe})"
+    return applied
+
+
 def cast_voices(
     script: List[Dict],
     narrator_voice: str,
@@ -530,6 +743,7 @@ def cast_voices(
     char_traits: Optional[Dict[str, List[str]]] = None,
     use_llm_director: bool = False,
     roster: Optional[Dict] = None,
+    universe: str = "",
 ) -> Dict[str, str]:
     """
     Назначает голоса всем персонажам сценария (меняет script на месте). Возвращает {персонаж: голос}.
@@ -568,10 +782,21 @@ def cast_voices(
             spk = e.get("speaker") or "Персонаж"
             if spk not in roles_map:
                 roles_map[spk] = (char_roles or {}).get(spk) or e.get("role") or "human"
+    canon_table = UNIVERSE_CANONICAL_VOICES.get((universe or "").strip()) or {}
+    canon_reserved = set(canon_table.keys()) if canon_table else set()
+    pool_excluded = excluded | canon_reserved
+    # В режиме Qwen/ESpeech безэмоциональные Silero/СНГ исключаются из автокастинга, пока есть живые голоса
+    eff_disabled_sg = (disabled_sg | {"silero", "silero_cis"}) if prefer_qwen else disabled_sg
     pools = {}
     for g in ("male", "female", "neutral"):
-        hp = _role_voice_pool("human", g, narrator_voice, excluded, disabled_sg, v_roles, prefer_qwen=prefer_qwen)
-        pools[g] = hp or voice_pool(g, narrator_voice, excluded_voices)
+        hp = _role_voice_pool("human", g, narrator_voice, pool_excluded, eff_disabled_sg, v_roles, prefer_qwen=prefer_qwen)
+        if not hp and prefer_qwen:
+            hp = _role_voice_pool("human", g, narrator_voice, pool_excluded, disabled_sg, v_roles, prefer_qwen=prefer_qwen)
+        pools[g] = hp or voice_pool(
+            g, narrator_voice, list(pool_excluded),
+            disabled_subgroups=eff_disabled_sg if prefer_qwen else disabled_sg,
+            prefer_qwen=prefer_qwen,
+        )
     # Главные герои этой книги: их голос не делим ни с кем, даже если так записано в серии
     top = {s for s, _n in counts.most_common(3)}
     holder: Dict[str, str] = {}
@@ -580,11 +805,26 @@ def cast_voices(
     def clash(spk: str, v: str) -> int:
         """Сколько раз spk говорит рядом с теми, у кого уже голос v."""
         return sum(n for o, n in co.get(spk, {}).items() if mapping.get(o) == v)
+    # Канонические персонажи выбранной вселенной (Император, Малкадор, 17 примархов для WH40k)
+    if canon_table:
+        for spk, _n in counts.most_common():
+            if spk in mapping:
+                continue
+            cv = match_universe_voice(spk, universe, excluded=excluded, disabled_subgroups=disabled_sg, narrator_voice=narrator_voice)
+            if cv and holder.get(cv) not in top and not clash(spk, cv):
+                mapping[spk] = cv
+                kept.append(spk)
+                holder.setdefault(cv, spk)
+                cast_reasons[spk] = f"канон вселенной ({universe})"
+
     for spk, _n in counts.most_common():
+        if spk in mapping:
+            continue
         g = genders[spk].most_common(1)[0][0]
         v = fixed.get(spk)
-        # Голос серии (в том числе выбранный вручную) оставляем, если он включён и не у рассказчика
+        # Голос серии оставляем, если он включён, не в отключённой/Silero-группе (при Qwen) и не у рассказчика
         if v and v in config.VOICE_CATALOG and v not in excluded and v not in reserved \
+                and config.VOICE_CATALOG[v].get("subgroup") not in eff_disabled_sg \
                 and config.VOICE_CATALOG[v]["gender"] == g and holder.get(v) not in top and not clash(spk, v):
             mapping[spk] = v
             kept.append(spk)
@@ -639,7 +879,9 @@ def cast_voices(
             continue
         chosen = None
         if role != "human":
-            spec_pool = _role_voice_pool(role, g, narrator_voice, excluded, disabled_sg, v_roles, prefer_qwen=prefer_qwen)
+            spec_pool = _role_voice_pool(role, g, narrator_voice, pool_excluded, eff_disabled_sg, v_roles, prefer_qwen=prefer_qwen)
+            if not spec_pool and prefer_qwen:
+                spec_pool = _role_voice_pool(role, g, narrator_voice, pool_excluded, disabled_sg, v_roles, prefer_qwen=prefer_qwen)
             spec_free = [v for v in spec_pool if v not in series_taken and v not in in_book] or [v for v in spec_pool if v not in in_book]
             if spec_free:
                 chosen, rsn = _pick_by_tags(spec_free, spk)

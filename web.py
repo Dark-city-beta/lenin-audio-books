@@ -27,7 +27,8 @@ state = {
     "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
     "series": "",  # серия книг, заданная вручную ("" = определить по книге)
     "universe": "",  # вселенная словаря ударений: "" = по книге, "none" = без неё, иначе имя из universes/
-    "synth": "silero",  # синтез: silero (процессор Freeman) или espeech (видеокарта ноутбука)
+    "synth": "espeech",  # синтез: espeech (Qwen/ESpeech на ноутбуке) или silero (резерв CPU Freeman)
+    "live_qwen_only": False,  # режим «Только живые (Qwen)»: подсвеченная кнопка и блокировка голосов Silero/СНГ
     "moods": False,  # живое чтение: настроение сцены и образцы голоса под него (src/moods.py, только ESpeech)
     "is_running": False,
     "is_analyzing": False,
@@ -192,6 +193,58 @@ HTML_TEMPLATE = """
         .btn-action-small::after { content: " ]"; color: var(--amber); }
         .btn-action-small:hover:not(:disabled) { border-color: var(--amber); color: #fff; background: rgba(255, 210, 63, 0.06); }
         .btn-action-small:disabled { opacity: 0.45; cursor: not-allowed; }
+        .top-cta-row { margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .btn-studio-cta {
+            position: relative; display: inline-flex; align-items: center; gap: 8px;
+            font-family: var(--mono); font-size: 13px; font-weight: 600; letter-spacing: 0.7px;
+            text-transform: uppercase; text-decoration: none; color: var(--amber);
+            padding: 8px 16px;
+            background: linear-gradient(90deg, rgba(255, 155, 61, 0.20) 0%, rgba(255, 210, 63, 0.12) 100%);
+            border: 1px solid var(--amber);
+            box-shadow: 0 0 14px rgba(255, 155, 61, 0.30), inset 0 0 12px rgba(255, 210, 63, 0.12);
+            clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+            transition: background 0.18s, color 0.18s, box-shadow 0.18s, transform 0.12s;
+        }
+        .btn-studio-cta .cta-tag {
+            font-size: 10.5px; color: var(--orange); border-left: 1px solid rgba(255, 210, 63, 0.4);
+            padding-left: 8px; letter-spacing: 0.4px;
+        }
+        .btn-studio-cta:hover {
+            background: var(--amber); color: var(--ink);
+            box-shadow: 0 0 22px rgba(255, 210, 63, 0.65);
+            transform: translateY(-1px);
+        }
+        .btn-studio-cta:hover .cta-tag { color: var(--ink); border-left-color: rgba(2, 26, 11, 0.4); }
+        .btn-studio-cta.compact { font-size: 11.5px; padding: 5px 12px; }
+        .btn-action-small.btn-save-flash {
+            border-color: var(--green); color: var(--green); font-weight: 700;
+            background: rgba(88, 245, 138, 0.20);
+            box-shadow: 0 0 16px rgba(88, 245, 138, 0.55), inset 0 0 8px rgba(88, 245, 138, 0.18);
+            animation: saveBtnFlash 0.45s ease-out;
+        }
+        .btn-action-small.btn-save-flash::before,
+        .btn-action-small.btn-save-flash::after { color: var(--green); }
+        @keyframes saveBtnFlash {
+            0% { transform: scale(0.95); box-shadow: 0 0 22px rgba(88, 245, 138, 0.85); }
+            60% { transform: scale(1.03); }
+            100% { transform: scale(1); }
+        }
+        @keyframes savedMsgPulse {
+            0% { background: rgba(88, 245, 138, 0.28); color: #fff; padding: 2px 7px; }
+            100% { background: transparent; padding: 2px 0; }
+        }
+        .saved-pulse { display: inline-block; font-family: var(--mono); animation: savedMsgPulse 1.1s ease-out; }
+        .btn-action-small.preset-live-active {
+            border-color: var(--green); color: var(--green); font-weight: 700;
+            background: rgba(88, 245, 138, 0.16);
+            box-shadow: 0 0 14px rgba(88, 245, 138, 0.45), inset 0 0 8px rgba(88, 245, 138, 0.12);
+        }
+        .btn-action-small.preset-live-active::before,
+        .btn-action-small.preset-live-active::after { color: var(--green); }
+        .btn-action-small.preset-live-active:hover:not(:disabled) {
+            border-color: var(--green); color: #fff; background: rgba(88, 245, 138, 0.24);
+            box-shadow: 0 0 18px rgba(88, 245, 138, 0.6);
+        }
         .btn-play {
             font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;
             padding: 6px 12px; border: 1px solid var(--orange); background: rgba(255, 155, 61, 0.06); color: var(--amber);
@@ -356,6 +409,10 @@ HTML_TEMPLATE = """
         /* Отключение категории голосов целиком */
         .sg-cat-toggle { margin-right: 4px; width: 20px; height: 20px; }
         .engine-group.cat-disabled > summary.engine-group-header { opacity: 0.52; filter: grayscale(0.35); }
+        .engine-group.cat-locked > summary.engine-group-header { opacity: 0.40; filter: grayscale(0.70); }
+        .engine-group.cat-locked .sg-cat-toggle,
+        .engine-group.cat-locked .voice-toggle,
+        .engine-group.cat-locked .btn-narrator { opacity: 0.35; cursor: not-allowed; }
         .badge-cat-off {
             font-family: var(--mono); font-size: 10.5px; color: var(--red);
             border: 1px solid rgba(255, 92, 92, 0.45); background: rgba(255, 92, 92, 0.08);
@@ -368,12 +425,101 @@ HTML_TEMPLATE = """
             color: var(--cyan); border: 1px solid rgba(79, 216, 255, 0.45); background: rgba(79, 216, 255, 0.08);
             padding: 1px 5px; vertical-align: middle; font-weight: 500;
         }
-        .cast-line-play { font-size: 11px; padding: 5px 8px; flex: none; }
+        .cast-line-play { font-size: 11px; padding: 5px 8px; flex: none; transition: all 0.2s; }
+        .cast-line-play.busy {
+            border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.18);
+            box-shadow: 0 0 12px rgba(88, 245, 138, 0.45), inset 0 0 6px rgba(88, 245, 138, 0.16);
+            font-weight: 700; animation: synthPulse 1.3s ease-in-out infinite;
+        }
+        .cast-line-play.queued {
+            border-color: var(--amber); color: var(--amber); background: rgba(255, 210, 63, 0.14);
+            box-shadow: 0 0 8px rgba(255, 210, 63, 0.30); font-weight: 600;
+        }
+        .cast-line-play.ready {
+            border-color: var(--green-dim); color: var(--green); background: rgba(88, 245, 138, 0.10);
+        }
+        @keyframes synthPulse {
+            0%, 100% { box-shadow: 0 0 8px rgba(88, 245, 138, 0.35), inset 0 0 4px rgba(88, 245, 138, 0.10); }
+            50% { box-shadow: 0 0 16px rgba(88, 245, 138, 0.65), inset 0 0 10px rgba(88, 245, 138, 0.24); }
+        }
+        @keyframes termScan {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(220%); }
+        }
         .cast-line-next { font-size: 12px; padding: 4px 7px; flex: none; }
         .cast-line-next::before, .cast-line-next::after { content: ""; }
+        .preview-term {
+            position: relative; overflow: hidden; margin-top: 6px; padding: 7px 10px;
+            border: 1px solid var(--line); background: linear-gradient(180deg, rgba(2, 20, 9, 0.94), rgba(1, 10, 4, 0.98));
+            box-shadow: inset 0 0 16px rgba(88, 245, 138, 0.10); font-family: var(--mono); font-size: 11px;
+        }
+        .preview-term::after {
+            content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 42%; pointer-events: none;
+            background: linear-gradient(90deg, transparent, rgba(88, 245, 138, 0.10), transparent);
+            animation: termScan 2.2s linear infinite;
+        }
+        .preview-term.is-queued { border-color: rgba(255, 210, 63, 0.55); box-shadow: inset 0 0 12px rgba(255, 210, 63, 0.08); }
+        .preview-term.is-queued::after { animation: none; opacity: 0; }
+        .preview-term-head { color: var(--green); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .preview-term.is-queued .preview-term-head { color: var(--amber); }
+        .preview-term-bar { color: var(--green-dim); margin-top: 4px; letter-spacing: 0.5px; white-space: pre; }
+        .preview-term.is-queued .preview-term-bar { color: var(--muted); }
+        .preview-term-blk { display: inline-block; animation: blink 0.9s steps(1) infinite; color: var(--green); }
         .preview-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 4px; }
+        .preview-meta.ok { color: var(--green); }
         .preview-quote { font-size: 12px; color: var(--text); margin-top: 3px; font-style: italic; opacity: 0.9; }
         .preview-fallback { font-family: var(--mono); font-size: 11px; color: var(--amber); margin-top: 3px; }
+        .cast-sample-box { margin-top: 6px; }
+        .preview-card {
+            margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line-dim);
+            background: linear-gradient(180deg, rgba(3, 18, 9, 0.92), rgba(1, 10, 5, 0.96));
+            box-shadow: inset 0 0 14px rgba(88, 245, 138, 0.06);
+        }
+        .cyber-audio {
+            display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+            border: 1px solid var(--line); background: rgba(0, 0, 0, 0.62);
+            font-family: var(--mono); font-size: 11.5px; max-width: 420px;
+        }
+        .cyber-audio-btn {
+            flex: none; font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+            padding: 3px 9px; border: 1px solid var(--green); color: var(--green);
+            background: rgba(88, 245, 138, 0.12); cursor: pointer; white-space: nowrap;
+            transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+        }
+        .cyber-audio-btn:hover { background: var(--green); color: var(--ink); box-shadow: 0 0 10px rgba(88, 245, 138, 0.45); }
+        .cyber-audio-btn.playing { border-color: var(--amber); color: var(--amber); background: rgba(255, 210, 63, 0.16); }
+        .cyber-audio-btn.playing:hover { background: var(--amber); color: var(--ink); }
+        .cyber-seek {
+            flex: 1; min-width: 70px; height: 10px; background: rgba(88, 245, 138, 0.10);
+            border: 1px solid var(--line-dim); cursor: pointer; position: relative; overflow: hidden;
+        }
+        .cyber-seek-fill {
+            height: 100%; width: 0%; background: linear-gradient(90deg, var(--green-dim), var(--green));
+            box-shadow: 0 0 8px rgba(88, 245, 138, 0.55); pointer-events: none;
+        }
+        .cyber-time { flex: none; color: var(--text); font-size: 11px; min-width: 72px; text-align: right; }
+        .cyber-audio.err { border-color: var(--red); }
+        .cyber-audio.err .cyber-time { color: var(--red); }
+        .preview-lines-bar {
+            display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 7px;
+            font-family: var(--mono); font-size: 11px;
+        }
+        .preview-line-num {
+            font-family: var(--mono); font-size: 11px; padding: 2px 7px; cursor: pointer;
+            border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.45); color: var(--muted);
+            transition: all 0.15s;
+        }
+        .preview-line-num:hover { border-color: var(--amber); color: #fff; }
+        .preview-line-num.cached { border-color: var(--line); color: var(--green-dim); }
+        .preview-line-num.active {
+            border-color: var(--green); color: var(--green); background: rgba(88, 245, 138, 0.16); font-weight: 700;
+        }
+        .preview-next-btn {
+            font-family: var(--mono); font-size: 11px; padding: 2px 8px; cursor: pointer;
+            border: 1px solid rgba(79, 216, 255, 0.5); background: rgba(79, 216, 255, 0.08); color: var(--cyan);
+            transition: all 0.15s;
+        }
+        .preview-next-btn:hover { border-color: var(--cyan); background: rgba(79, 216, 255, 0.2); color: #fff; }
         .voice-roles-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 5px; }
         .roles-label { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-right: 2px; }
         .role-chip {
@@ -502,6 +648,16 @@ HTML_TEMPLATE = """
         .axis-help-box ul { margin: 4px 0 0 15px; padding: 0; }
         .axis-help-box li { margin-bottom: 2px; }
         .badge-takes { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border: 1px solid rgba(88,245,138,0.55); color: var(--green); background: rgba(88,245,138,0.12); }
+        .gender-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; padding: 7px 10px; border: 1px solid var(--line-dim); background: rgba(0, 0, 0, 0.34); }
+        .gender-check-btn { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; padding: 4px 10px; cursor: pointer; border: 1px solid var(--green); background: rgba(88, 245, 138, 0.10); color: var(--text); transition: all 0.15s ease; }
+        .gender-check-btn:hover { background: rgba(88, 245, 138, 0.18); }
+        .gender-check-btn .g-box { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 1px solid var(--green); background: var(--green); color: var(--ink); font-size: 11px; font-weight: 700; line-height: 1; }
+        .gender-check-btn.off { border-color: var(--line-dim); background: rgba(0, 0, 0, 0.45); color: var(--muted); opacity: 0.72; }
+        .gender-check-btn.off .g-box { border-color: var(--line-dim); background: transparent; color: transparent; }
+        .gender-check-btn .g-off-tag { display: none; font-size: 10px; padding: 0 4px; border: 1px solid rgba(248, 113, 113, 0.55); color: #f87171; }
+        .gender-check-btn.off .g-off-tag { display: inline-block; }
+        .gender-check-btn.compact { font-size: 11px; padding: 2px 7px; }
+        .voice-item.gender-hidden, .voice-player-wrap.gender-hidden { display: none !important; }
         .meta-tag-chip[data-tag="комизм допустим"].on, .meta-tag-chip[data-tag="только комедия"].on { border-color: #fbbf24; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
         .foot { position: relative; z-index: 1; max-width: 980px; margin: 6px auto 0; font-family: var(--mono); font-size: 11px; color: var(--line); text-align: center; letter-spacing: 0.5px; }
 
@@ -536,9 +692,10 @@ HTML_TEMPLATE = """
                 <img class="logo" src="/favicon.svg" alt="" width="54" height="54">
                 <div>
                     <h1><span class="name">{{ project_title }}</span> v{{ version }} <span class="edition">[CYBER-EDITION]</span></h1>
-                    <p class="subtitle">STUDIO VOICE OVER // CASTING ENGINE &amp; SCRIPT EDITOR // CPU MODE [0% GPU]<span class="cursor">_</span>
-                        &nbsp;<a href="/voice_studio" class="btn-action-small" style="font-size:11px;padding:2px 7px;">🎙 Студия голосов</a>
-                    </p>
+                    <p class="subtitle">STUDIO VOICE OVER // CASTING ENGINE &amp; SCRIPT EDITOR // QWEN + ESPEECH<span class="cursor">_</span></p>
+                    <div class="top-cta-row">
+                        <a href="/voice_studio" class="btn-studio-cta">🎙 Студия голосов <span class="cta-tag">Добавить голоса →</span></a>
+                    </div>
                 </div>
             </div>
             <div class="sys" id="sysPanel">
@@ -589,14 +746,14 @@ HTML_TEMPLATE = """
                     <b>📚 Серия книг:</b>
                     <input id="seriesInput" class="field" list="seriesList" value="{{ series_input }}" placeholder="определить по книге" style="flex: 1; min-width: 180px;">
                     <datalist id="seriesList">{% for s in series_all %}<option value="{{ s.name }}">{{ s.characters }} персонажей, книг: {{ s.books }}</option>{% endfor %}</datalist>
-                    <button class="btn-action-small" onclick="setSeries()">Запомнить</button>
+                    <button type="button" class="btn-action-small" id="btnSaveSeries" onclick="setSeries(true)">Запомнить</button>
                     <button type="button" class="btn-danger-small" id="btnDeleteSeries" onclick="deleteSelectedSeries()" title="Удалить конфиг выбранной серии (голоса персонажей и словарь ударений)">✕ Удалить</button>
                     <span id="seriesSaved" style="font-size: 12px; color: var(--green);"></span>
                 </div>
                 <div class="hint mt8">
                     У книг одной серии общие персонажи и голоса: Ариман звучит одинаково во всех рассказах.
-                    Пусто: серия берётся из FB2 или из названия «Серия: книга». Задай до загрузки книги
-                    или нажми «Переразметить».
+                    Пусто: серия берётся из FB2 или из названия «Серия: книга». Можно задать до загрузки книги
+                    или нажать «Запомнить» после ручной настройки ролей - текущие голоса сразу сохранятся в серию.
                     {% if book_series %}<span id="bookSeriesInfo"><br>Текущая книга в серии <b style="color: var(--cyan)">«{{ book_series }}»</b>: смена голоса в кастинге запоминается для всей серии.</span>{% endif %}
                 </div>
                 <details class="fold series-manage" id="seriesManage">
@@ -676,6 +833,18 @@ HTML_TEMPLATE = """
                         <span>Скрыть занятые</span>
                     </label>
                     <span id="castDupSummary" class="cast-dup-summary"></span>
+                </div>
+                <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0;">
+                    <span style="font-size: 11.5px; font-family: var(--mono); color: var(--muted);">Пол в списках:</span>
+                    <button type="button" class="gender-check-btn compact" data-gender-filter="male" onclick="toggleGenderFilter('male')" title="Показать / скрыть мужские голоса во всех каталогах и выпадающих списках">
+                        <span class="g-box">✓</span><span>👨 Мужские (<span data-gcnt="male">0</span>)</span><span class="g-off-tag">ВЫКЛ</span>
+                    </button>
+                    <button type="button" class="gender-check-btn compact" data-gender-filter="female" onclick="toggleGenderFilter('female')" title="Показать / скрыть женские голоса во всех каталогах и выпадающих списках">
+                        <span class="g-box">✓</span><span>👩 Женские (<span data-gcnt="female">0</span>)</span><span class="g-off-tag">ВЫКЛ</span>
+                    </button>
+                    <button type="button" class="gender-check-btn compact" data-gender-filter="neutral" onclick="toggleGenderFilter('neutral')" title="Показать / скрыть средние / нейтральные голоса во всех каталогах и выпадающих списках">
+                        <span class="g-box">✓</span><span>⚪ Средние (<span data-gcnt="neutral">0</span>)</span><span class="g-off-tag">ВЫКЛ</span>
+                    </button>
                 </div>
                 <div class="sg-chips" id="subgroupChips">
                     {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
@@ -854,7 +1023,7 @@ HTML_TEMPLATE = """
 
         <!-- 4. Каталог голосов -->
         <div class="card">
-            <h2><span>4. Каталог голосов ({{ voices|length }}) <i>/ Voices</i></span><a href="/voice_studio" class="btn-action-small" style="font-size:11.5px;text-transform:none;">🎙 Добавить из аудиокниги</a></h2>
+            <h2><span>4. Каталог голосов ({{ voices|length }}) <i>/ Voices</i></span><a href="/voice_studio" class="btn-studio-cta compact">🎙 Студия голосов · Добавить из аудиокниги →</a></h2>
             <div class="narrator-banner row spread">
                 <div>
                     📖 Основной голос рассказчика (авторский текст):
@@ -867,16 +1036,34 @@ HTML_TEMPLATE = """
                 Все голоса работают без интернета.
             </p>
             <div class="row" style="gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
-                <button type="button" class="btn-action-small" id="btnPresetLiveQwen"
-                        onclick="applyVoicePreset('live_qwen')"
-                        title="Отключить монотонные Silero и СНГ, оставить живые голоса Qwen">&#9733; Только живые (Qwen)</button>
+                <button type="button" class="btn-action-small {{ 'preset-live-active' if live_qwen_only }}" id="btnPresetLiveQwen"
+                        onclick="applyVoicePreset('live_qwen', true)"
+                        title="Включить / выключить блокировку голосов Silero и СНГ (оставить только живые голоса Qwen)">&#9733; Только живые (Qwen){{ ': ВКЛ' if live_qwen_only }}</button>
                 <button type="button" class="btn-action-small" id="btnPresetAllVoices"
                         onclick="applyVoicePreset('all_voices')"
                         title="Включить обратно все категории голосов">&#8634; Включить все категории</button>
             </div>
+            <div class="gender-filter-bar" id="genderFilterBar">
+                <span style="font-size: 12px; font-family: var(--mono); color: var(--muted);">Глобальный фильтр по полу:</span>
+                <button type="button" class="gender-check-btn" id="btnGenderMale" data-gender-filter="male"
+                        onclick="toggleGenderFilter('male')"
+                        title="Включить / отключить показ мужских голосов во всех каталогах и списках выбора">
+                    <span class="g-box">✓</span><span>👨 Мужские (<span data-gcnt="male">0</span>)</span><span class="g-off-tag">ВЫКЛ</span>
+                </button>
+                <button type="button" class="gender-check-btn" id="btnGenderFemale" data-gender-filter="female"
+                        onclick="toggleGenderFilter('female')"
+                        title="Включить / отключить показ женских голосов во всех каталогах и списках выбора">
+                    <span class="g-box">✓</span><span>👩 Женские (<span data-gcnt="female">0</span>)</span><span class="g-off-tag">ВЫКЛ</span>
+                </button>
+                <button type="button" class="gender-check-btn" id="btnGenderNeutral" data-gender-filter="neutral"
+                        onclick="toggleGenderFilter('neutral')"
+                        title="Включить / отключить показ средних / нейтральных голосов во всех каталогах и списках выбора">
+                    <span class="g-box">✓</span><span>⚪ Средние (<span data-gcnt="neutral">0</span>)</span><span class="g-off-tag">ВЫКЛ</span>
+                </button>
+            </div>
 
             {% for sgid, sginfo in voice_subgroups.items() if subgroup_voices[sgid] %}
-            <details class="engine-group {{ 'cat-disabled' if sgid in disabled_subgroups }}" data-subgroup="{{ sgid }}" {{ 'open' if sgid == 'silero' }}>
+            <details class="engine-group {{ 'cat-disabled' if sgid in disabled_subgroups }} {{ 'cat-locked' if live_qwen_only and sgid in ('silero', 'silero_cis') }}" data-subgroup="{{ sgid }}" {{ 'open' if sgid == 'narrators' }}>
                 <summary class="engine-group-header {{ sgid }}">
                     <div class="engine-group-title">
                         <button type="button"
@@ -888,13 +1075,13 @@ HTML_TEMPLATE = """
                         {% set n = subgroup_voices[sgid]|length %}
                         <span class="voice-id-tag">{{ n }} {{ 'голос' if n % 10 == 1 and n % 100 != 11 else ('голоса' if n % 10 in [2, 3, 4] and n % 100 not in [12, 13, 14] else 'голосов') }}</span>
                         <span class="badge-used-in-book" id="sg-used-{{ sgid }}" style="display:none;"></span>
-                        <span class="badge-cat-off" id="sg-off-{{ sgid }}" {% if sgid not in disabled_subgroups %}style="display:none;"{% endif %}>ВЫКЛ</span>
+                        <span class="badge-cat-off" id="sg-off-{{ sgid }}" {% if sgid not in disabled_subgroups %}style="display:none;"{% endif %}>{{ '🔒 БЛОК (Qwen)' if (live_qwen_only and sgid in ('silero', 'silero_cis')) else 'ВЫКЛ' }}</span>
                     </div>
                     <div class="engine-group-desc">{{ sginfo.desc }}</div>
                 </summary>
 
                 {% for vid, info in subgroup_voices[sgid] %}
-                <div class="voice-item {{ 'disabled' if vid in excluded }}" id="voice-{{ vid }}">
+                <div class="voice-item {{ 'disabled' if vid in excluded }}" id="voice-{{ vid }}" data-gender="{{ info.gender }}">
                     {% if info.auto_cast %}
                     <button class="voice-toggle {{ 'on' if vid not in excluded }}"
                             onclick="toggleVoice('{{ vid }}')"
@@ -940,7 +1127,7 @@ HTML_TEMPLATE = """
                         <button class="btn-play" onclick="playSample('{{ vid }}')" id="play-{{ vid }}">▶ Послушать</button>
                     </div>
                 </div>
-                <div id="player-{{ vid }}" style="padding: 0 8px 6px 8px;"></div>
+                <div id="player-{{ vid }}" class="voice-player-wrap" data-gender="{{ info.gender }}" style="padding: 0 8px 6px 8px;"></div>
                 {% endfor %}
             </details>
             {% endfor %}
@@ -1433,15 +1620,102 @@ HTML_TEMPLATE = """
             a.play().catch(() => {});
         }
 
-        function setSeries() {
+        function _renderSeriesList(list) {
+            const arr = Array.isArray(list) ? list : [];
+            const cnt = document.getElementById('seriesCount');
+            if (cnt) cnt.textContent = String(arr.length);
+            const dl = document.getElementById('seriesList');
+            if (dl) {
+                dl.innerHTML = '';
+                arr.forEach(s => {
+                    const opt = document.createElement('option');
+                    opt.value = s.name;
+                    opt.textContent = s.characters + ' персонажей, книг: ' + s.books;
+                    dl.appendChild(opt);
+                });
+            }
+            const box = document.getElementById('seriesManageList');
+            if (!box) return;
+            if (!arr.length) {
+                box.innerHTML = '<div class="hint mt8">Сохранённых серий пока нет.</div>';
+                return;
+            }
+            box.innerHTML = arr.map(s => {
+                const stressTxt = s.has_stress ? ', словарь ударений' : '';
+                return '<div class="series-row" data-slug="' + escapeHtml(s.slug) + '" data-name="' + escapeHtml(s.name) + '">'
+                    + '<div><b style="color: #fff;">' + escapeHtml(s.name) + '</b> '
+                    + '<span class="series-meta">(' + s.characters + ' перс., книг: ' + s.books + stressTxt + ')</span></div>'
+                    + '<div class="row" style="gap: 6px;">'
+                    + '<button type="button" class="btn-action-small" onclick="pickSeries(this)">Выбрать</button>'
+                    + '<button type="button" class="btn-danger-small" onclick="deleteSeriesItem(this)">✕ Удалить</button>'
+                    + '</div></div>';
+            }).join('');
+        }
+
+        let _seriesFlashTimer = null;
+
+        function _flashSeriesBtn(label) {
+            const btn = document.getElementById('btnSaveSeries');
+            if (!btn) return;
+            if (_seriesFlashTimer) clearTimeout(_seriesFlashTimer);
+            btn.classList.remove('btn-save-flash');
+            void btn.offsetWidth;
+            btn.classList.add('btn-save-flash');
+            btn.textContent = label;
+            _seriesFlashTimer = setTimeout(() => {
+                btn.classList.remove('btn-save-flash');
+                btn.textContent = 'Запомнить';
+                _seriesFlashTimer = null;
+            }, 1800);
+        }
+
+        function setSeries(saveCurrent) {
+            const btn = document.getElementById('btnSaveSeries');
+            const isSaveBtn = (saveCurrent !== false);
+            if (isSaveBtn && btn) {
+                btn.disabled = true;
+                btn.textContent = 'Сохраняю...';
+            }
             fetch('/set_series', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ series: document.getElementById('seriesInput').value })
+                body: JSON.stringify({
+                    series: document.getElementById('seriesInput').value,
+                    save_current: isSaveBtn
+                })
             }).then(r => r.json()).then(d => {
+                if (btn) btn.disabled = false;
                 const el = document.getElementById('seriesSaved');
                 el.style.color = d.ok ? 'var(--green)' : 'var(--red)';
-                el.textContent = d.ok ? (d.series ? 'Серия: ' + d.series : 'Серия определится по книге') : d.error;
+                el.classList.remove('saved-pulse');
+                void el.offsetWidth;
+                el.classList.add('saved-pulse');
+                if (!d.ok) {
+                    if (isSaveBtn && btn) btn.textContent = 'Запомнить';
+                    el.textContent = d.error || 'Ошибка сохранения серии';
+                    return;
+                }
+                if (Array.isArray(d.series_all)) _renderSeriesList(d.series_all);
+                const atTxt = d.saved_at ? (' в ' + d.saved_at) : '';
+                if (!d.series) {
+                    if (isSaveBtn && btn) btn.textContent = 'Запомнить';
+                    el.textContent = 'Серия определится по книге';
+                } else if (d.saved_chars > 0 && d.updated) {
+                    _flashSeriesBtn('↻ Обновлено!');
+                    el.textContent = '↻ Повторно сохранено: подборка голосов на роли по книге обновлена в серии «' + d.series + '» (' + d.saved_chars + ' перс.)' + atTxt;
+                } else if (d.saved_chars > 0) {
+                    _flashSeriesBtn('✓ Сохранено!');
+                    el.textContent = '✓ Серия «' + d.series + '» создана: подборка голосов на роли сохранена (' + d.saved_chars + ' перс.)' + atTxt;
+                } else if (!isSaveBtn) {
+                    el.textContent = 'Выбрана серия: ' + d.series;
+                } else {
+                    _flashSeriesBtn('✓ Запомнено!');
+                    el.textContent = 'Серия «' + d.series + '» запомнена (подборка голосов сохранится после разметки книги)';
+                }
+            }).catch(err => {
+                if (btn) { btn.disabled = false; btn.textContent = 'Запомнить'; }
+                const el = document.getElementById('seriesSaved');
+                if (el) { el.style.color = 'var(--red)'; el.textContent = 'Ошибка сети: ' + String(err); }
             });
         }
 
@@ -1449,7 +1723,7 @@ HTML_TEMPLATE = """
             const row = btn.closest('.series-row');
             if (!row) return;
             document.getElementById('seriesInput').value = row.dataset.name || '';
-            setSeries();
+            setSeries(false);
         }
 
         function _performDeleteSeries(name, slug, triggerBtn) {
@@ -1539,7 +1813,12 @@ HTML_TEMPLATE = """
             }).then(r => r.json()).then(d => {
                 const el = document.getElementById('universeSaved');
                 el.style.color = d.ok ? 'var(--green)' : 'var(--red)';
-                el.textContent = d.ok ? 'Запомнено: ' + d.label : d.error;
+                if (d.ok && d.applied && d.applied.length) {
+                    el.textContent = 'Запомнено: ' + d.label + ' | Канон: ' + d.applied.join(', ');
+                    setTimeout(() => location.reload(), 700);
+                } else {
+                    el.textContent = d.ok ? 'Запомнено: ' + d.label : d.error;
+                }
             });
         }
 
@@ -1745,9 +2024,55 @@ HTML_TEMPLATE = """
         }
 
         const _VOICE_BY_ID = {};
+        const _GENDER_TOTALS = { male: 0, female: 0, neutral: 0 };
         VOICE_CATALOG_GROUPS.forEach(sg => {
-            sg.voices.forEach(v => { _VOICE_BY_ID[v.id] = Object.assign({ sgId: sg.id, sgName: sg.name }, v); });
+            sg.voices.forEach(v => {
+                _VOICE_BY_ID[v.id] = Object.assign({ sgId: sg.id, sgName: sg.name }, v);
+                const g = (v.gender === 'male' || v.gender === 'female') ? v.gender : 'neutral';
+                _GENDER_TOTALS[g] = (_GENDER_TOTALS[g] || 0) + 1;
+            });
         });
+
+        let hiddenGenders = new Set();
+        try {
+            const _hg = JSON.parse(localStorage.getItem('lenin_hidden_genders') || '[]');
+            if (Array.isArray(_hg)) _hg.forEach(g => { if (g === 'male' || g === 'female' || g === 'neutral') hiddenGenders.add(g); });
+        } catch (e) {}
+
+        function isGenderVisible(gender) {
+            const g = (gender === 'male' || gender === 'female') ? gender : 'neutral';
+            return !hiddenGenders.has(g);
+        }
+
+        function applyGenderFilterUI() {
+            ['male', 'female', 'neutral'].forEach(g => {
+                const isOff = hiddenGenders.has(g);
+                document.querySelectorAll('[data-gender-filter="' + g + '"]').forEach(btn => {
+                    btn.classList.toggle('off', isOff);
+                });
+                document.querySelectorAll('[data-gcnt="' + g + '"]').forEach(sp => {
+                    sp.textContent = String(_GENDER_TOTALS[g] || 0);
+                });
+            });
+            document.querySelectorAll('.voice-item[data-gender], .voice-player-wrap[data-gender]').forEach(el => {
+                el.classList.toggle('gender-hidden', !isGenderVisible(el.dataset.gender));
+            });
+            // Сбрасываем кэш раскрытых select, чтобы при следующем открытии применился фильтр пола
+            document.querySelectorAll('.char-cast-select, .line-voice-select').forEach(sel => {
+                if (document.activeElement !== sel) sel.dataset.hydrated = '0';
+            });
+            if (typeof refreshCastingUI === 'function') refreshCastingUI();
+        }
+
+        function toggleGenderFilter(g) {
+            if (hiddenGenders.has(g)) {
+                hiddenGenders.delete(g);
+            } else {
+                hiddenGenders.add(g);
+            }
+            try { localStorage.setItem('lenin_hidden_genders', JSON.stringify(Array.from(hiddenGenders))); } catch (e) {}
+            applyGenderFilterUI();
+        }
 
         function formatCastOptionLabel(v, others, sgOn, isSel) {
             const gIcon = v.gender === 'male' ? '👨 ' : (v.gender === 'female' ? '👩 ' : '⚪ ');
@@ -1759,6 +2084,7 @@ HTML_TEMPLATE = """
                 return '● ' + base + ' [занят: ' + names + ']';
             }
             if (!sgOn && isSel) return base + ' [группа скрыта]';
+            if (!isGenderVisible(v.gender) && isSel) return base + ' [пол скрыт]';
             return base;
         }
 
@@ -1791,6 +2117,7 @@ HTML_TEMPLATE = """
                     const isSel = (v.id === curVid);
                     const others = (usageMap[v.id] || []).filter(o => o.rowId !== myRowId);
                     if (!sgOn && !isSel) return;
+                    if (!isGenderVisible(v.gender) && !isSel) return;
                     if (hideUsedVoices && others.length > 0 && !isSel) return;
                     const opt = document.createElement('option');
                     opt.value = v.id;
@@ -1830,6 +2157,7 @@ HTML_TEMPLATE = """
                 sg.voices.forEach(v => {
                     const isSel = (v.id === curVid);
                     if (!sgOn && !isSel) return;
+                    if (!isGenderVisible(v.gender) && !isSel) return;
                     const opt = document.createElement('option');
                     opt.value = v.id;
                     if (isSel) opt.selected = true;
@@ -1943,10 +2271,9 @@ HTML_TEMPLATE = """
             if (!next || prev === next) return;
 
             sel.dataset.voice = next;
-            const pbox = sel.closest('td').querySelector('.cast-player');
-            if (pbox) { pbox.innerHTML = ''; pbox.dataset.vid = ''; pbox.dataset.lineKey = ''; }
-            const lbtn = sel.closest('td').querySelector('.cast-line-play');
-            if (lbtn) { lbtn.textContent = '▶ Реплика'; lbtn.classList.remove('on'); }
+            _cancelCharPreview(charName, true);
+            const sbox = sel.closest('td').querySelector('.cast-sample-box');
+            if (sbox) { sbox.remove(); }
             const sbtn = sel.closest('td').querySelector('.cast-play');
             if (sbtn) { sbtn.textContent = '▶'; sbtn.classList.remove('on'); }
             syncScriptRowsVoice(charName, next);
@@ -1978,7 +2305,7 @@ HTML_TEMPLATE = """
         function initCastingFilters() {
             loadCastingFilterState();
             syncFilterControlsUI();
-            refreshCastingUI();
+            applyGenderFilterUI();
         }
 
         // Номер реплики берём из текущего положения строки: после удаления строк номера сдвигаются
@@ -2056,8 +2383,37 @@ HTML_TEMPLATE = """
                 });
         }
 
-        function applyVoicePreset(presetId) {
-            fetch('/voice_preset/' + encodeURIComponent(presetId), { method: 'POST' })
+        let LIVE_QWEN_ONLY = {{ 'true' if live_qwen_only else 'false' }};
+
+        function syncLiveQwenUI(locked) {
+            LIVE_QWEN_ONLY = !!locked;
+            const pbtn = document.getElementById('btnPresetLiveQwen');
+            if (pbtn) {
+                pbtn.classList.toggle('preset-live-active', LIVE_QWEN_ONLY);
+                pbtn.textContent = LIVE_QWEN_ONLY ? '★ Только живые (Qwen): ВКЛ' : '★ Только живые (Qwen)';
+            }
+            ['silero', 'silero_cis'].forEach(sgid => {
+                const details = document.querySelector('details.engine-group[data-subgroup="' + sgid + '"]');
+                const offBadge = document.getElementById('sg-off-' + sgid);
+                if (details) {
+                    details.classList.toggle('cat-locked', LIVE_QWEN_ONLY);
+                    if (LIVE_QWEN_ONLY) details.open = false;
+                    details.querySelectorAll('.sg-cat-toggle, .voice-toggle, .btn-narrator').forEach(el => {
+                        if (el.tagName === 'BUTTON') el.disabled = LIVE_QWEN_ONLY;
+                    });
+                }
+                if (offBadge) {
+                    offBadge.textContent = LIVE_QWEN_ONLY ? '🔒 БЛОК (Qwen)' : 'ВЫКЛ';
+                }
+            });
+        }
+
+        function applyVoicePreset(presetId, isToggle) {
+            fetch('/voice_preset/' + encodeURIComponent(presetId), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ toggle: !!isToggle })
+            })
                 .then(r => r.json())
                 .then(data => {
                     if (!data.ok) {
@@ -2086,6 +2442,12 @@ HTML_TEMPLATE = """
                         }
                         sgState[sgid] = enabled;
                     });
+                    if (data.synth) {
+                        document.querySelectorAll('input[name="synthRadio"]').forEach(r => {
+                            r.checked = (r.value === data.synth);
+                        });
+                    }
+                    syncLiveQwenUI(!!data.live_qwen_only);
                     saveCastingFilterState();
                     syncFilterControlsUI();
                     refreshCastingUI();
@@ -2130,7 +2492,10 @@ HTML_TEMPLATE = """
         function setNarrator(vid) {
             fetch('/narrator/' + vid, { method: 'POST' })
                 .then(r => r.json())
-                .then(data => { if (data.ok) location.reload(); });
+                .then(data => {
+                    if (data.ok) location.reload();
+                    else if (data.error) alert(data.error);
+                });
         }
 
         function playSample(vid) {
@@ -2147,31 +2512,377 @@ HTML_TEMPLATE = """
             withReaderSpeed(container.querySelector('audio'));  // образец звучит на скорости чтения книги
         }
 
-        // Кастинг: ▶ у строки играет образец голоса, выбранного в этой строке. Играет одна строка за раз,
-        // повторное нажатие выключает
+        function _pauseOtherAudios(exceptAudio) {
+            document.querySelectorAll('.cast-player audio, .cast-sample-box audio').forEach(a => {
+                if (a !== exceptAudio && !a.paused) {
+                    try { a.pause(); } catch (_) {}
+                }
+            });
+        }
+
+        function _anyCastAudioPlaying() {
+            return Array.from(document.querySelectorAll('.cast-player audio, .cast-sample-box audio'))
+                .some(a => !a.paused && !a.ended);
+        }
+
+        function _fmtAudioTime(sec) {
+            if (!isFinite(sec) || sec < 0) return '0:00';
+            const s = Math.floor(sec);
+            return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+        }
+
+        function mountCyberAudio(container, srcUrl, opts) {
+            const o = opts || {};
+            const wrap = document.createElement('div');
+            wrap.className = 'cyber-audio';
+            wrap.innerHTML =
+                '<button type="button" class="cyber-audio-btn">▶ Слушать</button>'
+                + '<div class="cyber-seek" title="Перемотка"><div class="cyber-seek-fill"></div></div>'
+                + '<span class="cyber-time">0:00 / --:--</span>'
+                + '<audio preload="metadata" style="display:none;"></audio>';
+            container.appendChild(wrap);
+
+            const btn = wrap.querySelector('.cyber-audio-btn');
+            const seek = wrap.querySelector('.cyber-seek');
+            const fill = wrap.querySelector('.cyber-seek-fill');
+            const tm = wrap.querySelector('.cyber-time');
+            const a = wrap.querySelector('audio');
+            a.src = srcUrl;
+            withReaderSpeed(a);
+
+            function syncTime() {
+                const dur = isFinite(a.duration) && a.duration > 0 ? a.duration : 0;
+                const cur = isFinite(a.currentTime) ? a.currentTime : 0;
+                tm.textContent = _fmtAudioTime(cur) + ' / ' + (dur ? _fmtAudioTime(dur) : '--:--');
+                fill.style.width = dur ? Math.min(100, (cur / dur) * 100).toFixed(1) + '%' : '0%';
+            }
+            function syncBtn() {
+                const playing = !a.paused && !a.ended;
+                btn.textContent = playing ? '■ Пауза' : '▶ Слушать';
+                btn.classList.toggle('playing', playing);
+            }
+
+            btn.addEventListener('click', () => {
+                if (a.paused || a.ended) {
+                    _pauseOtherAudios(a);
+                    a.play().catch(() => {});
+                } else {
+                    a.pause();
+                }
+            });
+            seek.addEventListener('click', ev => {
+                if (!isFinite(a.duration) || a.duration <= 0) return;
+                const rect = seek.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+                a.currentTime = ratio * a.duration;
+                syncTime();
+            });
+            a.addEventListener('loadedmetadata', syncTime);
+            a.addEventListener('timeupdate', syncTime);
+            a.addEventListener('play', () => {
+                _pauseOtherAudios(a);
+                syncBtn();
+                if (o.onPlay) o.onPlay(a);
+            });
+            a.addEventListener('pause', () => {
+                syncBtn();
+                if (o.onPause) o.onPause(a);
+            });
+            a.addEventListener('ended', () => {
+                syncBtn();
+                syncTime();
+                if (o.onEnded) o.onEnded(a);
+            });
+            a.addEventListener('error', () => {
+                wrap.classList.add('err');
+                tm.textContent = 'ОШИБКА АУДИО';
+            });
+            if (o.autoplay) {
+                _pauseOtherAudios(a);
+                a.play().catch(() => { syncBtn(); });
+            }
+            return a;
+        }
+
+        // Кастинг: ▶ у строки играет эталонный образец голоса в стиле CYBER-EDITION, не сбивая другие строки
         function playCastSample(btn) {
             const cell = btn.closest('td');
             const vid = cell.querySelector('select').value;
-            const box = cell.querySelector('.cast-player');
-            const wasOpen = box.dataset.vid === vid;
-            _resetAllCastPlayers();
-            if (wasOpen) return;
-            box.dataset.vid = vid;
-            box.innerHTML = `<audio controls autoplay src="/sample/${encodeURIComponent(vid)}"></audio>`;
-            const a = box.querySelector('audio');
-            withReaderSpeed(a);  // образец звучит на скорости чтения книги
+            const existing = cell.querySelector('.cast-sample-box');
+            const wasSame = existing && existing.dataset.vid === vid;
+            document.querySelectorAll('.cast-sample-box').forEach(b => b.remove());
+            document.querySelectorAll('.cast-play').forEach(b => { b.textContent = '▶'; b.classList.remove('on'); });
+            if (wasSame) return;
+            _pauseOtherAudios(null);
+            const sbox = document.createElement('div');
+            sbox.className = 'cast-sample-box';
+            sbox.dataset.vid = vid;
+            const pbox = cell.querySelector('.cast-player');
+            cell.insertBefore(sbox, pbox || null);
             btn.textContent = '■';
             btn.classList.add('on');
-            a.addEventListener('ended', () => { btn.textContent = '▶'; btn.classList.remove('on'); });
+            mountCyberAudio(sbox, '/sample/' + encodeURIComponent(vid), {
+                autoplay: true,
+                onPlay: () => { btn.textContent = '■'; btn.classList.add('on'); },
+                onPause: () => { btn.textContent = '▶'; btn.classList.remove('on'); },
+                onEnded: () => { btn.textContent = '▶'; btn.classList.remove('on'); },
+            });
         }
 
         const CHAR_PREVIEW_LINES = {{ char_preview_lines|tojson }};
         const charLineIdx = {};
+        const previewReadyCache = {}; // "char:vid:lineIdx" -> response data d
+        const previewJobs = {};      // charName -> { jobId, charName, vid, line, idxPos, total, cell, box, btn, lineKey, status, startedAt, estSec }
+        const previewQueue = [];     // FIFO очередь имён персонажей на GPU
+        let activePreviewChar = null;
+        let previewSeq = 0;
+        let previewAvgSec = 18;
+        let previewTickTimer = null;
+        let previewAnimFrame = 0;
+        const _TERM_SPIN = ['◐', '◓', '◑', '◒'];
 
-        function _resetAllCastPlayers() {
-            document.querySelectorAll('.cast-player').forEach(b => { b.innerHTML = ''; b.dataset.vid = ''; b.dataset.lineKey = ''; });
-            document.querySelectorAll('.cast-play').forEach(b => { b.textContent = '▶'; b.classList.remove('on'); });
-            document.querySelectorAll('.cast-line-play').forEach(b => { b.textContent = '▶ Реплика'; b.classList.remove('on'); });
+        function _fmtClock(sec) {
+            const s = Math.max(0, Math.floor(sec));
+            const mm = String(Math.floor(s / 60)).padStart(2, '0');
+            const ss = String(s % 60).padStart(2, '0');
+            return mm + ':' + ss;
+        }
+
+        function _asciiBar(ratio, width, overflow, frameIdx) {
+            if (overflow) {
+                const pos = frameIdx % (width - 4);
+                let out = '';
+                for (let i = 0; i < width; i++) {
+                    if (i >= pos && i < pos + 3) out += '▓';
+                    else if (i === pos - 1 || i === pos + 3) out += '▒';
+                    else out += '░';
+                }
+                return '[' + out + ']';
+            }
+            const clamped = Math.max(0.05, Math.min(0.95, ratio));
+            const filled = Math.round(clamped * width);
+            let out = '';
+            for (let i = 0; i < width; i++) {
+                if (i < filled - 1) out += '▓';
+                else if (i === filled - 1) out += '▒';
+                else out += '░';
+            }
+            return '[' + out + ']';
+        }
+
+        function _renderJobTerminal(job) {
+            if (!job || !job.box) return;
+            const spin = _TERM_SPIN[previewAnimFrame % _TERM_SPIN.length];
+            const nLabel = (job.idxPos + 1) + '/' + job.total;
+            if (job.status === 'queued') {
+                const qPos = previewQueue.indexOf(job.charName) + 1;
+                const activeRem = activePreviewChar && previewJobs[activePreviewChar]
+                    ? Math.max(3, Math.round(previewJobs[activePreviewChar].estSec - ((Date.now() - previewJobs[activePreviewChar].startedAt) / 1000)))
+                    : 0;
+                const waitEst = Math.max(5, Math.round(activeRem + Math.max(0, qPos - 1) * previewAvgSec));
+                job.btn.textContent = '⏳ #' + qPos + ' (' + nLabel + ')';
+                job.btn.classList.remove('on', 'busy', 'ready');
+                job.btn.classList.add('queued');
+                job.box.innerHTML =
+                    '<div class="preview-term is-queued">'
+                    + '<div class="preview-term-head"><span>[' + spin + '] В ОЧЕРЕДИ #' + qPos + ' // РЕПЛИКА ' + nLabel + '</span><span>ЖДАТЬ ~' + waitEst + ' с</span></div>'
+                    + '<div class="preview-term-bar">[░░░░░░░░░░░░░░░░░░░░] WAIT_GPU · можно назначать другие роли</div>'
+                    + '<div class="preview-quote">«' + escapeHtml(job.line.snippet) + '»</div>'
+                    + '</div>';
+                return;
+            }
+            if (job.status === 'synth') {
+                const elapsed = (Date.now() - job.startedAt) / 1000;
+                const est = Math.max(6, job.estSec || previewAvgSec);
+                const over = elapsed > est;
+                const pct = over ? 95 : Math.min(95, Math.max(5, Math.round((elapsed / est) * 100)));
+                const rem = Math.max(1, Math.ceil(est - elapsed));
+                const bar = _asciiBar(elapsed / est, 20, over, previewAnimFrame);
+                const rightTxt = over ? ('ПРОШЛО ' + _fmtClock(elapsed) + ' · ПРОГРЕВ GPU') : ('ПРОШЛО ' + _fmtClock(elapsed) + ' · ОСТАЛОСЬ ~' + rem + ' с');
+                const barTail = over ? '  НЕ ЗАВИСЛО · ЖДЁМ GPU' : (' ' + String(pct).padStart(2, ' ') + '%  GPU:LAPTOP');
+                job.btn.textContent = spin + ' ' + nLabel + ' (' + Math.floor(elapsed) + 'с)';
+                job.btn.classList.remove('on', 'queued', 'ready');
+                job.btn.classList.add('busy');
+                job.box.innerHTML =
+                    '<div class="preview-term">'
+                    + '<div class="preview-term-head"><span>[' + spin + '] NEURAL SYNTH ' + nLabel + ' <span class="preview-term-blk">█</span></span><span>' + rightTxt + '</span></div>'
+                    + '<div class="preview-term-bar">' + bar + barTail + '</div>'
+                    + '<div class="preview-quote">«' + escapeHtml(job.line.snippet) + '»</div>'
+                    + '</div>';
+            }
+        }
+
+        function _ensurePreviewTicker() {
+            if (previewTickTimer) return;
+            previewTickTimer = setInterval(() => {
+                previewAnimFrame++;
+                let anyActive = false;
+                if (activePreviewChar && previewJobs[activePreviewChar] && previewJobs[activePreviewChar].status === 'synth') {
+                    _renderJobTerminal(previewJobs[activePreviewChar]);
+                    anyActive = true;
+                }
+                previewQueue.forEach(ch => {
+                    if (previewJobs[ch] && previewJobs[ch].status === 'queued') {
+                        _renderJobTerminal(previewJobs[ch]);
+                        anyActive = true;
+                    }
+                });
+                if (!anyActive) {
+                    clearInterval(previewTickTimer);
+                    previewTickTimer = null;
+                }
+            }, 180);
+        }
+
+        function _cancelCharPreview(charName, clearBox) {
+            const qIdx = previewQueue.indexOf(charName);
+            if (qIdx >= 0) previewQueue.splice(qIdx, 1);
+            const job = previewJobs[charName];
+            if (job) {
+                delete previewJobs[charName];
+                if (job.btn) {
+                    job.btn.textContent = '▶ Реплика';
+                    job.btn.classList.remove('on', 'busy', 'queued', 'ready');
+                }
+                if (clearBox && job.box) {
+                    job.box.innerHTML = '';
+                    job.box.dataset.lineKey = '';
+                }
+            }
+            if (activePreviewChar === charName) {
+                activePreviewChar = null;
+            }
+        }
+
+        function _pumpPreviewQueue() {
+            if (activePreviewChar) return;
+            while (previewQueue.length) {
+                const nextChar = previewQueue.shift();
+                const job = previewJobs[nextChar];
+                if (!job || job.status !== 'queued') continue;
+                activePreviewChar = nextChar;
+                job.status = 'synth';
+                job.startedAt = Date.now();
+                _renderJobTerminal(job);
+                _ensurePreviewTicker();
+
+                const myId = job.jobId;
+                fetch('/preview_character_voice', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ character: job.charName, voice: job.vid, line_index: job.line.index })
+                }).then(r => r.json()).then(d => {
+                    if (activePreviewChar === job.charName) activePreviewChar = null;
+                    const cur = previewJobs[job.charName];
+                    if (!cur || cur.jobId !== myId) {
+                        _pumpPreviewQueue();
+                        return;
+                    }
+                    if (!d.ok) {
+                        cur.status = 'error';
+                        cur.btn.textContent = '▶ Реплика';
+                        cur.btn.classList.remove('on', 'busy', 'queued', 'ready');
+                        cur.box.dataset.lineKey = '';
+                        cur.box.innerHTML = '<div class="preview-fallback">Ошибка: ' + escapeHtml(d.error || 'не удалось озвучить') + '</div>';
+                        _pumpPreviewQueue();
+                        return;
+                    }
+                    if (!d.from_cache && typeof d.elapsed_s === 'number' && d.elapsed_s >= 1.5 && d.elapsed_s <= 120) {
+                        previewAvgSec = Math.round(previewAvgSec * 0.4 + d.elapsed_s * 0.6);
+                    }
+                    previewReadyCache[cur.charName + ':' + cur.vid + ':' + cur.line.index] = d;
+                    _renderReadyPreview(cur, d, !_anyCastAudioPlaying());
+                    _pumpPreviewQueue();
+                }).catch(err => {
+                    if (activePreviewChar === job.charName) activePreviewChar = null;
+                    const cur = previewJobs[job.charName];
+                    if (cur && cur.jobId === myId) {
+                        cur.status = 'error';
+                        cur.btn.textContent = '▶ Реплика';
+                        cur.btn.classList.remove('on', 'busy', 'queued', 'ready');
+                        cur.box.dataset.lineKey = '';
+                        cur.box.innerHTML = '<div class="preview-fallback">Ошибка сети: ' + escapeHtml(String(err)) + '</div>';
+                    }
+                    _pumpPreviewQueue();
+                });
+                return;
+            }
+        }
+
+        function _renderReadyPreview(cur, d, shouldAuto) {
+            cur.status = 'ready';
+            const nLabel = (cur.idxPos + 1) + '/' + cur.total;
+            const durTxt = (typeof d.elapsed_s === 'number' && !d.from_cache) ? (' · ' + d.elapsed_s + ' с') : '';
+            cur.box.innerHTML = '';
+            const card = document.createElement('div');
+            card.className = 'preview-card';
+            cur.box.appendChild(card);
+
+            const playerHost = document.createElement('div');
+            card.appendChild(playerHost);
+            mountCyberAudio(playerHost, encodeURI(d.audio_url), {
+                autoplay: !!shouldAuto,
+                onPlay: () => { cur.btn.textContent = '■ ' + nLabel; cur.btn.classList.add('on'); },
+                onPause: () => { if (cur.status === 'ready') { cur.btn.textContent = '▶ ' + nLabel + ' ✓'; cur.btn.classList.remove('on'); } },
+                onEnded: () => { if (cur.status === 'ready') { cur.btn.textContent = '▶ ' + nLabel + ' ✓'; cur.btn.classList.remove('on'); } },
+            });
+
+            if (cur.total > 1) {
+                const lines = CHAR_PREVIEW_LINES[cur.charName] || [];
+                const bar = document.createElement('div');
+                bar.className = 'preview-lines-bar';
+                const lbl = document.createElement('span');
+                lbl.style.color = 'var(--muted)';
+                lbl.textContent = 'Реплики:';
+                bar.appendChild(lbl);
+                for (let i = 0; i < cur.total; i++) {
+                    const nb = document.createElement('button');
+                    nb.type = 'button';
+                    const isCached = !!(lines[i] && previewReadyCache[cur.charName + ':' + cur.vid + ':' + lines[i].index]);
+                    nb.className = 'preview-line-num' + (i === cur.idxPos ? ' active' : '') + (isCached ? ' cached' : '');
+                    nb.textContent = (i + 1) + (isCached ? '✓' : '');
+                    nb.title = isCached ? ('Прослушать реплику #' + (i + 1) + ' (уже готова)') : ('Сгенерировать реплику #' + (i + 1) + ' этим голосом');
+                    nb.addEventListener('click', () => pickCharLine(cur.btn, i));
+                    bar.appendChild(nb);
+                }
+                const nextIdx = (cur.idxPos + 1) % cur.total;
+                const nextCached = !!(lines[nextIdx] && previewReadyCache[cur.charName + ':' + cur.vid + ':' + lines[nextIdx].index]);
+                const nextBtn = document.createElement('button');
+                nextBtn.type = 'button';
+                nextBtn.className = 'preview-next-btn';
+                nextBtn.textContent = nextCached ? ('▶ Реплика ' + (nextIdx + 1) + '/' + cur.total + ' ✓') : ('↻ Сгенерировать ' + (nextIdx + 1) + '/' + cur.total + ' →');
+                nextBtn.addEventListener('click', () => pickCharLine(cur.btn, nextIdx));
+                bar.appendChild(nextBtn);
+                card.appendChild(bar);
+            }
+
+            const meta = document.createElement('div');
+            meta.className = 'preview-meta ok';
+            meta.textContent = '✓ Реплика ' + nLabel + ' · ' + (d.engine_label || d.synth || '') + durTxt + (d.from_cache ? ' · из кэша' : ' · готово');
+            card.appendChild(meta);
+
+            const quote = document.createElement('div');
+            quote.className = 'preview-quote';
+            quote.textContent = '«' + (d.text || cur.line.snippet) + '»';
+            card.appendChild(quote);
+
+            if (d.fallback_note) {
+                const fb = document.createElement('div');
+                fb.className = 'preview-fallback';
+                fb.textContent = d.fallback_note;
+                card.appendChild(fb);
+            }
+
+            cur.btn.textContent = shouldAuto ? ('■ ' + nLabel) : ('▶ ' + nLabel + ' ✓');
+            cur.btn.classList.remove('busy', 'queued');
+            cur.btn.classList.toggle('on', !!shouldAuto);
+            cur.btn.classList.add('ready');
+        }
+
+        function pickCharLine(btn, idxPos) {
+            const charName = btn.dataset.char;
+            charLineIdx[charName] = idxPos;
+            playCharLine(btn, true);
         }
 
         function playCharLine(btn, forcePlay) {
@@ -2185,54 +2896,53 @@ HTML_TEMPLATE = """
             const line = lines[idxPos];
             const box = cell.querySelector('.cast-player');
             const lineKey = vid + ':' + line.index;
-            const wasSameOpen = !forcePlay && box.dataset.lineKey === lineKey;
+            const existing = previewJobs[charName];
 
-            _resetAllCastPlayers();
-            if (wasSameOpen) return;
-
-            box.dataset.lineKey = lineKey;
-            btn.textContent = '■ ' + (idxPos + 1) + '/' + lines.length;
-            btn.classList.add('on');
-            box.innerHTML = '<div class="preview-meta">Синтез реплики ' + (idxPos + 1) + '/' + lines.length + '...</div>'
-                + '<div class="preview-quote">«' + escapeHtml(line.snippet) + '»</div>';
-
-            fetch('/preview_character_voice', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ character: charName, voice: vid, line_index: line.index })
-            }).then(r => r.json()).then(d => {
-                if (box.dataset.lineKey !== lineKey) return;
-                if (!d.ok) {
-                    btn.textContent = '▶ Реплика';
-                    btn.classList.remove('on');
-                    box.dataset.lineKey = '';
-                    box.innerHTML = '<div class="preview-fallback">Ошибка: ' + escapeHtml(d.error || 'не удалось озвучить') + '</div>';
+            // Повторное нажатие на ту же строку во время синтеза/очереди отменяет ТОЛЬКО эту строку
+            if (!forcePlay && existing && existing.lineKey === lineKey) {
+                if (existing.status === 'queued' || existing.status === 'synth') {
+                    _cancelCharPreview(charName, true);
+                    _pumpPreviewQueue();
                     return;
                 }
-                let html = '<audio controls autoplay src="' + encodeURI(d.audio_url) + '"></audio>';
-                html += '<div class="preview-meta">Реплика ' + (idxPos + 1) + '/' + lines.length + ' · ' + escapeHtml(d.synth || '') + (d.from_cache ? ' · из кэша' : ' · новое') + '</div>';
-                html += '<div class="preview-quote">«' + escapeHtml(d.text || line.snippet) + '»</div>';
-                if (d.fallback_note) {
-                    html += '<div class="preview-fallback">' + escapeHtml(d.fallback_note) + '</div>';
+                if (existing.status === 'ready') {
+                    const a = box.querySelector('audio');
+                    if (a) {
+                        if (a.paused) { _pauseOtherAudios(a); a.play().catch(() => {}); }
+                        else { a.pause(); }
+                        return;
+                    }
                 }
-                box.innerHTML = html;
-                const a = box.querySelector('audio');
-                if (a) {
-                    withReaderSpeed(a);
-                    a.addEventListener('ended', () => {
-                        if (box.dataset.lineKey === lineKey) {
-                            btn.textContent = '▶ Реплика';
-                            btn.classList.remove('on');
-                        }
-                    });
-                }
-            }).catch(err => {
-                if (box.dataset.lineKey !== lineKey) return;
-                btn.textContent = '▶ Реплика';
-                btn.classList.remove('on');
-                box.dataset.lineKey = '';
-                box.innerHTML = '<div class="preview-fallback">Ошибка сети: ' + escapeHtml(String(err)) + '</div>';
-            });
+            }
+
+            // Отменяем прошлый запрос только для ЭТОГО персонажа (другие персонажи продолжают синтез!)
+            _cancelCharPreview(charName, false);
+            box.dataset.lineKey = lineKey;
+            const job = {
+                jobId: ++previewSeq,
+                charName: charName,
+                vid: vid,
+                line: line,
+                idxPos: idxPos,
+                total: lines.length,
+                cell: cell,
+                box: box,
+                btn: btn,
+                lineKey: lineKey,
+                status: 'queued',
+                startedAt: 0,
+                estSec: previewAvgSec,
+            };
+            previewJobs[charName] = job;
+            const cachedResp = previewReadyCache[charName + ':' + vid + ':' + line.index];
+            if (cachedResp) {
+                _renderReadyPreview(job, Object.assign({}, cachedResp, { from_cache: true }), true);
+                return;
+            }
+            previewQueue.push(charName);
+            _renderJobTerminal(job);
+            _ensurePreviewTicker();
+            _pumpPreviewQueue();
         }
 
         function nextCharLine(btn) {
@@ -2560,6 +3270,7 @@ HTML_TEMPLATE = """
         // Состояние озвучки берём с сервера при каждом открытии страницы, а не только из её HTML:
         // браузер, восстанавливая вкладку после закрытия, может показать старую копию страницы
         initCastingFilters();
+        syncLiveQwenUI(LIVE_QWEN_ONLY);
         pollProgress();
         window.addEventListener('pageshow', e => { if (e.persisted) pollProgress(); });
         document.addEventListener('visibilitychange', () => { if (!document.hidden) pollProgress(); });
@@ -2576,7 +3287,7 @@ HTML_TEMPLATE = """
 # ═══════════════════════════════════════════════════════════════════════════
 STATE_FILE = os.path.join(config.DATA_DIR, "web_state.json")
 PERSISTED = ("file", "file_name", "narrator", "excluded", "disabled_subgroups", "export_format", "jingle_style", "speed", "analysis_mode",
-             "analysis_job", "synth_job", "loaded_analysis", "import_note", "universe", "moods")
+             "analysis_job", "synth_job", "loaded_analysis", "import_note", "series", "universe", "synth", "live_qwen_only", "moods")
 
 
 def save_state() -> None:
@@ -2599,6 +3310,12 @@ def load_state() -> None:
     state["excluded"] = {v for v in (state.get("excluded") or []) if v in config.VOICE_CATALOG}
     state["disabled_subgroups"] = {sg for sg in (state.get("disabled_subgroups") or []) if sg in config.VOICE_SUBGROUPS}
     state["speed"] = config.normalize_speed(state.get("speed", config.DEFAULT_SPEED))
+    if state.get("synth") not in config.SYNTH_ENGINES:
+        state["synth"] = "espeech"
+    if "live_qwen_only" in saved:
+        state["live_qwen_only"] = bool(saved["live_qwen_only"])
+    else:
+        state["live_qwen_only"] = {"silero", "silero_cis"}.issubset(state["disabled_subgroups"])
     if state.get("narrator") not in config.VOICE_CATALOG:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
     if state.get("file") and os.path.exists(_script_path(state["file"])):
@@ -2806,7 +3523,7 @@ def index():
         char_preview_lines=_build_preview_lines(state.get("script") or []),
         project_name=config.PROJECT_NAME,
         project_title=config.PROJECT_TITLE,
-        version=config.VERSION.rsplit('.', 1)[0],
+        version=config.VERSION,
         host_ip=request.host.split(':')[0],
         is_analyzing=state.get("is_analyzing", False),
         error=state.get("error"),
@@ -2824,7 +3541,8 @@ def index():
         excluded=state["excluded"],
         disabled_subgroups=sorted(state["disabled_subgroups"]),
         export_format=state["export_format"],
-        synth=state.get("synth", "silero"),
+        synth=state.get("synth", "espeech"),
+        live_qwen_only=_is_silero_locked(),
         moods=bool(state.get("moods")),
         mood_names=MOODS,
         jingle_style=state["jingle_style"],
@@ -2928,9 +3646,24 @@ def set_speed():
 
 @app.route('/set_series', methods=['POST'])
 def set_series():
-    name = re.sub(r"\s+", " ", str(_json_body().get("series", ""))).strip()[:100]
+    body = _json_body()
+    name = re.sub(r"\s+", " ", str(body.get("series", ""))).strip()[:100]
+    save_current = bool(body.get("save_current", True))
     state["series"] = name
-    return jsonify(ok=True, series=name)
+    saved_chars = 0
+    updated = False
+    saved_at = ""
+    if name and save_current and state.get("file") and state.get("script"):
+        from src import series as series_db
+        updated = os.path.exists(series_db.path(name))
+        series_db.update(name, state["file"], state["script"], force_voices=True)
+        try:
+            series_db.save_book_series(state["file"], name)
+        except Exception:
+            pass
+        saved_chars = len(series_db.load(name).get("characters") or {})
+        saved_at = time.strftime("%H:%M:%S")
+    return jsonify(ok=True, series=name, saved_chars=saved_chars, updated=updated, saved_at=saved_at, series_all=_series_list())
 
 
 @app.route('/delete_series', methods=['POST'])
@@ -2961,17 +3694,39 @@ def delete_series():
 @app.route('/set_universe', methods=['POST'])
 def set_universe():
     from src import stress as stress_dict
+    from src.casting import apply_universe_canonical_voices
     v = str(_json_body().get("universe", "")).strip()
     if v not in ("", "none") and v not in stress_dict.list_universes():
         return jsonify(ok=False, error="Нет такой вселенной")
     state["universe"] = v  # сохраняется в web_state.json после запроса (_persist)
     label = "без вселенной" if v == "none" else (stress_dict.universe_title(v) if v else "определить по книге")
-    return jsonify(ok=True, universe=v, label=label)
+    applied = {}
+    if state.get("script") and v != "none":
+        resolved = stress_dict.resolve_universe(v, state.get("file") or None, state.get("series") or "")
+        if resolved:
+            applied = apply_universe_canonical_voices(
+                state["script"],
+                resolved,
+                characters=state.get("characters"),
+                narrator_voice=state.get("narrator", ""),
+                excluded_voices=list(state.get("excluded") or []),
+                disabled_subgroups=list(state.get("disabled_subgroups") or []),
+            )
+            if applied:
+                _save_script()
+                if state.get("file"):
+                    from src import series as series_db
+                    s_name = series_db.book_series(state["file"])
+                    if s_name:
+                        for spk, vid in applied.items():
+                            series_db.set_voice(s_name, spk, vid)
+    applied_list = [f"{spk} -> {config.VOICE_CATALOG.get(vid, {}).get('name', vid)}" for spk, vid in applied.items()]
+    return jsonify(ok=True, universe=v, label=label, applied=applied_list)
 
 
 @app.route('/set_synth', methods=['POST'])
 def set_synth():
-    v = _json_body().get("synth", "silero")
+    v = _json_body().get("synth", "espeech")
     if v in config.SYNTH_ENGINES:
         state["synth"] = v
         return jsonify(ok=True, synth=v)
@@ -3090,7 +3845,7 @@ def _start_analysis(file_path: str) -> None:
         "analyze", "web", file_path,
         {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
          "excluded": sorted(state["excluded"]), "disabled_subgroups": sorted(state["disabled_subgroups"]),
-         "series": state.get("series", ""),
+         "series": state.get("series", ""), "synth": state.get("synth", "espeech"),
          "universe": state.get("universe", ""), "moods": bool(state.get("moods"))},
     )
     state["is_analyzing"] = True
@@ -3171,6 +3926,8 @@ def update_character_voice():
     char_name, new_voice = data.get("character"), data.get("voice")
     if not char_name or not new_voice or new_voice not in config.VOICE_CATALOG:
         return jsonify(ok=False, error="Некорректные параметры")
+    if _is_silero_locked() and _is_silero_voice(new_voice):
+        return jsonify(ok=False, error="Голоса Silero заблокированы режимом «Только живые (Qwen)». Сначала выключи его.")
     if state.get("script"):
         for item in state["script"]:
             if (item.get("speaker") or "Рассказчик") == char_name:
@@ -3459,7 +4216,9 @@ def preview_character_voice():
     orig_text = (entry.get("text") or "").strip()
     if len(orig_text) > 400:
         orig_text = orig_text[:400].rsplit(" ", 1)[0] + "..."
-    synth = state.get("synth", "silero")
+    vinfo = config.VOICE_CATALOG[voice]
+    needs_espeech = bool(vinfo.get("qwen") or vinfo.get("engine") == "espeech_ref" or vinfo.get("rvc"))
+    synth = "espeech" if needs_espeech else state.get("synth", "espeech")
     cleaned = _prepare_preview_text(orig_text, synth)
     if not cleaned:
         return jsonify(ok=False, error="Пустой текст после очистки")
@@ -3467,34 +4226,58 @@ def preview_character_voice():
     if synth == "espeech" and state.get("moods") and entry.get("mood"):
         from src import moods as moods_mod
         render_voice = moods_mod.voice_for(voice, entry.get("mood"))
+    if synth == "espeech":
+        from src import espeech_link
+        if not espeech_link.online():
+            return jsonify(
+                ok=False,
+                error="Ноутбук Qwen/ESpeech сейчас не подключён. Нажми «Подключить» в разделе 6, чтобы услышать этот живой голос без подмены на Silero.",
+            )
     from src.tts_engine import TTSEngine, ESpeechUnavailable
+    last_engine = ""
+    t0 = time.monotonic()
     try:
         with _preview_lock:
             eng = _preview_engines.get(synth)
             if eng is None:
                 eng = TTSEngine(synth=synth)
                 _preview_engines[synth] = eng
+            eng.last_engine = ""
             cache_file, actual_voice, from_cache = eng.render_line(cleaned, render_voice)
+            last_engine = getattr(eng, "last_engine", "") or ""
+        elapsed_s = round(time.monotonic() - t0, 1)
     except ESpeechUnavailable:
         with _preview_lock:
             _preview_engines.pop("espeech", None)
         return jsonify(
             ok=False,
-            error="Ноутбук ESpeech сейчас не подключён. Подключи ноутбук в разделе «Синтез» или переключи режим на Silero.",
+            error="Ноутбук Qwen/ESpeech сейчас не подключён. Нажми «Подключить» в разделе 6, чтобы услышать этот живой голос без подмены на Silero.",
         )
     except Exception as e:
         return jsonify(ok=False, error=f"Ошибка синтеза: {e}")
     fallback_note = ""
-    if synth != "espeech" and actual_voice != voice:
-        fb_name = config.VOICE_CATALOG.get(actual_voice, {}).get("name", actual_voice)
-        fallback_note = f"Режим Silero: звучит запасной голос «{fb_name}»"
+    if synth == "espeech":
+        if vinfo.get("qwen") and not from_cache and last_engine and last_engine != "qwen":
+            fallback_note = "Qwen временно не ответил: прозвучал запасной клон ESpeech"
+            engine_label = "ESpeech (запасной)"
+        elif vinfo.get("qwen"):
+            engine_label = "Qwen"
+        else:
+            engine_label = "ESpeech"
+    else:
+        engine_label = "Silero"
+        if actual_voice != voice:
+            fb_name = config.VOICE_CATALOG.get(actual_voice, {}).get("name", actual_voice)
+            fallback_note = f"Режим Silero: звучит запасной голос «{fb_name}»"
     return jsonify(
         ok=True,
         audio_url=f"/preview_audio/{os.path.basename(cache_file)}",
         voice=actual_voice,
         requested_voice=voice,
         synth=synth,
+        engine_label=engine_label,
         from_cache=from_cache,
+        elapsed_s=elapsed_s,
         text=orig_text,
         fallback_note=fallback_note,
     )
@@ -3503,7 +4286,7 @@ def preview_character_voice():
 @app.route('/preview_audio/<filename>')
 def preview_audio(filename):
     safe = os.path.basename(filename)
-    if safe != filename or not re.match(r"^[0-9a-fA-F._-]+\.wav$", safe):
+    if safe != filename or not re.match(r"^[0-9A-Za-z._-]+\.wav$", safe):
         return "Not found", 404
     base_dir = os.path.abspath(config.CACHE_DIR)
     full_path = os.path.abspath(os.path.join(base_dir, safe))
@@ -3512,10 +4295,37 @@ def preview_audio(filename):
     return send_file(full_path, mimetype="audio/wav")
 
 
+_SILERO_SUBGROUPS = ("silero", "silero_cis")
+
+
+def _is_silero_voice(vid: str) -> bool:
+    info = config.VOICE_CATALOG.get(vid) or {}
+    return info.get("subgroup") in _SILERO_SUBGROUPS or info.get("engine") in _SILERO_SUBGROUPS
+
+
+def _is_silero_locked() -> bool:
+    return bool(state.get("live_qwen_only")) and set(_SILERO_SUBGROUPS).issubset(state.get("disabled_subgroups") or set())
+
+
+def _has_remaining_cast_pool(excluded_set: set, disabled_sg_set: set) -> bool:
+    """Есть ли хотя бы один доступный голос для автокастинга (базовый или живой Qwen с ролью human/warrior)."""
+    v_roles = config.all_voice_roles()
+    for v, info in config.VOICE_CATALOG.items():
+        if v in excluded_set or info.get("subgroup") in disabled_sg_set:
+            continue
+        if info.get("auto_cast", True):
+            return True
+        if info.get("qwen") and ("human" in v_roles.get(v, []) or "warrior" in v_roles.get(v, [])):
+            return True
+    return False
+
+
 @app.route('/toggle_subgroup/<sgid>', methods=['POST'])
 def toggle_subgroup(sgid):
     if sgid not in config.VOICE_SUBGROUPS:
         return jsonify(ok=False, error="Неизвестная категория голосов")
+    if sgid in _SILERO_SUBGROUPS and _is_silero_locked():
+        return jsonify(ok=False, error="Голоса Silero заблокированы режимом «Только живые (Qwen)». Нажми кнопку ещё раз, чтобы снять блокировку.")
     vids = config.voices_in_subgroup(sgid)
     auto_vids = [v for v in vids if config.VOICE_CATALOG[v].get("auto_cast", True)]
     if sgid in state["disabled_subgroups"]:
@@ -3523,11 +4333,10 @@ def toggle_subgroup(sgid):
         state["excluded"].difference_update(auto_vids)
         enabled = True
     else:
-        if auto_vids:
-            all_auto = {v for v, info in config.VOICE_CATALOG.items() if info.get("auto_cast", True)}
-            remaining_auto = all_auto - state["excluded"] - set(auto_vids)
-            if not remaining_auto:
-                return jsonify(ok=False, error="Нельзя отключить все базовые голоса для автокастинга!")
+        new_dis = state["disabled_subgroups"] | {sgid}
+        new_excl = state["excluded"] | set(auto_vids)
+        if not _has_remaining_cast_pool(new_excl, new_dis):
+            return jsonify(ok=False, error="Нельзя отключить все голоса для автокастинга!")
         state["disabled_subgroups"].add(sgid)
         state["excluded"].update(auto_vids)
         enabled = False
@@ -3542,19 +4351,26 @@ def toggle_subgroup(sgid):
 
 @app.route('/voice_preset/<preset_id>', methods=['POST'])
 def voice_preset(preset_id):
+    body = _json_body()
     if preset_id == "live_qwen":
-        if not any(info.get("qwen") for info in config.VOICE_CATALOG.values()):
-            return jsonify(ok=False, error="В каталоге нет голосов Qwen")
-        for sgid in ("silero", "silero_cis"):
-            if sgid in config.VOICE_SUBGROUPS:
-                state["disabled_subgroups"].add(sgid)
-                auto_vids = [v for v in config.voices_in_subgroup(sgid) if config.VOICE_CATALOG[v].get("auto_cast", True)]
-                state["excluded"].update(auto_vids)
-        for sgid in ("witcher", "narrators", "custom"):
-            if sgid in config.VOICE_SUBGROUPS:
-                state["disabled_subgroups"].discard(sgid)
-                state["excluded"].difference_update(config.voices_in_subgroup(sgid))
+        if body.get("toggle") and _is_silero_locked():
+            state["live_qwen_only"] = False
+        else:
+            if not any(info.get("qwen") for info in config.VOICE_CATALOG.values()):
+                return jsonify(ok=False, error="В каталоге нет голосов Qwen")
+            for sgid in _SILERO_SUBGROUPS:
+                if sgid in config.VOICE_SUBGROUPS:
+                    state["disabled_subgroups"].add(sgid)
+                    auto_vids = [v for v in config.voices_in_subgroup(sgid) if config.VOICE_CATALOG[v].get("auto_cast", True)]
+                    state["excluded"].update(auto_vids)
+            for sgid in ("witcher", "narrators", "custom"):
+                if sgid in config.VOICE_SUBGROUPS:
+                    state["disabled_subgroups"].discard(sgid)
+                    state["excluded"].difference_update(config.voices_in_subgroup(sgid))
+            state["synth"] = "espeech"
+            state["live_qwen_only"] = True
     elif preset_id == "all_voices":
+        state["live_qwen_only"] = False
         state["disabled_subgroups"].clear()
         state["excluded"].clear()
     else:
@@ -3562,6 +4378,8 @@ def voice_preset(preset_id):
     return jsonify(
         ok=True,
         preset=preset_id,
+        synth=state.get("synth", "espeech"),
+        live_qwen_only=_is_silero_locked(),
         disabled_subgroups=sorted(state["disabled_subgroups"]),
         excluded=sorted(state["excluded"]),
     )
@@ -3571,6 +4389,8 @@ def voice_preset(preset_id):
 def toggle(voice_id):
     if voice_id not in config.VOICE_CATALOG:
         return jsonify(ok=False, error="Неизвестный голос")
+    if _is_silero_locked() and _is_silero_voice(voice_id):
+        return jsonify(ok=False, error="Голоса Silero заблокированы режимом «Только живые (Qwen)». Нажми кнопку ещё раз, чтобы снять блокировку.")
     sg = config.VOICE_CATALOG[voice_id].get("subgroup")
     if voice_id in state["excluded"]:
         state["excluded"].discard(voice_id)
@@ -3579,10 +4399,9 @@ def toggle(voice_id):
             state["disabled_subgroups"].discard(sg)
             sg_enabled = True
         return jsonify(ok=True, enabled=True, subgroup=sg, subgroup_enabled=sg_enabled)
-    all_auto = {v for v, info in config.VOICE_CATALOG.items() if info.get("auto_cast", True)}
-    remaining = all_auto - state["excluded"] - {voice_id}
-    if config.VOICE_CATALOG[voice_id].get("auto_cast", True) and not remaining:
-        return jsonify(ok=False, error="Нельзя отключить все базовые голоса для автокастинга!")
+    new_excl = state["excluded"] | {voice_id}
+    if not _has_remaining_cast_pool(new_excl, state["disabled_subgroups"]):
+        return jsonify(ok=False, error="Нельзя отключить все голоса для автокастинга!")
     state["excluded"].add(voice_id)
     return jsonify(ok=True, enabled=False, subgroup=sg)
 
@@ -3591,6 +4410,8 @@ def toggle(voice_id):
 def set_narrator(voice_id):
     if voice_id not in config.VOICE_CATALOG:
         return jsonify(ok=False, error="Неизвестный голос")
+    if _is_silero_locked() and _is_silero_voice(voice_id):
+        return jsonify(ok=False, error="Голоса Silero заблокированы режимом «Только живые (Qwen)». Нажми кнопку ещё раз, чтобы снять блокировку.")
     state["narrator"] = voice_id
     return jsonify(ok=True)
 
@@ -3601,14 +4422,36 @@ def sample(voice_id):
         return "Not found", 404
     path = os.path.join(config.VOICE_SAMPLES_DIR, f"{voice_id}.mp3")
     if not os.path.exists(path) or os.path.getsize(path) < 1000:
+        info = config.VOICE_CATALOG[voice_id]
         try:
-            from src.tts_engine import TTSEngine, save_voice_sample
-            with _preview_lock:
-                eng = _preview_engines.get("silero")
-                if eng is None:
-                    eng = TTSEngine(synth="silero")
-                    _preview_engines["silero"] = eng
-                save_voice_sample(eng, voice_id, path)
+            if info.get("ref_wav") and os.path.exists(info["ref_wav"]):
+                from src import espeech_link
+                if espeech_link.online():
+                    from src.tts_engine import TTSEngine, save_voice_sample
+                    with _preview_lock:
+                        eng = _preview_engines.get("espeech")
+                        if eng is None:
+                            eng = TTSEngine(synth="espeech")
+                            _preview_engines["espeech"] = eng
+                        save_voice_sample(eng, voice_id, path)
+                else:
+                    import subprocess as _sp
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    tmp_mp3 = path + ".tmp.mp3"
+                    _sp.run(
+                        ["ffmpeg", "-y", "-loglevel", "error", "-i", info["ref_wav"],
+                         "-ac", "1", "-b:a", "96k", tmp_mp3],
+                        check=True, timeout=30,
+                    )
+                    os.replace(tmp_mp3, path)
+            else:
+                from src.tts_engine import TTSEngine, save_voice_sample
+                with _preview_lock:
+                    eng = _preview_engines.get("silero")
+                    if eng is None:
+                        eng = TTSEngine(synth="silero")
+                        _preview_engines["silero"] = eng
+                    save_voice_sample(eng, voice_id, path)
         except Exception as e:
             return f"Не удалось сделать образец голоса: {e}", 500
     return send_file(path, mimetype='audio/mpeg')
@@ -3629,7 +4472,7 @@ def start():
         "synth", "web", state["file"],
         {"narrator": state["narrator"], "format": state.get("export_format", "both"),
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
-         "synth": state.get("synth", "silero"),
+         "synth": state.get("synth", "espeech"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]), "disabled_subgroups": sorted(state["disabled_subgroups"]),
          "series": state.get("series", ""),
@@ -3698,7 +4541,19 @@ def download(fmt="auto"):
 jobs.init()
 load_state()
 
+def _invalidate_preview_voice(vid: str) -> None:
+    with _preview_lock:
+        for eng in _preview_engines.values():
+            if hasattr(eng, "_ref_tags") and isinstance(eng._ref_tags, dict):
+                eng._ref_tags.pop(vid, None)
+            if hasattr(eng, "_ref_f0s") and isinstance(eng._ref_f0s, dict):
+                eng._ref_f0s.pop(vid, None)
+            if hasattr(eng, "_espeech_voices") and isinstance(eng._espeech_voices, set):
+                eng._espeech_voices.discard(vid)
+
+
 def _on_custom_voice_deleted(vid: str) -> None:
+    _invalidate_preview_voice(vid)
     if state.get("narrator") == vid:
         state["narrator"] = config.DEFAULT_NARRATOR_VOICE
     state["excluded"].discard(vid)
@@ -3724,7 +4579,7 @@ def _on_custom_voice_deleted(vid: str) -> None:
 
 
 from src.voice_studio_ui import register_studio_routes
-register_studio_routes(app, on_voice_deleted=_on_custom_voice_deleted)
+register_studio_routes(app, on_voice_deleted=_on_custom_voice_deleted, on_voice_changed=_invalidate_preview_voice)
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))

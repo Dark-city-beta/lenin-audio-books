@@ -6,9 +6,9 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 PROJECT_TITLE = "Lenin Audio Books"
-PROJECT_NAME = f"{PROJECT_TITLE} 0.8"
+PROJECT_NAME = f"{PROJECT_TITLE} {VERSION}"
 
 # --- Пути ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +67,12 @@ VOICE_SUBGROUPS = {
         "name": "WH40k: Империум и Хаос",
         "short": "WH40k",
         "desc": "Космодесант, гвардия, комиссар, сёстры битвы, псайкер, культист, эльдар",
+        "base": False,
+    },
+    "wh40k_primarchs": {
+        "name": "WH40k: Примархи и Император",
+        "short": "Примархи WH40k",
+        "desc": "Император Человечества, 18 примархов и Малкадор Сигиллит (голоса Qwen3-TTS)",
         "base": False,
     },
     "witcher": {
@@ -1403,6 +1409,8 @@ def load_custom_voices(force: bool = False) -> dict:
         extra = {}
         if entry.get("engine_mode") == "qwen":
             extra["qwen"] = "ru-stress"
+        if entry.get("fx"):
+            extra["fx"] = str(entry.get("fx")).strip()
         v_entry = _voice(
             name, gender, "espeech_ref", f0, desc,
             auto_cast=False, group="fantasy",
@@ -1521,6 +1529,8 @@ def register_custom_voice(spec: dict) -> dict:
         "default_roles": roles,
         "tags": enforce_tag_limits(extra_tags),
     }
+    if spec.get("fx"):
+        rec["fx"] = str(spec.get("fx")).strip()
     data = _read_custom_voices_raw()
     data[vid] = rec
     _write_custom_voices_raw(data)

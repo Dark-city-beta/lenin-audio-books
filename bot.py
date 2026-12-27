@@ -129,7 +129,7 @@ def _default_state() -> dict:
         "speed": config.DEFAULT_SPEED,
         "analysis_mode": getattr(config, "DEFAULT_ANALYSIS_MODE", "hybrid"),
         "series": "",  # серия книг, заданная командой /series ("" = определить по книге)
-        "synth": "silero",  # синтез, команда /synth: silero (процессор Freeman) или espeech (видеокарта ноутбука)
+        "synth": "espeech",  # синтез, команда /synth: espeech (Qwen/ESpeech на ноутбуке) или silero (резерв CPU Freeman)
         "script": None,
         "characters": {},
     }
@@ -432,7 +432,7 @@ async def cmd_synth(message: types.Message):
     if choice in config.SYNTH_ENGINES:
         state["synth"] = choice
     online = await asyncio.to_thread(_espeech_online)
-    cur = state.get("synth", "silero")
+    cur = state.get("synth", "espeech")
     await message.answer(
         f"Синтез: {config.SYNTH_ENGINES.get(cur, cur)}.\n"
         f"Ноутбук с ESpeech: {'на связи' if online else 'не отвечает (запустите на нём start_espeech.cmd)'}.\n\n"
@@ -869,7 +869,8 @@ async def handle_document(message: types.Message):
         job_id = jobs.enqueue(
             "analyze", "bot", downloaded_path,
             {"narrator": state["narrator"], "analysis_mode": state.get("analysis_mode", "hybrid"),
-             "excluded": sorted(state["excluded"]), "series": state.get("series", "")},
+             "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
+             "synth": state.get("synth", "espeech")},
             user_id=message.from_user.id, chat_id=message.chat.id, message_id=status_msg.message_id,
         )
         start_watcher(job_id)
@@ -903,7 +904,7 @@ async def start_synthesis(message: types.Message):
         "synth", "bot", state["file"],
         {"narrator": state["narrator"], "format": state.get("export_format", "both"),
          "jingle": state.get("jingle_style", "none"), "analysis_mode": state.get("analysis_mode", "hybrid"),
-         "synth": state.get("synth", "silero"),
+         "synth": state.get("synth", "espeech"),
          "speed": config.normalize_speed(state.get("speed", config.DEFAULT_SPEED)),
          "excluded": sorted(state["excluded"]), "series": state.get("series", ""),
          "script_path": script_path if (state.get("script") and os.path.exists(script_path)) else None},
@@ -1054,7 +1055,7 @@ async def get_status(message: types.Message):
         f"Джинглы глав: {jname}\n"
         f"Скорость чтения: {config.speed_label(state.get('speed', config.DEFAULT_SPEED))}\n"
         f"Разметка персонажей: {'парсер + Qwen' if state.get('analysis_mode', 'hybrid') == 'hybrid' else 'только парсер'}\n"
-        f"Синтез: {config.SYNTH_ENGINES.get(state.get('synth', 'silero'), 'Silero')} (/synth)\n"
+        f"Синтез: {config.SYNTH_ENGINES.get(state.get('synth', 'espeech'), 'ESpeech')} (/synth)\n"
     )
     await message.answer(text)
 

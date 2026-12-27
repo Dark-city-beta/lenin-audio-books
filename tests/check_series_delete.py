@@ -77,6 +77,45 @@ try:
           "активная выбранная серия в state очищена")
     check(data.get("series_all") == [], "список серий после удаления пуст")
 
+    # Проверка: POST /set_series (save_current=True) при загруженной книге сразу создаёт серию с текущими голосами
+    orig_script = web.state.get("script")
+    fake_book = os.path.join(tmp, "book_ariman.fb2")
+    orig_meta_path = series_db.meta_path
+    try:
+        meta_dir = os.path.join(tmp, "_meta"); os.makedirs(meta_dir, exist_ok=True)
+        series_db.meta_path = lambda b: os.path.join(meta_dir, os.path.splitext(os.path.basename(b))[0] + "_meta.json")
+        web.state["file"] = fake_book
+        web.state["script"] = [
+            {"type": "dialogue", "speaker": "Ариман", "gender": "male", "voice": "usr_rs007_bariton", "text": "Вперёд."},
+            {"type": "dialogue", "speaker": "Магнус", "gender": "male", "voice": "wh40k_magnus", "text": "Знание - сила."},
+        ]
+        r_set = client.post("/set_series", json={"series": "Ареман", "save_current": True}).get_json()
+        check(r_set.get("ok") is True and r_set.get("saved_chars") == 2 and len(r_set.get("series_all") or []) == 1,
+              f"POST /set_series сразу сохранил 2 персонажей в серию Ареман: {r_set}")
+        loaded_ar = series_db.load("Ареман")["characters"]
+        check(r_set.get("updated") is False and bool(r_set.get("saved_at")),
+              f"первое сохранение серии: updated=False, saved_at={r_set.get('saved_at')}")
+        r_resave = client.post("/set_series", json={"series": "Ареман", "save_current": True}).get_json()
+        check(r_resave.get("ok") is True and r_resave.get("updated") is True and r_resave.get("saved_chars") == 2,
+              f"повторное сохранение серии: updated=True ({r_resave})")
+        check(loaded_ar.get("Ариман", {}).get("voice") == "usr_rs007_bariton"
+              and loaded_ar.get("Магнус", {}).get("voice") == "wh40k_magnus",
+              f"голоса в data/series/ареман.json совпадают: {loaded_ar}")
+
+        # Проверка: save_current=False (кнопка «Выбрать») НЕ перезаписывает существующую серию чужими голосами
+        web.state["script"] = [
+            {"type": "dialogue", "speaker": "Ариман", "gender": "male", "voice": "usr_rs001_brutal", "text": "Другой голос."},
+        ]
+        r_pick = client.post("/set_series", json={"series": "Ареман", "save_current": False}).get_json()
+        check(r_pick.get("ok") is True and r_pick.get("saved_chars") == 0,
+              f"POST /set_series(save_current=False) только выбрал серию без перезаписи: {r_pick}")
+        check(series_db.load("Ареман")["characters"]["Ариман"]["voice"] == "usr_rs007_bariton",
+              "сохранённый голос Аримана не был перезаписан при save_current=False")
+    finally:
+        series_db.meta_path = orig_meta_path
+        web.state["script"] = orig_script
+        web.state["file"] = None
+
     r_again = client.post("/delete_series", json={"slug": s_slug})
     check(r_again.get_json().get("ok") is False, "повторное удаление возвращает ok=False")
 finally:

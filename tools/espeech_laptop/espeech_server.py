@@ -23,6 +23,7 @@ API:
 """
 import base64
 import ctypes
+import gc
 import hashlib
 import io
 import json
@@ -35,6 +36,9 @@ import traceback
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+os.environ.setdefault("OMP_NUM_THREADS", "2")
 
 import numpy as np
 import soundfile as sf
@@ -128,7 +132,32 @@ ACC = RUAccent()
 ACC.load(omograph_model_size="turbo3.1", use_dictionary=True, tiny_mode=False)
 GPU = threading.Lock()  # видеокарта одна: синтез строго по очереди
 ACC_LOCK = threading.Lock()  # RUAccent общий для /tts и /accent
-log(f"модели загружены за {time.time() - t0:.0f} с, устройство {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
+IDLE_OFFLOAD_SEC = 900  # через 15 мин простоя ESpeech переносим MODEL/VOCODER на CPU, освобождая VRAM
+_last_espeech_gpu = 0.0
+_espeech_on_gpu = False
+
+
+def _offload_espeech_to_cpu():
+    global _espeech_on_gpu
+    if torch.cuda.is_available():
+        MODEL.to("cpu")
+        VOCODER.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
+    _espeech_on_gpu = False
+
+
+def _ensure_espeech_on_gpu():
+    global _espeech_on_gpu, _last_espeech_gpu
+    _last_espeech_gpu = time.time()
+    if not _espeech_on_gpu and torch.cuda.is_available():
+        MODEL.to("cuda")
+        VOCODER.to("cuda")
+        _espeech_on_gpu = True
+
+
+on_gpu(_offload_espeech_to_cpu)
+log(f"модели загружены за {time.time() - t0:.0f} с (VRAM освобождена до первого запроса ESpeech), устройство {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
 
 # ─── Гибридная разметка ────────────────────────────────────────────────
 
@@ -194,7 +223,28 @@ def voice_hash(wav: bytes, text: str, extra: dict) -> str:
     return hashlib.sha256(wav + text.encode("utf-8") + tail.encode("utf-8")).hexdigest()[:16]
 
 
-RVC_URL = "http://127.0.0.1:8795/convert"
+RVC_BASE = "http://127.0.0.1:8795"
+RVC_URL = RVC_BASE + "/convert"
+
+
+def rvc_unload() -> None:
+    """Попросить сервер RVC освободить VRAM перед запуском ESpeech/Qwen."""
+    try:
+        req = urllib.request.Request(RVC_BASE + "/unload", data=b"{}", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+    except Exception:
+        pass
+
+
+def qwen_unload() -> None:
+    """Попросить сервер Qwen освободить VRAM перед запуском ESpeech/RVC."""
+    try:
+        req = urllib.request.Request(QWEN_URL + "/unload", data=b"{}", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+    except Exception:
+        pass
 
 
 def rvc_convert(x: np.ndarray, sr: int, rvc: dict):
@@ -515,6 +565,14 @@ def _keep_awake() -> None:
             ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if want else 0))
             busy = want
             log("озвучка идёт: сон отключён" if want else "простой 10 минут: сон снова разрешён")
+        if _espeech_on_gpu and _last_espeech_gpu > 0 and (time.time() - _last_espeech_gpu) > IDLE_OFFLOAD_SEC:
+            if GPU.acquire(blocking=False):
+                try:
+                    if _espeech_on_gpu and (time.time() - _last_espeech_gpu) > IDLE_OFFLOAD_SEC:
+                        on_gpu(_offload_espeech_to_cpu)
+                        log(f"простой {IDLE_OFFLOAD_SEC // 60} мин: модели ESpeech перенесены с VRAM на CPU")
+                finally:
+                    GPU.release()
         time.sleep(20)
 
 
@@ -596,6 +654,11 @@ class Handler(BaseHTTPRequestHandler):
         engine = "espeech"
         if v.get("qwen"):
             try:
+                # Перед Qwen освобождаем VRAM от ESpeech и RVC, чтобы модели не толкались на 8 ГБ GPU
+                if _espeech_on_gpu:
+                    with GPU:
+                        on_gpu(_offload_espeech_to_cpu)
+                rvc_unload()
                 # Разметка Silero как есть: правила только для Qwen (междометия, аббревиатуры, растянутые слова)
                 # уже применены в Lenin, src/qwen_text.py (ответы владельца проекта 14.12.2026)
                 qmarkup = req.get("stressed") or req["text"]
@@ -621,10 +684,41 @@ class Handler(BaseHTTPRequestHandler):
                 engine = "espeech-fallback"
                 log(f"Qwen не озвучил {name} ({type(e).__name__}: {e}): запасной ESpeech-клон")
         with GPU:
+            if not _espeech_on_gpu:
+                qwen_unload()
+                rvc_unload()
             markup = hybrid(req["text"], req.get("stressed") or req["text"])
-            wav, sr, n_chunks, tempo_x = on_gpu(synth_markup, v, markup, req.get("floor"), req.get("tempo"))
+            def _run_espeech():
+                try:
+                    _ensure_espeech_on_gpu()
+                    res = synth_markup(v, markup, req.get("floor"), req.get("tempo"))
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    return res
+                except Exception:
+                    _offload_espeech_to_cpu()
+                    raise
+            wav, sr, n_chunks, tempo_x = on_gpu(_run_espeech)
         if v.get("rvc"):
-            wav, sr = rvc_convert(np.asarray(wav, dtype=np.float32), sr, v["rvc"])
+            # Перед RVC обязательно выгружаем ESpeech и Qwen с GPU, чтобы не ловить CUDA OOM
+            with GPU:
+                on_gpu(_offload_espeech_to_cpu)
+            qwen_unload()
+            try:
+                wav, sr = rvc_convert(np.asarray(wav, dtype=np.float32), sr, v["rvc"])
+            except RuntimeError as e:
+                if "out of memory" in str(e).lower():
+                    log(f"{name}: RVC словил CUDA OOM ({e}), выгружаю RVC и повторяю...")
+                    rvc_unload()
+                    try:
+                        wav, sr = rvc_convert(np.asarray(wav, dtype=np.float32), sr, v["rvc"])
+                    except RuntimeError as e2:
+                        if "out of memory" in str(e2).lower():
+                            log(f"{name}: RVC повторно не хватило VRAM ({e2}), отдаю чистый клон ESpeech")
+                        else:
+                            raise
+                else:
+                    raise
         x = on_gpu(lambda: torchaudio.functional.resample(torch.from_numpy(np.asarray(wav, dtype=np.float32)),
                                                           sr, OUT_SR).numpy())  # torch только в потоке GPU_EXEC
         # Тишина в начале длиннее 50 мс: паузы между репликами расставляет Lenin

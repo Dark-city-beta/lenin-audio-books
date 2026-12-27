@@ -1,16 +1,81 @@
-# Lenin Audio Books
+<div align="center">
+
 ![Lenin Audio Books](assets/banner.jpg)
 
-Личная студия многоголосых аудиокниг на сервере Freeman. Книга превращается
-в MP3 и M4B с главами и обложкой; персонажи говорят разными голосами.
-Всё работает без интернета: Silero на Freeman, ESpeech на видеокарте ноутбука в домашней сети.
-Облачные голоса Microsoft Edge убраны 09.12.2026 (связь через VPN бывает нестабильной).
+# 🎙️ Lenin Audio Books - v0.9.0 [CYBER-EDITION]
 
-Принимаются FB2, EPUB, TXT, RTF, DOC, DOCX, HTML и ZIP-архив с книгой (так отдаёт royallib).
-Кодировка определяется сама (UTF-8, UTF-16, windows-1251, KOI8-R, CP866), «кракозябры» после
-неправильной перекодировки чинятся. Файл, в котором текст уже испорчен (знаки «�» вместо букв,
-например после calibre), отклоняется с объяснением, а не озвучивается.
+**Offline Multi-Voice Neural Audiobook & Audio-Drama Studio**
 
+[![Version](https://img.shields.io/badge/version-v0.9.0-ff4b45?style=for-the-badge)](config.py)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-58f58a?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![TTS](https://img.shields.io/badge/TTS-Qwen3--TTS%20%7C%20ESpeech%20%7C%20RVC-ffd23f?style=for-the-badge)](src/tts_engine.py)
+[![Offline](https://img.shields.io/badge/mode-100%25%20Offline-4fd8ff?style=for-the-badge)](#architecture)
+
+[🇬🇧 English](#-english) · [🇷🇺 Русский](#-русский) · [🇨🇳 中文 (简体)](#-中文-简体) · [🇮🇳 हिन्दी](#-हिन्दी) · [🇪🇸 Español](#-español) · [🇧🇷 Português](#-português)
+
+</div>
+
+---
+
+## 🌍 About the Project / О проекте
+
+### 🇬🇧 English
+**Lenin Audio Books** is a self-hosted, 100% offline studio for turning e-books into expressive, multi-voice audiobooks and audio dramas (`MP3` & chaptered `M4B` with cover art).
+- **Universal Book Import:** Accepts `FB2`, `EPUB`, `TXT`, `RTF`, `DOC`, `DOCX`, `HTML`, and `ZIP` archives with automatic encoding detection and mojibake repair.
+- **AI Dialogue Director & v3 Voice Casting:** Combines heuristic parsing with a local LLM to identify speakers, assign voices by multi-axis v3 taxonomy (archetypes, age, timbre, register, polarity), preserve consistent character voices across book series, and enforce canonical universe casting (e.g., Warhammer 40,000 Primarchs, Emperor, Malcador).
+- **Neural Expressive Voices (`Qwen3-TTS` / `ESpeech` / `RVC`):** Runs high-emotion Russian neural voice cloning on a local laptop GPU with automatic VRAM coordination, plus a built-in **Voice Studio** (`/voice_studio`, Whisper + ECAPA clustering) to extract, tag, preview, and add new voices directly from audiobooks.
+- **CYBER-EDITION Web UI & Telegram Bot:** Retro 90s cyberpunk terminal interface with live per-character GPU preview queue, custom chapter jingles, stress/pronunciation dictionaries, global gender/category filters, and one-click "Live Qwen Only" mode.
+
+### 🇷🇺 Русский
+**Lenin Audio Books** - полностью автономная студия многоголосых аудиокниг и аудиоспектаклей на домашнем сервере. Превращает книги в `MP3` и `M4B` с главами, обложкой и живыми голосами персонажей без облачных сервисов и подписок.
+- **Всеядный импорт книг:** принимает `FB2`, `EPUB`, `TXT`, `RTF`, `DOC`, `DOCX`, `HTML` и `ZIP`-архивы, сам определяет кодировку и чинит «кракозябры».
+- **ИИ-режиссёр и кастинг голосов v3:** связка парсера и локальной LLM распознаёт реплики и типажи, подбирает голоса по многомерной классификации v3 (архетипы, возраст, тембр, регистр, полярность), сохраняет единый состав голосов для серий книг и применяет канонический автокастинг для выбранных вселенных (например, Warhammer 40 000).
+- **Живой нейросетевой синтез (`Qwen3-TTS` / `ESpeech` / `RVC`):** клонирование и озвучка на видеокарте ноутбука с автоматической взаимной выгрузкой VRAM, а также встроенная **Студия голосов** (`/voice_studio`, Whisper + ECAPA) для парсинга, отслушки, тегирования и добавления новых голосов прямо из аудиокниг.
+- **Веб-интерфейс CYBER-EDITION и Telegram-бот:** ретро-киберпанк студия с неразрушающей очередью предпрослушки реплик персонажей, пользовательскими джинглами глав, словарями ударений, глобальными фильтрами по полу и режимом «Только живые (Qwen)» с блокировкой Silero.
+
+### 🇨🇳 中文 (简体)
+**Lenin Audio Books** 是一款 100% 本地离线运行的多角色有声书与广播剧制作工作室，可将电子书自动制作成带有章节与封面的 `MP3` / `M4B` 有声书。
+- **全格式导入：** 支持 `FB2`、`EPUB`、`TXT`、`RTF`、`DOC`、`DOCX`、`HTML` 与 `ZIP` 压缩包，自动检测编码并修复乱码。
+- **本地大模型导演与 v3 角色配音：** 结合规则解析与本地 LLM 识别对话角色，基于多维度 v3 音色标签体系智能分配配音，支持系列丛书角色音色继承与特定世界观（如《战锤 40K》）的规范角色绑定。
+- **神经情感语音合成（`Qwen3-TTS` / `ESpeech` / `RVC`）：** 在本地笔记本 GPU 上实现高表现力语音克隆与显存自动协调，并内置 **语音工作室**（`/voice_studio`，基于 Whisper + ECAPA 聚类），可直接从有声书中提取并添加新音色。
+- **CYBER-EDITION 网页控制台与 Telegram 机器人：** 90 年代赛博朋克终端风格界面，支持多角色独立试听队列、自定义章节片头音乐、重音词典与一键纯 Qwen 活人音色模式。
+
+### 🇮🇳 हिन्दी
+**Lenin Audio Books** एक 100% ऑफ़लाइन मल्टी-वॉइस ऑडियोबुक और ऑडियो-ड्रामा स्टूडियो है, जो ई-बुक्स को अध्याय और कवर के साथ `MP3` और `M4B` ऑडियोबुक में बदलता है।
+- **सभी प्रमुख फ़ॉर्मेट:** `FB2`, `EPUB`, `TXT`, `RTF`, `DOC`, `DOCX`, `HTML` और `ZIP` फ़ाइलों का स्वचालित एन्कोडिंग सुधार के साथ आयात।
+- **लोकल LLM डायरेक्टर और v3 वॉइस कास्टिंग:** संवाद और पात्रों की पहचान करके उम्र, स्वर, शैली और भूमिका (v3 टैक्सोनॉमी) के अनुसार आवाज़ें सौंपता है, पुस्तक श्रृंखलाओं में पात्रों की आवाज़ एक समान रखता है और विशेष यूनिवर्स के लिए तय आवाज़ें लागू करता है।
+- **न्यूरल वॉइस सिंथेसिस (`Qwen3-TTS` / `ESpeech` / `RVC`):** लैपटॉप GPU पर स्वचालित VRAM प्रबंधन के साथ जीवंत वॉइस क्लोनिंग, और ऑडियोबुक से नई आवाज़ें निकालने व जोड़ने के लिए बिल्ट-इन **वॉइस स्टूडियो** (`/voice_studio`, Whisper + ECAPA)।
+- **CYBER-EDITION वेब इंटरफ़ेस और टेलीग्राम बॉट:** रेट्रो साइबरपंक टर्मिनल डिज़ाइन, पात्र-वार लाइव प्रीव्यू कतार, कस्टम चैप्टर जिंगल्स, उच्चारण शब्दकोश और वन-क्लिक "Live Qwen Only" मोड।
+
+### 🇪🇸 Español
+**Lenin Audio Books** es un estudio 100% offline para transformar libros electrónicos en audiolibros y audiodramas multivoz (`MP3` y `M4B` con capítulos y portada), sin depender de la nube.
+- **Importación universal:** admite `FB2`, `EPUB`, `TXT`, `RTF`, `DOC`, `DOCX`, `HTML` y archivos `ZIP`, con detección automática de codificación y reparación de texto corrupto.
+- **Director IA y casting v3:** combina análisis heurístico y un LLM local para identificar personajes, asignar voces mediante taxonomía v3 (arquetipos, edad, timbre, registro y polaridad), mantener la continuidad de voces en sagas y aplicar el reparto canónico por universo (por ejemplo, Warhammer 40,000).
+- **Síntesis neuronal expresiva (`Qwen3-TTS` / `ESpeech` / `RVC`):** clonación de voz en GPU local con coordinación automática de VRAM y **Estudio de Voces** integrado (`/voice_studio`, Whisper + ECAPA) para extraer, etiquetar y añadir nuevas voces directamente desde audiolibros.
+- **Interfaz web CYBER-EDITION y bot de Telegram:** estética terminal ciberpunk retro con cola de preescucha por personaje, jingles de capítulo personalizados, diccionarios de acentuación y modo "Solo voces vivas (Qwen)".
+
+### 🇧🇷 Português
+**Lenin Audio Books** é um estúdio 100% offline para transformar livros digitais em audiolivros e audiodramas com múltiplas vozes (`MP3` e `M4B` com capítulos e capa), sem serviços em nuvem.
+- **Importação universal:** aceita `FB2`, `EPUB`, `TXT`, `RTF`, `DOC`, `DOCX`, `HTML` e arquivos `ZIP`, com detecção automática de codificação e correção de texto corrompido.
+- **Diretor IA e elenco de vozes v3:** combina parser heurístico e LLM local para identificar falas e personagens, escolher vozes pela taxonomia v3 (arquétipos, idade, timbre, registro e polaridade), manter a consistência de elenco em séries e aplicar o elenco canônico de universos (como Warhammer 40.000).
+- **Síntese neural expressiva (`Qwen3-TTS` / `ESpeech` / `RVC`):** clonagem vocal na GPU local com gerenciamento automático de VRAM e **Estúdio de Vozes** integrado (`/voice_studio`, Whisper + ECAPA) para extrair, catalogar e adicionar novas vozes diretamente de audiolivros.
+- **Interface web CYBER-EDITION e bot do Telegram:** visual terminal cyberpunk retrô com fila independente de pré-escuta por personagem, vinhetas de capítulo personalizadas, dicionários de acentuação e modo "Somente vozes vivas (Qwen)".
+
+---
+
+## ✨ Highlights in v0.9.0
+
+- **Voice Studio (`/voice_studio`) in CYBER-EDITION:** Extract speakers from audiobooks (Whisper + ECAPA clustering), audition clones, auto-tag with v3 taxonomy, and clean temporary sessions with one click.
+- **Qwen3-TTS First & Silero Lock:** `synth=espeech` (Qwen3-TTS / ESpeech) is now the persisted default across web, worker, and bot; glowing **"Только живые (Qwen)"** toggle locks out robotic Silero voices.
+- **Canonical Universe Casting:** Selecting `Warhammer 40 000` automatically casts the Emperor, Malcador the Sigillite (with telepathic `fx_sigillite`), and 17 Primarchs while reserving their voices from random NPCs.
+- **Non-Destructive Multi-Character Preview Queue & Custom Cyber Audio Player:** Queue multiple character line previews on GPU with a retro 90s terminal loader, live ETA, clickable line switcher (`1..6`), and custom CYBER-EDITION audio player.
+- **Series Persistence & Custom Jingles:** Instant series saving/re-saving with visual confirmation, series deletion, and custom chapter jingle uploads.
+- **Laptop GPU VRAM Coordination:** Mutual `/unload` handoff between `qwen_server`, `espeech_server`, and `rvc_server` prevents `CUDA out of memory` on 8 GB GPUs.
+
+---
+
+<a id="architecture"></a>
+## 🛠️ Подробная техническая документация (RU)
 ## Как устроено
 
 ```

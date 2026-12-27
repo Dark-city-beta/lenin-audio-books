@@ -225,17 +225,20 @@ def run_pipeline(
         except Exception as e:
             report("roles", f"  [Типажи] Не удалось определить роли персонажей: {e}")
 
-        # Голоса: персонажи серии со своими прежними голосами, новым по ролям, тегам и LLM-режиссёру
+        # Голоса: персонажи серии со своими прежними голосами, канон вселенной, затем роли, теги и LLM-режиссёр
+        from src import stress as _stress_u
+        resolved_universe = _stress_u.resolve_universe(universe, input_file, series_name)
         from src.casting import cast_voices
         cast_voices(
             script, narrator_voice, excluded_voices,
             fixed=series_db.fixed_voices(series_name),
             char_roles=char_roles,
             disabled_subgroups=disabled_subgroups,
-            prefer_qwen=(synth == "espeech" and bool(moods)),
+            prefer_qwen=(synth == "espeech"),
             char_traits=char_traits,
             use_llm_director=(analysis_mode == "hybrid"),
             roster=roster,
+            universe=resolved_universe,
         )
         if series_name:
             new = series_db.update(series_name, input_file, script, roster)

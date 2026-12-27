@@ -47,14 +47,14 @@ def build_cmd(job: dict) -> list:
         cmd += ["--universe", str(p["universe"])[:40]]
     if p.get("moods"):  # живое чтение: настроение сцены уже при разметке, чтобы его было видно в редакторе
         cmd += ["--moods"]
+    if p.get("synth") == "espeech":
+        cmd += ["--synth", "espeech"]
     if job["kind"] == "analyze":
         return cmd + ["--review"]
     cmd += ["--format", p.get("format") or "both", "--jingle", p.get("jingle") or "none",
             "--speed", f"{config.normalize_speed(p.get('speed', config.DEFAULT_SPEED)):g}"]
     if p.get("script_path") and os.path.exists(p["script_path"]):
         cmd += ["--from-script", p["script_path"]]
-    if p.get("synth") == "espeech":
-        cmd += ["--synth", "espeech"]
     return ["nice", "-n", "10", "ionice", "-c", "3"] + cmd
 
 

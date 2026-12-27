@@ -30,6 +30,7 @@ API:
 import base64
 import collections
 import concurrent.futures
+import gc
 import hashlib
 import io
 import json
@@ -60,6 +61,7 @@ CHUNK_PAUSE = 0.30   # пауза между кусками одной репл�
 TRIES = 3            # попыток на кусок, если длина звука не похожа на длину текста
 LEN_OK = (0.45, 2.2) # допустимое отношение длины речи к ожидаемой по слогам и темпу образца
 MAX_VOICES = 24      # образцов в памяти (самые давние выпадают)
+IDLE_OFFLOAD_SEC = 900  # через 15 мин простоя выгружаем модель из VRAM (при новом запросе вернётся сама)
 VOW = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
 os.makedirs(LOGS, exist_ok=True)
 
@@ -85,6 +87,8 @@ def on_gpu(fn, *a, **k):
 
 
 _g = {}  # torch и модель живут только в потоке GPU_EXEC
+_gpu_busy = threading.Lock()
+_last_activity = 0.0
 
 
 def _load():
@@ -97,9 +101,49 @@ def _load():
     return time.time() - t0, torch.cuda.get_device_name(0)
 
 
+def _ensure_loaded():
+    if _g.get("model") is None:
+        took, dev = _load()
+        _state["vram"] = _vram_mib()
+        log(f"модель Qwen подгружена в VRAM по запросу за {took:.1f} с ({dev}), видеопамять {_state['vram']}")
+
+
+def _unload_model():
+    if _g.get("model") is None:
+        return False
+    _g["model"] = None
+    with _voices_lock:
+        _voices.clear()
+    gc.collect()
+    torch = _g.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        try:
+            torch.cuda.ipc_collect()
+        except Exception:
+            pass
+    _state["vram"] = _vram_mib() if torch is not None else {"allocated": 0, "reserved": 0}
+    return True
+
+
 def _vram_mib():
-    torch = _g["torch"]
+    torch = _g.get("torch")
+    if torch is None or not torch.cuda.is_available():
+        return {"allocated": 0, "reserved": 0}
     return {"allocated": int(torch.cuda.memory_allocated() / 2**20), "reserved": int(torch.cuda.memory_reserved() / 2**20)}
+
+
+def _idle_watchdog():
+    while True:
+        time.sleep(30)
+        if _g.get("model") is not None and _last_activity > 0 and (time.time() - _last_activity) > IDLE_OFFLOAD_SEC:
+            if _gpu_busy.acquire(blocking=False):
+                try:
+                    if _g.get("model") is not None and (time.time() - _last_activity) > IDLE_OFFLOAD_SEC:
+                        if on_gpu(_unload_model):
+                            log(f"простой {IDLE_OFFLOAD_SEC // 60} мин: модель Qwen выгружена из VRAM ({_state['vram']})")
+                finally:
+                    _gpu_busy.release()
 
 
 # ─── Текст ─────────────────────────────────────────────────────────────
@@ -155,11 +199,17 @@ def speech_seconds(x: np.ndarray, sr: int) -> float:
 
 
 def trim(x: np.ndarray, sr: int, pre: float = 0.05, post: float = 0.08) -> np.ndarray:
-    """Тишину по краям до 50 мс в начале и 80 мс в конце: паузы между репликами расставляет Lenin."""
+    """Тишину по краям до 50 мс в начале и 80 мс в конце, плавный Hann-фейд 20 мс против щелчков на склейках."""
     a, b = speech_bounds(x, sr)
     if b <= a:
         return x[:0]
-    return x[max(0, a - int(sr * pre)):min(len(x), b + int(sr * post))]
+    y = x[max(0, a - int(sr * pre)):min(len(x), b + int(sr * post))].copy()
+    fade = min(int(sr * 0.02), len(y) // 4)
+    if fade > 0:
+        w = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade, dtype=np.float32)))
+        y[:fade] *= w
+        y[-fade:] *= w[::-1]
+    return y
 
 
 def wav_b64(x: np.ndarray, sr: int) -> str:
@@ -175,6 +225,7 @@ _voices_lock = threading.Lock()
 
 
 def _make_prompt(wav: np.ndarray, sr: int, text: str):
+    _ensure_loaded()
     return _g["model"].create_voice_clone_prompt(ref_audio=(wav, sr), ref_text=text)
 
 
@@ -199,6 +250,7 @@ def _generate(text: str, prompt, seed: int):
     """Один кусок в потоке GPU: float32 24 кГц. Строго по одному, не пачкой: пачка меняет сам расчёт модели
     (13.12.2026, qwen_batch_determinism.py: без случайности два одиночных прогона совпадают побайтно, а в пачке звук
     расходится через 0,04-0,57 с, даже у четырёх одинаковых реплик), и владелец на слух: «по одной качество лучше»."""
+    _ensure_loaded()
     torch = _g["torch"]
     with torch.inference_mode():
         torch.manual_seed(seed)
@@ -290,21 +342,30 @@ class Handler(BaseHTTPRequestHandler):
             with _voices_lock:
                 voices = {k: v["hash"] for k, v in _voices.items()}
             return self._json(200, {"ok": True, "model": REPO, "revision": REVISION, "sample_rate": OUT_SR,
+                                    "loaded": _g.get("model") is not None,
                                     "voices": voices, "stats": _stats, "vram_mib": _state["vram"]})
         self._json(404, {"error": "нет такого адреса"})
 
     def do_POST(self):
+        global _last_activity
         try:
             req = self._body()
+            if self.path.startswith("/unload"):
+                with _gpu_busy:
+                    done = on_gpu(_unload_model)
+                return self._json(200, {"ok": True, "unloaded": done, "vram_mib": _state["vram"]})
+            _last_activity = time.time()
             if self.path.startswith("/voice"):
                 name = _safe.sub("_", req["name"])[:60]
                 wav = base64.b64decode(req["wav_b64"])
                 h = req.get("hash") or hashlib.sha256(wav + req["text"].encode("utf-8")).hexdigest()[:16]
-                rate = add_voice(name, req["text"], wav, h)
+                with _gpu_busy:
+                    rate = add_voice(name, req["text"], wav, h)
                 log(f"образец голоса {name}: {sf.info(io.BytesIO(wav)).duration:.1f} с, темп {rate:.2f} слог/с")
                 return self._json(200, {"ok": True, "hash": h, "rate": round(rate, 2)})
             if self.path.startswith("/tts"):
-                return self._tts(req)
+                with _gpu_busy:
+                    return self._tts(req)
             self._json(404, {"error": "нет такого адреса"})
         except Exception as e:
             log("ОШИБКА " + traceback.format_exc().replace("\n", " | ")[-800:])
@@ -344,9 +405,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    took, dev = on_gpu(_load)
-    _state["vram"] = on_gpu(_vram_mib)
-    log(f"модель {REPO}@{REVISION[:8]} загружена за {took:.0f} с, {dev}, видеопамять {_state['vram']}")
+    _state["vram"] = {"allocated": 0, "reserved": 0}
+    threading.Thread(target=_idle_watchdog, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    log(f"сервер Qwen слушает http://{HOST}:{PORT}")
+    log(f"сервер Qwen слушает http://{HOST}:{PORT} (ленивая загрузка в VRAM + выгрузка через {IDLE_OFFLOAD_SEC // 60} мин простоя)")
     srv.serve_forever()

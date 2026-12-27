@@ -11,6 +11,7 @@ _TTS_RE = re.compile(r"^\[(\d+)/(\d+)\]")
 _ASM_RE = re.compile(r"Собрано (\d+)/(\d+)")
 _LLM_RE = re.compile(r"\[LLM\] Разметка (\d+)/(\d+)")
 _HOMO_RE = re.compile(r"Омографы: (\d+) из (\d+)")
+_CACHE_GROUP_RE = re.compile(r"Группировка синтеза по движку и голосу:\s*кэш=(\d+)")
 
 STAGE_TITLES = {
     0: "Запуск",
@@ -43,6 +44,8 @@ class ProgressTracker:
         self.started = time.time()
         self.stage_started = {0: self.started}
         self.tts_rate = None  # долей синтеза в секунду
+        self.tts_cache_done = 0  # сколько реплик в начале синтеза взято мгновенно из кэша
+        self.tts_synth_started = None  # старт реального синтеза после блока кэша
         self.sub = ""  # подшаг этапа в подписи: «омографы» до первой реплики ESpeech
 
     def _enter(self, stage: int, percent: float):
@@ -79,15 +82,34 @@ class ProgressTracker:
                 m = _HOMO_RE.match(s)
                 self.sub, self.done, self.total = ("омографы ", int(m.group(1)), int(m.group(2))) if m else ("", 0, 0)
                 return True
+            if self.stage == 3:
+                mc = _CACHE_GROUP_RE.search(s)
+                if mc:
+                    self.tts_cache_done = int(mc.group(1))
+                    self.tts_synth_started = None
+                    self.tts_rate = None
             m = _TTS_RE.match(s)
             if m and self.stage == 3:
                 self.sub = ""
                 self.done, self.total = int(m.group(1)), int(m.group(2))
                 frac = self.done / max(self.total, 1)
                 self.percent = 10 + 75 * frac
-                elapsed = time.time() - self.stage_started[3]
-                if frac > 0 and elapsed > 0:
-                    self.tts_rate = frac / elapsed
+                if self.tts_cache_done > 0 and self.done <= self.tts_cache_done:
+                    # Пока идут мгновенные копии из кэша, скорость реального синтеза ещё не измеряем
+                    self.tts_synth_started = time.time()
+                    self.tts_rate = None
+                elif self.tts_cache_done > 0:
+                    if self.tts_synth_started is None:
+                        self.tts_synth_started = time.time()
+                    real_done = self.done - self.tts_cache_done
+                    real_total = max(1, self.total - self.tts_cache_done)
+                    real_elapsed = time.time() - self.tts_synth_started
+                    if real_done > 0 and real_elapsed > 0:
+                        self.tts_rate = (real_done / real_total) / real_elapsed
+                else:
+                    elapsed = time.time() - self.stage_started[3]
+                    if frac > 0 and elapsed > 0:
+                        self.tts_rate = frac / elapsed
             m = _ASM_RE.search(s)
             if m and self.stage == 4:
                 self.done, self.total = int(m.group(1)), int(m.group(2))
@@ -102,6 +124,15 @@ class ProgressTracker:
             elapsed = time.time() - self.stage_started[2]
             return elapsed / self.done * (self.total - self.done)  # только разметка, без синтеза
         if self.stage == 3 and self.total and self.tts_rate:
+            if self.tts_cache_done > 0 and self.tts_synth_started is not None:
+                real_done = max(0, self.done - self.tts_cache_done)
+                real_total = max(1, self.total - self.tts_cache_done)
+                real_frac = real_done / real_total
+                real_elapsed = time.time() - self.tts_synth_started
+                if real_done < 2 or real_elapsed < 10:
+                    return None
+                tts_left = (1 - real_frac) / self.tts_rate
+                return tts_left + max(15.0, real_elapsed / max(real_frac, 1e-4) * 0.08)
             frac = self.done / self.total
             elapsed = time.time() - self.stage_started[3]
             if frac < 0.02 or elapsed < 10:

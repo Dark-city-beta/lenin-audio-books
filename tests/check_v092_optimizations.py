@@ -48,7 +48,18 @@ def test_version_and_ast() -> None:
     check(getattr(config, "AUDIO_CACHE_MAX_DAYS", 0) > 0, f"AUDIO_CACHE_MAX_DAYS={getattr(config, 'AUDIO_CACHE_MAX_DAYS', None)}")
 
     root = pathlib.Path(config.PROJECT_ROOT)
-    files = sorted(list(root.glob("*.py")) + list((root / "src").glob("*.py")))
+    files = sorted(
+        list(root.glob("*.py"))
+        + list((root / "src").glob("*.py"))
+        + [
+            root / "tools" / "studio_ecapa.py",
+            root / "tools" / "timbre_worker.py",
+            root / "tools" / "espeech_laptop" / "espeech_server.py",
+            root / "tools" / "espeech_laptop" / "qwen_server.py",
+            root / "tools" / "espeech_laptop" / "rvc_server.py",
+            root / "tools" / "espeech_laptop" / "tempo_calibrate.py",
+        ]
+    )
     bad_sub, bad_open = [], []
     for f in files:
         src = f.read_text(encoding="utf-8")
@@ -258,11 +269,70 @@ def test_prune_audio_cache() -> None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def test_v093_fixes() -> None:
+    print("\n[5] Проверки v0.9.3: настоящий LRU, ETA после кэша, удаление кастомного рассказчика")
+    from src.progress import ProgressTracker
+
+    # 1) Настоящий LRU: попадание в кэш в render_line обновляет mtime, и prune_audio_cache не удаляет этот файл
+    orig_hello = TTSEngine._espeech_hello
+    TTSEngine._espeech_hello = lambda self: None
+    tmp_dir = tempfile.mkdtemp(prefix="lenin_v093_lru_")
+    try:
+        eng = TTSEngine(synth="espeech")
+        eng.cache_dir = tmp_dir
+        q_voice = next(v for v, i in config.VOICE_CATALOG.items() if i.get("qwen") and not i.get("fx_base"))
+        hit_path = eng._cache_path(q_voice, "Часто используемая фраза.")
+        sf.write(hit_path, np.zeros(4800, dtype=np.float32) + 0.05, 48000, subtype="PCM_16")
+        old_ts = time.time() - 90 * 86400
+        os.utime(hit_path, (old_ts, old_ts))
+        _, _, from_cache = eng.render_line("Часто используемая фраза.", q_voice)
+        check(from_cache is True, "render_line взял файл из кэша")
+        check((time.time() - os.path.getmtime(hit_path)) < 10, "render_line обновил mtime при попадании в кэш (настоящий LRU)")
+        res = prune_audio_cache(tmp_dir, max_gb=1.0, max_days=60, dry_run=False)
+        check(os.path.exists(hit_path) and res["removed_lru"] == 0, "prune_audio_cache сохранил только что использованный файл")
+    finally:
+        TTSEngine._espeech_hello = orig_hello
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 2) ProgressTracker: кэшированные реплики в начале не занижают ETA реального синтеза
+    pt = ProgressTracker()
+    pt.feed("ЭТАП 3: синтез речи")
+    pt.feed("[TTS 0.4] Группировка синтеза по движку и голосу: кэш=500, qwen=500, espeech=0, rvc=0")
+    pt.feed("  [500/1000] Рассказчик (wtc_narrator) | \"кэш\"")
+    check(pt.tts_cache_done == 500 and pt.eta_seconds() is None, "во время копирования кэша ETA еще не занижается")
+    pt.tts_synth_started = time.time() - 20.0  # имитация: 2 реальные реплики заняли 20 с (10 с/реплика -> 4980 с осталось)
+    pt.feed("  [502/1000] Магнус (wh40k_magnus) | \"синтез\"")
+    eta = pt.eta_seconds()
+    check(eta is not None and eta > 3000, f"ETA после 2 реальных реплик реалистичен (eta={eta})")
+
+    # 3) _on_custom_voice_deleted при live_qwen_only=True не откатывает рассказчика на Silero
+    orig_state = {k: (set(v) if isinstance(v, set) else v) for k, v in web.state.items()}
+    orig_save = web.save_state
+    orig_save_script = web._save_script
+    try:
+        web.save_state = lambda: None
+        web._save_script = lambda: None
+        web.state["live_qwen_only"] = True
+        web.state["disabled_subgroups"] = {"silero", "silero_cis"}
+        web.state["narrator"] = "usr_deleted_test_voice"
+        web.state["script"] = []
+        web.state["characters"] = []
+        web._on_custom_voice_deleted("usr_deleted_test_voice")
+        check(not web._is_silero_voice(web.state["narrator"]),
+              f"_on_custom_voice_deleted оставил живого рассказчика: {web.state['narrator']}")
+    finally:
+        web.save_state = orig_save
+        web._save_script = orig_save_script
+        web.state.clear()
+        web.state.update(orig_state)
+
+
 if __name__ == "__main__":
     test_version_and_ast()
     test_web_threadsafe_and_live_narrator()
     test_lazy_silero_and_batching()
     test_prune_audio_cache()
+    test_v093_fixes()
     print(f"\nИТОГО: {ok_count} OK, {fail_count} FAIL")
     sys.exit(0 if fail_count == 0 else 1)
 

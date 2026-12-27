@@ -136,7 +136,8 @@ if not _file_logger.handlers:
 def log(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
     with _log_lock:
-        print(line, flush=True)
+        if getattr(sys.stdout, "isatty", lambda: False)():
+            print(line, flush=True)
         _file_logger.info(line)
 
 
@@ -241,7 +242,8 @@ _safe = re.compile(r"[^A-Za-z0-9_.-]")
 
 def _load_voice_meta(name: str) -> None:
     """Быстрая индексация голоса при старте без тяжёлой нарезки аудио (ленивая подготовка в _ensure_voice_ready)."""
-    meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
+    with open(os.path.join(VOICES, name + ".json"), encoding="utf-8") as _f:
+        meta = json.load(_f)
     cal = _tempo_cal().get(name)
     k = float(cal["k"]) if (cal and cal.get("hash") == meta["hash"]) else 1.0
     _voices[name] = {
@@ -253,7 +255,8 @@ def _load_voice_meta(name: str) -> None:
 
 
 def _load_voice(name: str) -> None:
-    meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
+    with open(os.path.join(VOICES, name + ".json"), encoding="utf-8") as _f:
+        meta = json.load(_f)
     ref_audio, ref_text = preprocess_ref_audio_text(os.path.join(VOICES, name + ".wav"),
                                                     hybrid(meta["text"], meta["stressed"]), show_info=lambda *a: None)
     k = voice_k(ref_audio, ref_text)
@@ -344,8 +347,10 @@ def qwen_call(path: str, body: dict, timeout: float = 900):
 
 def qwen_push(name: str) -> None:
     """Передать образец голоса серверу Qwen (после его перезапуска образцов там нет)."""
-    meta = json.load(open(os.path.join(VOICES, name + ".json"), encoding="utf-8"))
-    wav = open(os.path.join(VOICES, name + ".wav"), "rb").read()
+    with open(os.path.join(VOICES, name + ".json"), encoding="utf-8") as _f:
+        meta = json.load(_f)
+    with open(os.path.join(VOICES, name + ".wav"), "rb") as _wf:
+        wav = _wf.read()
     code, r = qwen_call("/voice", {"name": name, "text": meta["text"], "hash": meta["hash"],
                                    "wav_b64": base64.b64encode(wav).decode("ascii")}, timeout=180)
     if code != 200:
@@ -385,7 +390,8 @@ def _tempo_cal() -> dict:
     """Поправки темпа голосов, снятые с реального вывода: голос с быстрой артикуляцией (eugene) получает
     больше времени, чтобы слог у всех голосов шёл как у рассказчика ru_alexandr."""
     try:
-        return json.load(open(TEMPO_CAL, encoding="utf-8"))
+        with open(TEMPO_CAL, encoding="utf-8") as _tf:
+            return json.load(_tf)
     except (OSError, ValueError):
         return {}
 
@@ -701,8 +707,9 @@ class Handler(BaseHTTPRequestHandler):
         h = voice_hash(wav, req["text"], extra)
         with open(os.path.join(VOICES, name + ".wav"), "wb") as f:
             f.write(wav)
-        json.dump(dict({"text": req["text"], "stressed": req["stressed"], "hash": h}, **extra),
-                  open(os.path.join(VOICES, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
+        with open(os.path.join(VOICES, name + ".json"), "w", encoding="utf-8") as _jf:
+            json.dump(dict({"text": req["text"], "stressed": req["stressed"], "hash": h}, **extra),
+                      _jf, ensure_ascii=False)
         with GPU:
             on_gpu(_load_voice, name)  # ESpeech-клон нужен и голосу Qwen: это его запасной путь
         log(f"образец голоса {name}: {sf.info(io.BytesIO(wav)).duration:.1f} с, {_voices[name]['ref_text']!r}")

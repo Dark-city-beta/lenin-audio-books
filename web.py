@@ -3322,7 +3322,7 @@ def _default_live_narrator() -> str:
 
 def save_state() -> None:
     with _state_lock:
-        data = {k: (sorted(state[k]) if isinstance(state.get(k), set) else state.get(k)) for k in PERSISTED}
+        data = {k: (sorted(list(state[k])) if isinstance(state.get(k), set) else state.get(k)) for k in PERSISTED}
         tmp = f"{STATE_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -3517,9 +3517,12 @@ def index():
     config.load_custom_jingles()
     if state.get("jingle_style") not in config.JINGLE_STYLES:
         state["jingle_style"] = config.DEFAULT_JINGLE_STYLE
-    if state.get("narrator") not in config.VOICE_CATALOG:
-        state["narrator"] = config.DEFAULT_NARRATOR_VOICE
-    state["excluded"] = {v for v in state["excluded"] if v in config.VOICE_CATALOG}
+    with _state_lock:
+        if state.get("narrator") not in config.VOICE_CATALOG:
+            state["narrator"] = _default_live_narrator() if _is_silero_locked() else config.DEFAULT_NARRATOR_VOICE
+        elif _is_silero_locked() and _is_silero_voice(state["narrator"]):
+            state["narrator"] = _default_live_narrator()
+        state["excluded"] = {v for v in list(state["excluded"]) if v in config.VOICE_CATALOG}
     _sync_jobs()
     stress_text = _stress_text()
     common_stress_text = _common_stress_text()
@@ -4382,24 +4385,27 @@ def toggle_subgroup(sgid):
         return jsonify(ok=False, error="Голоса Silero заблокированы режимом «Только живые (Qwen)». Нажми кнопку ещё раз, чтобы снять блокировку.")
     vids = config.voices_in_subgroup(sgid)
     auto_vids = [v for v in vids if config.VOICE_CATALOG[v].get("auto_cast", True)]
-    if sgid in state["disabled_subgroups"]:
-        state["disabled_subgroups"].discard(sgid)
-        state["excluded"].difference_update(auto_vids)
-        enabled = True
-    else:
-        new_dis = state["disabled_subgroups"] | {sgid}
-        new_excl = state["excluded"] | set(auto_vids)
-        if not _has_remaining_cast_pool(new_excl, new_dis):
-            return jsonify(ok=False, error="Нельзя отключить все голоса для автокастинга!")
-        state["disabled_subgroups"].add(sgid)
-        state["excluded"].update(auto_vids)
-        enabled = False
+    with _state_lock:
+        if sgid in state["disabled_subgroups"]:
+            state["disabled_subgroups"].discard(sgid)
+            state["excluded"].difference_update(auto_vids)
+            enabled = True
+        else:
+            new_dis = state["disabled_subgroups"] | {sgid}
+            new_excl = state["excluded"] | set(auto_vids)
+            if not _has_remaining_cast_pool(new_excl, new_dis):
+                return jsonify(ok=False, error="Нельзя отключить все голоса для автокастинга!")
+            state["disabled_subgroups"].add(sgid)
+            state["excluded"].update(auto_vids)
+            enabled = False
+        dis_snap = sorted(state["disabled_subgroups"])
+        excl_snap = sorted(state["excluded"])
     return jsonify(
         ok=True,
         subgroup=sgid,
         enabled=enabled,
-        disabled_subgroups=sorted(state["disabled_subgroups"]),
-        excluded=sorted(state["excluded"]),
+        disabled_subgroups=dis_snap,
+        excluded=excl_snap,
     )
 
 
@@ -4407,49 +4413,54 @@ def toggle_subgroup(sgid):
 def voice_preset(preset_id):
     body = _json_body()
     narrator_switched = False
-    if preset_id == "live_qwen":
-        if body.get("toggle") and _is_silero_locked():
+    with _state_lock:
+        if preset_id == "live_qwen":
+            if body.get("toggle") and _is_silero_locked():
+                state["live_qwen_only"] = False
+            else:
+                if not any(info.get("qwen") for info in config.VOICE_CATALOG.values()):
+                    return jsonify(ok=False, error="В каталоге нет голосов Qwen")
+                for sgid in _SILERO_SUBGROUPS:
+                    if sgid in config.VOICE_SUBGROUPS:
+                        state["disabled_subgroups"].add(sgid)
+                        auto_vids = [v for v in config.voices_in_subgroup(sgid) if config.VOICE_CATALOG[v].get("auto_cast", True)]
+                        state["excluded"].update(auto_vids)
+                for sgid in ("witcher", "narrators", "custom"):
+                    if sgid in config.VOICE_SUBGROUPS:
+                        state["disabled_subgroups"].discard(sgid)
+                        state["excluded"].difference_update(config.voices_in_subgroup(sgid))
+                state["synth"] = "espeech"
+                state["live_qwen_only"] = True
+                if _is_silero_voice(state.get("narrator", "")):
+                    new_narr = _default_live_narrator()
+                    if new_narr != state.get("narrator"):
+                        state["narrator"] = new_narr
+                        narrator_switched = True
+        elif preset_id == "all_voices":
             state["live_qwen_only"] = False
+            state["disabled_subgroups"].clear()
+            state["excluded"].clear()
         else:
-            if not any(info.get("qwen") for info in config.VOICE_CATALOG.values()):
-                return jsonify(ok=False, error="В каталоге нет голосов Qwen")
-            for sgid in _SILERO_SUBGROUPS:
-                if sgid in config.VOICE_SUBGROUPS:
-                    state["disabled_subgroups"].add(sgid)
-                    auto_vids = [v for v in config.voices_in_subgroup(sgid) if config.VOICE_CATALOG[v].get("auto_cast", True)]
-                    state["excluded"].update(auto_vids)
-            for sgid in ("witcher", "narrators", "custom"):
-                if sgid in config.VOICE_SUBGROUPS:
-                    state["disabled_subgroups"].discard(sgid)
-                    state["excluded"].difference_update(config.voices_in_subgroup(sgid))
-            state["synth"] = "espeech"
-            state["live_qwen_only"] = True
-            if _is_silero_voice(state.get("narrator", "")):
-                new_narr = _default_live_narrator()
-                if new_narr != state.get("narrator"):
-                    state["narrator"] = new_narr
-                    narrator_switched = True
-    elif preset_id == "all_voices":
-        state["live_qwen_only"] = False
-        state["disabled_subgroups"].clear()
-        state["excluded"].clear()
-    else:
-        return jsonify(ok=False, error="Неизвестный пресет голосов")
-    narr_id = state.get("narrator", config.DEFAULT_NARRATOR_VOICE)
+            return jsonify(ok=False, error="Неизвестный пресет голосов")
+        narr_id = state.get("narrator", config.DEFAULT_NARRATOR_VOICE)
+        dis_snap = sorted(state["disabled_subgroups"])
+        excl_snap = sorted(state["excluded"])
+        locked = _is_silero_locked()
+        synth_val = state.get("synth", "espeech")
     narr_info = config.VOICE_CATALOG.get(narr_id, {})
     return jsonify(
         ok=True,
         preset=preset_id,
-        synth=state.get("synth", "espeech"),
-        live_qwen_only=_is_silero_locked(),
+        synth=synth_val,
+        live_qwen_only=locked,
         narrator=narr_id,
         narrator_switched=narrator_switched,
         narrator_name=narr_info.get("name", narr_id),
         narrator_gender=narr_info.get("gender", "male"),
         narrator_engine=narr_info.get("engine", ""),
         narrator_group_name=config.VOICE_GROUPS.get(narr_info.get("group", ""), {}).get("name", ""),
-        disabled_subgroups=sorted(state["disabled_subgroups"]),
-        excluded=sorted(state["excluded"]),
+        disabled_subgroups=dis_snap,
+        excluded=excl_snap,
     )
 
 
@@ -4460,17 +4471,18 @@ def toggle(voice_id):
     if _is_silero_locked() and _is_silero_voice(voice_id):
         return jsonify(ok=False, error="Голоса Silero заблокированы режимом «Только живые (Qwen)». Нажми кнопку ещё раз, чтобы снять блокировку.")
     sg = config.VOICE_CATALOG[voice_id].get("subgroup")
-    if voice_id in state["excluded"]:
-        state["excluded"].discard(voice_id)
-        sg_enabled = False
-        if sg and sg in state["disabled_subgroups"]:
-            state["disabled_subgroups"].discard(sg)
-            sg_enabled = True
-        return jsonify(ok=True, enabled=True, subgroup=sg, subgroup_enabled=sg_enabled)
-    new_excl = state["excluded"] | {voice_id}
-    if not _has_remaining_cast_pool(new_excl, state["disabled_subgroups"]):
-        return jsonify(ok=False, error="Нельзя отключить все голоса для автокастинга!")
-    state["excluded"].add(voice_id)
+    with _state_lock:
+        if voice_id in state["excluded"]:
+            state["excluded"].discard(voice_id)
+            sg_enabled = False
+            if sg and sg in state["disabled_subgroups"]:
+                state["disabled_subgroups"].discard(sg)
+                sg_enabled = True
+            return jsonify(ok=True, enabled=True, subgroup=sg, subgroup_enabled=sg_enabled)
+        new_excl = state["excluded"] | {voice_id}
+        if not _has_remaining_cast_pool(new_excl, state["disabled_subgroups"]):
+            return jsonify(ok=False, error="Нельзя отключить все голоса для автокастинга!")
+        state["excluded"].add(voice_id)
     return jsonify(ok=True, enabled=False, subgroup=sg)
 
 
@@ -4622,9 +4634,10 @@ def _invalidate_preview_voice(vid: str) -> None:
 
 def _on_custom_voice_deleted(vid: str) -> None:
     _invalidate_preview_voice(vid)
-    if state.get("narrator") == vid:
-        state["narrator"] = config.DEFAULT_NARRATOR_VOICE
-    state["excluded"].discard(vid)
+    with _state_lock:
+        if state.get("narrator") == vid:
+            state["narrator"] = _default_live_narrator() if _is_silero_locked() else config.DEFAULT_NARRATOR_VOICE
+        state["excluded"].discard(vid)
     if state.get("script"):
         changed = False
         for item in state["script"]:

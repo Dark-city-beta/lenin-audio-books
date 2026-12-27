@@ -39,6 +39,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import re
+import sys
 import threading
 import time
 import traceback
@@ -96,7 +97,8 @@ if not _file_logger.handlers:
 def log(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
     with _log_lock:
-        print(line, flush=True)
+        if getattr(sys.stdout, "isatty", lambda: False)():
+            print(line, flush=True)
         _file_logger.info(line)
 
 
@@ -214,8 +216,13 @@ def _process_commit_gb() -> float:
             ]
         pmc = _PMC_EX()
         pmc.cb = ctypes.sizeof(pmc)
-        hproc = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi = ctypes.windll.psapi
+        psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+        psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+        hproc = k32.GetCurrentProcess()
+        if psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
             return max(pmc.PrivateUsage, pmc.PagefileUsage) / (1024 ** 3)
     except Exception:
         pass

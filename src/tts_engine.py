@@ -245,6 +245,14 @@ class TTSEngine:
     def _cache_ok(path: str) -> bool:
         return os.path.exists(path) and os.path.getsize(path) > 400
 
+    @staticmethod
+    def _touch_cache(path: str) -> None:
+        """Обновляет mtime файла при попадании в кэш, чтобы prune_audio_cache работал как настоящий LRU."""
+        try:
+            os.utime(path, None)
+        except OSError:
+            pass
+
     def _store(self, audio_tensor: torch.Tensor, cache_file: str) -> None:
         audio_data = self._cap_audio_peak(audio_tensor.squeeze().detach().cpu().numpy())
         tmp = cache_file + ".tmp.wav"
@@ -263,6 +271,7 @@ class TTSEngine:
             key = hashlib.sha256(f"fx:{fx}|{os.path.basename(base_file)}".encode("utf-8")).hexdigest()
             cache_file = os.path.join(self.cache_dir, f"{key}.wav")
             if self._cache_ok(cache_file):
+                self._touch_cache(cache_file)
                 return cache_file, voice, True
             x, _ = sf.read(base_file, dtype="float32")
             self._store(self._apply_fx(torch.from_numpy(x), fx), cache_file)
@@ -271,6 +280,7 @@ class TTSEngine:
             voice = self.silero_voice(voice)
         cache_file = self._cache_path(voice, text)
         if self._cache_ok(cache_file):
+            self._touch_cache(cache_file)
             return cache_file, voice, True
         if self.synth == "espeech":
             audio = self._synthesize_espeech(text, voice)

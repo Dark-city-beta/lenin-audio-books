@@ -35,6 +35,7 @@ def load_16k(path: str) -> np.ndarray:
         ["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
         capture_output=True,
         check=True,
+        timeout=60,
     ).stdout
     return np.frombuffer(raw, dtype=np.float32).copy()
 

@@ -74,7 +74,8 @@ if not _file_logger.handlers:
 def log(msg: str) -> None:
     line = f"{time.strftime('%d.%m %H:%M:%S')} {msg}"
     with _log_lock:
-        print(line, flush=True)
+        if getattr(sys.stdout, "isatty", lambda: False)():
+            print(line, flush=True)
         _file_logger.info(line)
 
 

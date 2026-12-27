@@ -20,6 +20,7 @@ def load_16k(path: str) -> np.ndarray:
         ["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
         capture_output=True,
         check=True,
+        timeout=60,
     ).stdout
     return np.frombuffer(raw, dtype=np.float32).copy()
 
@@ -35,9 +36,11 @@ def main():
     threshold = float(sys.argv[5]) if len(sys.argv) > 5 else 0.68
 
     torch.set_num_threads(threads)
-    items = json.load(open(manifest_path, "r", encoding="utf-8"))
+    with open(manifest_path, "r", encoding="utf-8") as _mf:
+        items = json.load(_mf)
     if not items:
-        json.dump({"clusters": []}, open(out_path, "w", encoding="utf-8"))
+        with open(out_path, "w", encoding="utf-8") as _of:
+            json.dump({"clusters": []}, _of)
         return
 
     enc = EncoderClassifier.from_hparams(
@@ -60,7 +63,8 @@ def main():
             continue
 
     if not embs:
-        json.dump({"clusters": []}, open(out_path, "w", encoding="utf-8"))
+        with open(out_path, "w", encoding="utf-8") as _of:
+            json.dump({"clusters": []}, _of)
         return
 
     # Простая жадная + мердж кластеризация по косинусному сходству

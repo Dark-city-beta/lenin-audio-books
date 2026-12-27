@@ -157,7 +157,8 @@ try:
     orig_narr = web.state.get("narrator")
     web.state["narrator"] = "usr_studio_dup"
     client.post("/voice_studio/delete_voice", json={"voice_id": "usr_studio_dup"})
-    check(web.state["narrator"] == config.DEFAULT_NARRATOR_VOICE, "удаление рассказчика откатывает на default")
+    expected_def = web._default_live_narrator() if web._is_silero_locked() else config.DEFAULT_NARRATOR_VOICE
+    check(web.state["narrator"] == expected_def, f"удаление рассказчика откатывает на default ({expected_def})")
     web.state["narrator"] = orig_narr
 
     # 9. Осиротевшая running-сессия -> interrupted; delete_session чистит source/

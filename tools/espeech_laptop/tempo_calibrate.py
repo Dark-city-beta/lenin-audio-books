@@ -81,7 +81,8 @@ def voice_pause(name):
     """Множитель пауз голоса (образец с "pause", например орк 0,55, 10.12.2026). У таких голосов паузы короче
     нарочно, поэтому k выравнивает не общую длительность, а время речи без пауз."""
     try:
-        meta = json.load(open(os.path.join(os.path.dirname(CAL), "voices", name + ".json"), encoding="utf-8"))
+        with open(os.path.join(os.path.dirname(CAL), "voices", name + ".json"), encoding="utf-8") as _mf:
+            meta = json.load(_mf)
         return float(meta.get("pause") or 1.0)
     except (OSError, ValueError):
         return 1.0
@@ -94,7 +95,11 @@ voices = sys.argv[1:] or sorted(hashes)
 if TARGET_VOICE not in voices:
     voices = [TARGET_VOICE] + voices
 marked = json.loads(post("/accent", {"texts": TEXTS}))["marked"]
-cal = json.load(open(CAL, encoding="utf-8")) if os.path.exists(CAL) else {}
+if os.path.exists(CAL):
+    with open(CAL, encoding="utf-8") as _cf:
+        cal = json.load(_cf)
+else:
+    cal = {}
 meas = {}
 for v in voices:
     parts = []
@@ -133,5 +138,6 @@ for v in voices:
               f"нужна другая ступень образца (Lenin ESPEECH_REF_SLOWER)")
 cal[TARGET_VOICE] = {"hash": hashes[TARGET_VOICE], "k": 1.0, "total_s": round(tot_t, 2),
                      "ms_per_syl": round(art_t, 1), "max_gap": round(meas[TARGET_VOICE][2], 2)}
-json.dump(cal, open(CAL, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+with open(CAL, "w", encoding="utf-8") as _cf:
+    json.dump(cal, _cf, ensure_ascii=False, indent=1)
 print("записано:", CAL)

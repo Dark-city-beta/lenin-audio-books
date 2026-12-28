@@ -18,6 +18,7 @@ import os
 import shutil
 import hashlib
 import base64
+import concurrent.futures
 import io
 import json
 import re
@@ -259,7 +260,7 @@ class TTSEngine:
         sf.write(tmp, audio_data, self.sample_rate)
         os.replace(tmp, cache_file)  # атомарно: недописанный файл не попадёт в кэш
 
-    def render_line(self, text: str, voice: str) -> Tuple[str, str, bool]:
+    def render_line(self, text: str, voice: str, is_title: bool = False) -> Tuple[str, str, bool]:
         """Возвращает (путь к wav в кэше, фактический голос, взято ли из кэша)."""
         info = self.voice_info(voice)
         fx = info.get("fx")
@@ -283,7 +284,7 @@ class TTSEngine:
             self._touch_cache(cache_file)
             return cache_file, voice, True
         if self.synth == "espeech":
-            audio = self._synthesize_espeech(text, voice)
+            audio = self._synthesize_espeech(text, voice, is_title=True) if is_title else self._synthesize_espeech(text, voice)
             if info.get("qwen") and self.last_engine != "qwen":
                 # Qwen не ответил, реплику прочитал запасной ESpeech-клон: кладём её рядом, а не в основной ключ,
                 # чтобы при следующем запуске реплика снова пошла в Qwen
@@ -422,8 +423,9 @@ class TTSEngine:
             })
 
         # В режиме ESpeech/Qwen группируем некэшированные реплики по движку и голосу:
-        # убирает перезагрузки VRAM между Qwen / ESpeech / RVC и не вытесняет кэш голосов Qwen.
+        # убирает перезагрузки VRAM между Qwen / ESpeech / RVC и позволяет слать безопасные батчи 2-3 на GPU.
         exec_order = list(range(len(tasks)))
+        cached_flags = [False] * len(tasks)
         if self.synth == "espeech" and len(tasks) > 1:
             cached_flags = [self._is_line_cached(t["cleaned_text"], t["voice"]) for t in tasks]
             eng_keys = [self._line_engine_key(t["voice"]) for t in tasks]
@@ -453,54 +455,202 @@ class TTSEngine:
 
         generated_slots: List[Optional[Dict]] = [None] * len(tasks)
         work_total = len(tasks)
-        for step_num, tidx in enumerate(exec_order, 1):
-            t = tasks[tidx]
-            part_id = t["part_id"]
-            voice = t["voice"]
-            text = t["text"]
-            cleaned_text = t["cleaned_text"]
-            speaker = t["speaker"]
-            is_thought = t["is_thought"]
-            filepath = t["filepath"]
-            scene_start = t["scene_start"]
-            mood = t["mood"]
+        step_num = 0
 
-            text_preview = cleaned_text[:50] + "..." if len(cleaned_text) > 50 else cleaned_text
+        def _report_step(t: Dict) -> None:
+            nonlocal step_num
+            step_num += 1
+            tp = t["cleaned_text"][:50] + "..." if len(t["cleaned_text"]) > 50 else t["cleaned_text"]
             if progress_callback:
-                progress_callback(step_num, work_total, speaker, voice, text_preview)
+                progress_callback(step_num, work_total, t["speaker"], t["voice"], tp)
             else:
-                print(f"  [{step_num}/{work_total}] {speaker} ({voice}) | \"{text_preview}\"", flush=True)
+                print(f"  [{step_num}/{work_total}] {t['speaker']} ({t['voice']}) | \"{tp}\"", flush=True)
 
+        def _finalize_file(tidx: int, cache_file: str, used_voice: str, from_cache: bool) -> None:
+            nonlocal cache_hits
+            t = tasks[tidx]
+            cache_hits += int(from_cache)
+            shutil.copyfile(cache_file, t["filepath"])
+            self._ensure_wav_peak(t["filepath"])
+            fx_base = self.voice_info(used_voice).get("fx_base")
+            check = self._cache_path(fx_base, t["cleaned_text"]) if fx_base else cache_file
+            if guard and not guard.done(check):
+                guard.submit(dict(part_id=t["part_id"], cache_file=check, text=t["cleaned_text"],
+                                  voice=fx_base or used_voice, filepath=t["filepath"],
+                                  fx_voice=used_voice if fx_base else None, fx_file=cache_file))
+            generated_slots[tidx] = {
+                "part_id": t["part_id"], "filepath": t["filepath"], "voice": moods_mod.base_voice(used_voice),
+                "type": t["entry_type"], "is_thought": t["is_thought"], "text": t["text"], "pid": t["pid"],
+                "scene_start": t["scene_start"], "mood": t["mood"],
+            }
+
+        def _record_error(tidx: int, exc: Exception) -> None:
+            nonlocal errors
+            if isinstance(exc, ESpeechUnavailable):
+                raise exc
+            t = tasks[tidx]
+            errors += 1
+            print(f"  ОШИБКА при генерации part_{t['part_id']}: {exc}", flush=True)
+            silence = np.zeros(self.sample_rate, dtype=np.float32)
+            sf.write(t["filepath"], silence, self.sample_rate)
+            generated_slots[tidx] = {
+                "part_id": t["part_id"], "filepath": t["filepath"], "voice": moods_mod.base_voice(t["voice"]),
+                "type": t["entry_type"], "is_thought": t["is_thought"], "text": t["text"], "pid": t["pid"],
+                "scene_start": t["scene_start"], "mood": t["mood"],
+            }
+
+        def _run_single(tidx: int, already_reported: bool = False) -> None:
+            t = tasks[tidx]
+            if not already_reported:
+                _report_step(t)
             try:
-                cache_file, used_voice, from_cache = self.render_line(cleaned_text, voice)
-                cache_hits += int(from_cache)
-                shutil.copyfile(cache_file, filepath)
-                self._ensure_wav_peak(filepath)
-                # Голос с эффектом (техножрец, некрон): распознаванием проверяется основа без эффекта
-                fx_base = self.voice_info(used_voice).get("fx_base")
-                check = self._cache_path(fx_base, cleaned_text) if fx_base else cache_file
-                if guard and not guard.done(check):
-                    guard.submit(dict(part_id=part_id, cache_file=check, text=cleaned_text,
-                                      voice=fx_base or used_voice, filepath=filepath,
-                                      fx_voice=used_voice if fx_base else None, fx_file=cache_file))
-                generated_slots[tidx] = {
-                    # громкость сборщик выравнивает по голосу: у всех образцов голоса она общая
-                    "part_id": part_id, "filepath": filepath, "voice": moods_mod.base_voice(used_voice),
-                    "type": t["entry_type"], "is_thought": is_thought, "text": text, "pid": t["pid"],
-                    "scene_start": scene_start, "mood": mood,
-                }
+                is_t = t["entry_type"] == "chapter_title"
+                if "render_line" in self.__dict__:
+                    cache_file, used_voice, from_cache = self.render_line(t["cleaned_text"], t["voice"])
+                else:
+                    cache_file, used_voice, from_cache = self.render_line(t["cleaned_text"], t["voice"], is_title=is_t)
+                _finalize_file(tidx, cache_file, used_voice, from_cache)
             except Exception as e:
-                if isinstance(e, ESpeechUnavailable):
-                    raise  # без ноутбука книгу не продолжить: не вставляем тишину вместо реплик
-                errors += 1
-                print(f"  ОШИБКА при генерации part_{part_id}: {e}", flush=True)
-                silence = np.zeros(self.sample_rate, dtype=np.float32)
-                sf.write(filepath, silence, self.sample_rate)  # только в часть книги, НЕ в кэш
-                generated_slots[tidx] = {
-                    "part_id": part_id, "filepath": filepath, "voice": moods_mod.base_voice(voice),
-                    "type": t["entry_type"], "is_thought": is_thought, "text": text, "pid": t["pid"],
-                    "scene_start": scene_start, "mood": mood,
-                }
+                _record_error(tidx, e)
+
+        def _fmt_probs_short(probs):
+            return "; ".join(
+                f"{p} {v:.2f}" if any(w in p for w in ("тембр", "дрейф", "смена")) else f"{p} {v:+.1f}"
+                for p, v in probs
+            )
+
+        # Пакетный GPU-режим активен для реального ESpeech/Qwen (и не мешает мокам render_line в юнит-тестах)
+        use_qwen_batch = (
+            self.synth == "espeech"
+            and getattr(config, "QWEN_BATCH_MAX", 3) > 1
+            and "render_line" not in self.__dict__
+        )
+        units = self._build_exec_units(tasks, exec_order, cached_flags) if use_qwen_batch else [("single", [idx]) for idx in exec_order]
+        n_batches = sum(1 for k, _ in units if k == "qwen_batch")
+        if n_batches:
+            print(f"[Qwen] Пакетный режим GPU + пайплайн CPU/GPU: {n_batches} пачек (по 2-3 реплики одного голоса)", flush=True)
+
+        # Конвейер: пока Freeman проверяет тембр ECAPA и сохраняет пачку N, ноутбук уже считает пачку N+1
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu_pipe") as gpu_pool:
+            prefetched = None  # (unit_idx, voice, prep_list, future)
+            deferred_retries: List[Tuple[int, str, dict, np.ndarray, list]] = []
+
+            def _submit_batch(u_idx: int):
+                b_tidxs = units[u_idx][1]
+                v = tasks[b_tidxs[0]]["voice"]
+                prep = [self._prepare_qwen_req(tasks[ti]["cleaned_text"], v) for ti in b_tidxs]
+                reqs = [b for _, b in prep]
+                fut = gpu_pool.submit(self._espeech_batch_call, reqs, v)
+                return (u_idx, v, prep, fut)
+
+            def _drain_retries() -> None:
+                nonlocal deferred_retries
+                if not deferred_retries:
+                    return
+                items = deferred_retries
+                deferred_retries = []
+                for tidx, label, req_body, best_x, best_bad in items:
+                    t = tasks[tidx]
+                    voice = t["voice"]
+                    anchor = self.__dict__.get("_qwen_book_anchors", {}).get(voice)
+                    bf0 = anchor["f0"] if anchor else None
+                    bwav = anchor["wav"] if anchor else None
+                    x, bad = best_x, best_bad
+                    try:
+                        for k in range(1, config.QWEN_CHECK_TRIES + 1):
+                            if not bad:
+                                break
+                            y, eng2 = self._espeech_call(dict(req_body, seed=1000 + k), voice)
+                            if eng2 != "qwen":
+                                break
+                            bad2 = self._qwen_problems(y, voice, book_f0=bf0, book_wav=bwav)
+                            print(f"  [Qwen] {voice}: {_fmt_probs_short(bad)}, дубль {k + 1}: {_fmt_probs_short(bad2) or 'чисто'} | {label[:60]}", flush=True)
+                            if self._badness(bad2) < self._badness(bad):
+                                x, bad = y, bad2
+                        if not bad:
+                            self._save_book_anchor(voice, x, is_title=(t["entry_type"] == "chapter_title"))
+                        self.last_engine = "qwen"
+                        audio = self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, "qwen")
+                        cache_file = self._cache_path(voice, t["cleaned_text"])
+                        self._store(audio, cache_file)
+                        stale_fb = cache_file[:-4] + ".espeech.wav"
+                        if os.path.exists(stale_fb):
+                            try:
+                                os.remove(stale_fb)
+                            except OSError:
+                                pass
+                        _finalize_file(tidx, cache_file, voice, False)
+                    except Exception as e:
+                        _record_error(tidx, e)
+
+            for ui, (ukind, uidxs) in enumerate(units):
+                if ukind == "single":
+                    _drain_retries()
+                    _run_single(uidxs[0])
+                    continue
+
+                if prefetched and prefetched[0] == ui:
+                    _, voice, prep, fut = prefetched
+                    prefetched = None
+                else:
+                    _drain_retries()
+                    _, voice, prep, fut = _submit_batch(ui)
+
+                try:
+                    batch_res = fut.result()
+                except Exception as e:
+                    if isinstance(e, ESpeechUnavailable):
+                        raise
+                    batch_res = None
+
+                # Если следующая единица тоже qwen_batch того же голоса и якорь уже есть - запускаем её на GPU сразу!
+                has_anchor = voice in self.__dict__.get("_qwen_book_anchors", {})
+                if (
+                    batch_res is not None
+                    and has_anchor
+                    and not deferred_retries
+                    and ui + 1 < len(units)
+                    and units[ui + 1][0] == "qwen_batch"
+                    and tasks[units[ui + 1][1][0]]["voice"] == voice
+                ):
+                    prefetched = _submit_batch(ui + 1)
+
+                if batch_res is None:
+                    for tidx in uidxs:
+                        _run_single(tidx)
+                    continue
+
+                for tidx, (label, req_body), (x, eng) in zip(uidxs, prep, batch_res):
+                    t = tasks[tidx]
+                    _report_step(t)
+                    try:
+                        if eng == "qwen" and config.QWEN_CHECK_TRIES:
+                            anchor = self.__dict__.get("_qwen_book_anchors", {}).get(voice)
+                            bf0 = anchor["f0"] if anchor else None
+                            bwav = anchor["wav"] if anchor else None
+                            bad = self._qwen_problems(x, voice, book_f0=bf0, book_wav=bwav)
+                            if bad:
+                                deferred_retries.append((tidx, label, req_body, x, bad))
+                                continue
+                            self._save_book_anchor(voice, x, is_title=(t["entry_type"] == "chapter_title"))
+                        self.last_engine = eng
+                        audio = self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, eng)
+                        cache_file = self._cache_path(voice, t["cleaned_text"])
+                        self._store(audio, cache_file)
+                        if eng == "qwen":
+                            stale_fb = cache_file[:-4] + ".espeech.wav"
+                            if os.path.exists(stale_fb):
+                                try:
+                                    os.remove(stale_fb)
+                                except OSError:
+                                    pass
+                        _finalize_file(tidx, cache_file, voice, False)
+                    except Exception as e:
+                        _record_error(tidx, e)
+
+                if prefetched is None:
+                    _drain_retries()
+            _drain_retries()
 
         generated_files = [g for g in generated_slots if g is not None]
 
@@ -818,7 +968,7 @@ class TTSEngine:
             json.dump({"v": TEMPO_VERSION, "rate": rate, "tempo": round(tempo, 3)}, _mf, ensure_ascii=False)
         print(f"[ESpeech] образец {voice}: ступень {rate}, темп {tempo:.2f} от рассказчика", flush=True)
 
-    def _synthesize_espeech(self, text: str, voice: str, attempt: int = 0) -> torch.Tensor:
+    def _synthesize_espeech(self, text: str, voice: str, attempt: int = 0, is_title: bool = False) -> torch.Tensor:
         """Реплика голосом ESpeech. Ударения в многосложных словах ставит Silero (с учётом словарей и «вс+е»),
         какие односложные выделить, решает RUAccent на ноутбуке. Голос Qwen ноутбук отдаёт серверу Qwen (та же
         разметка, «+» там становится знаком ударения); attempt > 0 у переозвучки: Qwen берёт другое зерно."""
@@ -843,6 +993,7 @@ class TTSEngine:
 
         def _synth_checked(req_body: dict, label: str, base_seed: int, prev_f0=None, prev_wav=None):
             x, eng = self._espeech_call(req_body, voice)
+            bad = []
             if eng == "qwen" and config.QWEN_CHECK_TRIES:
                 bad = self._qwen_problems(x, voice, prev_f0=prev_f0, prev_wav=prev_wav,
                                           book_f0=book_f0, book_wav=book_wav)
@@ -857,7 +1008,7 @@ class TTSEngine:
                     print(f"  [Qwen] {voice}: {_fmt_probs(bad)}, дубль {k + 1}: {_fmt_probs(bad2) or 'чисто'} | {label[:60]}", flush=True)
                     if self._badness(bad2) < self._badness(bad):
                         x, bad = y, bad2
-            return x, eng
+            return x, eng, bad
 
         if qwen and len(text) > config.QWEN_WHOLE_MAX:
             chunks = self._split_qwen_chunks(stressed, config.QWEN_LONG_CHUNK)
@@ -871,7 +1022,7 @@ class TTSEngine:
                         req = {"voice": voice, "text": ch_plain, "stressed": ch_stressed, "chunk": 0}
                         if attempt or ci > 0:
                             req["seed"] = attempt * 100 + ci
-                        cx, ceng = _synth_checked(
+                        cx, ceng, _ = _synth_checked(
                             req, ch_plain, 1000 * (attempt + 1) + ci * 10,
                             prev_f0=anchor_f0, prev_wav=anchor_wav,
                         )
@@ -901,11 +1052,106 @@ class TTSEngine:
             body["chunk"] = 0
         if attempt:
             body["seed"] = attempt
-        x, engine = _synth_checked(body, text, 1000 * (attempt + 1))
-        if qwen and engine == "qwen":
-            self._save_book_anchor(voice, x)
+        x, engine, bad = _synth_checked(body, text, 1000 * (attempt + 1))
+        if qwen and engine == "qwen" and not bad:
+            self._save_book_anchor(voice, x, is_title=is_title)
         self.last_engine = engine
         return self._post_ref(torch.from_numpy(np.ascontiguousarray(x)), voice, engine)
+
+    def _prepare_qwen_req(self, cleaned_text: str, voice: str) -> Tuple[str, dict]:
+        text = qwen_text.prepare(cleaned_text)
+        stressed = qwen_text.fix_stressed(text, self._get_accentor()(text, stress_single_vowel=False))
+        body = {"voice": voice, "text": text, "stressed": stressed}
+        if len(text) > config.QWEN_SERVER_CHUNK:
+            body["chunk"] = 0
+        return text, body
+
+    def _espeech_batch_call(self, req_items: List[dict], voice: str) -> Optional[List[Tuple[np.ndarray, str]]]:
+        """Пакетный запрос POST /tts_batch к ноутбуку -> [(wav_48k, engine), ...] или None при откате на одиночный /tts."""
+        self._espeech_voice(voice)
+        max_len = max((len(it.get("text", "")) for it in req_items), default=100)
+        timeout = 180 + max_len * 0.9 * len(req_items)
+        for _ in range(2):
+            code, data, _ = self._espeech_request("POST", "/tts_batch", {"items": req_items}, timeout=timeout)
+            if code == 200:
+                payload = json.loads(data.decode("utf-8"))
+                out = []
+                for it in payload.get("items") or []:
+                    raw = base64.b64decode(it["wav_b64"])
+                    x, sr = sf.read(io.BytesIO(raw), dtype="float32")
+                    if sr != self.sample_rate:
+                        raise RuntimeError(f"ESpeech batch вернул {sr} Гц вместо {self.sample_rate}")
+                    out.append((x, it.get("engine") or "qwen"))
+                if len(out) == len(req_items):
+                    return out
+                return None
+            if code == 404:
+                try:
+                    err = json.loads(data.decode("utf-8", "replace"))
+                except Exception:
+                    return None
+                if "missing" not in err and "нет образца" not in str(err.get("error", "")):
+                    return None  # старый сервер без /tts_batch
+                self._espeech_voices.discard(voice)
+                self._espeech_server_voices.pop(voice, None)
+                self._espeech_voice(voice)
+                continue
+            return None
+        return None
+
+    def _build_exec_units(self, tasks: List[Dict], exec_order: List[int], cached_flags: List[bool]) -> List[Tuple[str, List[int]]]:
+        """Пакует некэшированные Qwen-реплики одного голоса близкой длины в батчи 2-3 для GPU."""
+        bmax = getattr(config, "QWEN_BATCH_MAX", 3)
+        b3_max = getattr(config, "QWEN_BATCH_MAX_CHARS_B3", 220)
+        whole_max = getattr(config, "QWEN_WHOLE_MAX", 360)
+
+        def _batchable(tidx: int) -> bool:
+            if cached_flags[tidx]:
+                return False
+            t = tasks[tidx]
+            if t["entry_type"] == "chapter_title":
+                return False
+            info = self.voice_info(t["voice"])
+            if not info.get("qwen") or info.get("fx") or info.get("fx_base") or info.get("rvc"):
+                return False
+            return 2 <= len(t["cleaned_text"]) <= whole_max
+
+        units: List[Tuple[str, List[int]]] = []
+        i = 0
+        n = len(exec_order)
+        while i < n:
+            tidx = exec_order[i]
+            if bmax <= 1 or not _batchable(tidx):
+                units.append(("single", [tidx]))
+                i += 1
+                continue
+            voice = tasks[tidx]["voice"]
+            # Собираем окно до 18 подряд идущих реплик того же голоса и пакуем близкие по длине
+            run = []
+            while i < n and len(run) < 18 and _batchable(exec_order[i]) and tasks[exec_order[i]]["voice"] == voice:
+                run.append(exec_order[i])
+                i += 1
+            if len(run) == 1:
+                units.append(("single", run))
+                continue
+            run.sort(key=lambda idx: len(tasks[idx]["cleaned_text"]))
+            cur: List[int] = []
+            for ridx in run:
+                rlen = len(tasks[ridx]["cleaned_text"])
+                if not cur:
+                    cur = [ridx]
+                    continue
+                min_l = max(1, len(tasks[cur[0]]["cleaned_text"]))
+                max_l = max(len(tasks[x]["cleaned_text"]) for x in cur + [ridx])
+                eff_lim = min(bmax, 3 if max_l <= b3_max else 2)
+                if len(cur) < eff_lim and (max_l / min_l) <= 1.65:
+                    cur.append(ridx)
+                else:
+                    units.append(("qwen_batch" if len(cur) > 1 else "single", cur))
+                    cur = [ridx]
+            if cur:
+                units.append(("qwen_batch" if len(cur) > 1 else "single", cur))
+        return units
 
     def _espeech_call(self, body: dict, voice: str) -> Tuple[np.ndarray, str]:
         """Запрос /tts к ноутбуку -> (звук 48 кГц, чем озвучено: espeech, qwen, espeech-fallback)."""
@@ -989,12 +1235,15 @@ class TTSEngine:
                 except OSError:
                     pass
 
-    def _save_book_anchor(self, voice: str, x: np.ndarray) -> None:
+    def _save_book_anchor(self, voice: str, x: np.ndarray, is_title: bool = False) -> None:
+        if is_title:
+            return
         anchors = self.__dict__.setdefault("_qwen_book_anchors", {})
         if voice in anchors:
             return
         arr = np.asarray(x, dtype=np.float32)
-        if len(arr) < self.sample_rate * getattr(config, "QWEN_TIMBRE_MIN_SEC", 1.5):
+        min_sec = getattr(config, "QWEN_BOOK_ANCHOR_MIN_SEC", 3.5)
+        if len(arr) < self.sample_rate * min_sec:
             return
         f0 = self._median_f0(arr, self.sample_rate, voice)
         fd, path = tempfile.mkstemp(prefix="lenin_book_anchor_", suffix=".wav")

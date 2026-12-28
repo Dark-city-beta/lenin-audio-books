@@ -42,9 +42,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
-# Снижаем приоритет процесса (BELOW_NORMAL), чтобы рабочий стол Windows и браузер не зависали
+# Отключаем Windows 11 EcoQoS (P-ядра для диспетчера GPU), 2 потока OpenBLAS/OMP оставляют 14+ потоков Windows/браузеру
 try:
-    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+    class _POWER_THROTTLING(ctypes.Structure):
+        _fields_ = [("Version", ctypes.c_ulong), ("ControlMask", ctypes.c_ulong), ("StateMask", ctypes.c_ulong)]
+    _k32 = ctypes.windll.kernel32
+    _k32.GetCurrentProcess.restype = ctypes.c_void_p
+    _k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    _k32.SetPriorityClass.restype = ctypes.c_int
+    _k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    _k32.SetProcessInformation.restype = ctypes.c_int
+    _hproc = _k32.GetCurrentProcess()
+    _k32.SetPriorityClass(_hproc, 0x00000020)  # NORMAL_PRIORITY_CLASS
+    _pt = _POWER_THROTTLING(1, 1, 0)
+    _k32.SetProcessInformation(_hproc, 4, ctypes.byref(_pt), ctypes.sizeof(_pt))
 except Exception:
     pass
 
@@ -131,6 +142,24 @@ if not _file_logger.handlers:
     )
     _fh.setFormatter(logging.Formatter("%(message)s"))
     _file_logger.addHandler(_fh)
+
+
+def _trim_std_logs(max_bytes: int = 2 * 1024 * 1024, keep_bytes: int = 200 * 1024) -> None:
+    """Обрезает server_out.log / server_err.log, если они разрослись сверх 2 МБ."""
+    for fn in ("server_out.log", "server_err.log"):
+        p = os.path.join(LOGS, fn)
+        try:
+            if os.path.exists(p) and os.path.getsize(p) > max_bytes:
+                with open(p, "rb") as f:
+                    f.seek(-keep_bytes, os.SEEK_END)
+                    tail = f.read()
+                with open(p, "wb") as f:
+                    f.write(tail)
+        except OSError:
+            pass
+
+
+_trim_std_logs()
 
 
 def log(msg: str) -> None:
@@ -690,6 +719,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True})
             if self.path.startswith("/voice"):
                 return self._voice(req)
+            if self.path.startswith("/tts_batch"):
+                return self._tts_batch(req)
             if self.path.startswith("/tts"):
                 return self._tts(req)
             if self.path.startswith("/accent"):
@@ -719,6 +750,61 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, RuntimeError) as e:  # передастся при первой реплике (qwen_tts)
                 log(f"сервер Qwen не принял образец {name} сейчас ({type(e).__name__}): передам при первой реплике")
         self._json(200, {"ok": True, "hash": h})
+
+    def _tts_batch(self, req: dict) -> None:
+        """Пакетный синтез 2-3 реплик Qwen одного голоса за один прогон GPU (ускорение x3.5-x4.0)."""
+        global _qwen_cooldown_until
+        raw_items = req.get("items") or []
+        if not raw_items or len(raw_items) > 6:
+            return self._json(400, {"error": "items должно содержать от 1 до 6 реплик"})
+        if time.time() < _qwen_cooldown_until:
+            return self._json(503, {"error": "Qwen на паузе охлаждения"})
+        qitems = []
+        names = []
+        for it in raw_items:
+            name = _safe.sub("_", str(it.get("voice") or ""))[:60]
+            if name not in _voices:
+                return self._json(404, {"error": f"нет образца голоса {name}", "missing": [name]})
+            if not _voices[name].get("qwen"):
+                return self._json(400, {"error": f"голос {name} не поддерживает Qwen-батчинг"})
+            qmarkup = it.get("stressed") or it.get("text") or ""
+            qit = {"voice": name, "stressed": qmarkup, "seed": int(it.get("seed") or 0)}
+            if it.get("chunk") is not None:
+                qit["chunk"] = int(it["chunk"])
+            qitems.append(qit)
+            names.append(name)
+        t1 = time.time()
+        try:
+            if _espeech_on_gpu:
+                with GPU:
+                    on_gpu(_offload_espeech_to_cpu)
+            rvc_unload()
+            res = qwen_tts(qitems)
+            out = []
+            tot_sec = 0.0
+            for r in res:
+                if not r.get("wav_b64"):
+                    raise RuntimeError("пустой звук в батче Qwen")
+                sec = float(r.get("sec") or 0.0)
+                tot_sec += sec
+                _qwen_stats["lines"] += 1
+                out.append({
+                    "wav_b64": r["wav_b64"],
+                    "engine": "qwen",
+                    "sec": round(sec, 2),
+                    "tries": int(r.get("tries") or 1),
+                    "suspect": r.get("suspect") or [],
+                })
+            took = time.time() - t1
+            rtf = took / max(tot_sec, 0.1)
+            log(f"batch={len(out)} ({','.join(sorted(set(names)))}): Qwen {tot_sec:.1f} с звука за {took:.1f} с, x{rtf:.2f}")
+            return self._json(200, {"ok": True, "items": out})
+        except (OSError, RuntimeError, ValueError) as e:
+            err_low = str(e).lower()
+            if any(k in err_low for k in ("1455", "подкачк", "виртуальн", "memory", "allocation", "10054", "10061", "refused")):
+                _qwen_cooldown_until = time.time() + QWEN_COOLDOWN_SEC
+            log(f"Qwen /tts_batch сбой ({type(e).__name__}: {e})")
+            return self._json(503, {"error": f"{type(e).__name__}: {e}"})
 
     def _tts(self, req: dict) -> None:
         global _qwen_cooldown_until

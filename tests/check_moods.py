@@ -182,12 +182,13 @@ try:
     check(y.numel() / SR > 2.0, f"в книгу пошёл целый дубль ({y.numel() / SR:.2f} с)")
 
     sent.clear()
-    takes[:] = [speech(1.5, f0=150 * 2 ** (6.5 / 12)), speech(1.5, f0=150 * 2 ** (6 / 12)), speech(1.5, f0=150 * 2 ** (5.5 / 12)), speech(1.5, f0=150 * 2 ** (5.8 / 12))]
+    takes[:] = [speech(1.5, f0=150 * 2 ** (6.5 / 12)), speech(1.5, f0=150 * 2 ** (6 / 12)), speech(1.5, f0=150 * 2 ** (5.5 / 12))]
     with contextlib.redirect_stdout(io.StringIO()):
         y2 = eng._synthesize_espeech("А остальные?", "wh_commissar.calm")
     f0 = eng._median_f0(y2.numpy(), SR, "wh_commissar")
-    check(len([1 for pp, _ in sent if pp == "/tts"]) == 4 and f0 and abs(12 * np.log2(f0 / 150) - 5.5) < 0.4,
-          f"голос выше образца на 6,5 полутона: три повтора, взят ближайший к образцу ({12 * np.log2(f0 / 150):+.1f})")
+    expected_n = config.QWEN_CHECK_TRIES + 1
+    check(len([1 for pp, _ in sent if pp == "/tts"]) == expected_n and f0 and abs(12 * np.log2(f0 / 150) - 5.5) < 0.4,
+          f"голос выше образца на 6,5 полутона: {config.QWEN_CHECK_TRIES} повтора, взят ближайший к образцу ({12 * np.log2(f0 / 150):+.1f})")
     sent.clear()
     with contextlib.redirect_stdout(io.StringIO()):
         eng._synthesize_espeech("Хорошо, комиссар.", "wh_commissar.calm")

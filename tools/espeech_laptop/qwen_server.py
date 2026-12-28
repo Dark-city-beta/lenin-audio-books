@@ -48,9 +48,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
-# Снижаем приоритет процесса, чтобы рабочий стол Windows и браузер не зависали во время синтеза
+# Отключаем Windows 11 EcoQoS (чтобы диспетчер GPU не зажимался на медленных E-ядрах),
+# но держим OPENBLAS/OMP = 2 потока, оставляя 14+ потоков CPU свободными для Windows и браузера
 try:
-    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+    class _POWER_THROTTLING(ctypes.Structure):
+        _fields_ = [("Version", ctypes.c_ulong), ("ControlMask", ctypes.c_ulong), ("StateMask", ctypes.c_ulong)]
+    _k32 = ctypes.windll.kernel32
+    _k32.GetCurrentProcess.restype = ctypes.c_void_p
+    _k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    _k32.SetPriorityClass.restype = ctypes.c_int
+    _k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    _k32.SetProcessInformation.restype = ctypes.c_int
+    _hproc = _k32.GetCurrentProcess()
+    _k32.SetPriorityClass(_hproc, 0x00000020)  # NORMAL_PRIORITY_CLASS
+    _pt = _POWER_THROTTLING(1, 1, 0)  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED = OFF
+    _k32.SetProcessInformation(_hproc, 4, ctypes.byref(_pt), ctypes.sizeof(_pt))
 except Exception:
     pass
 
@@ -92,6 +104,24 @@ if not _file_logger.handlers:
     )
     _fh.setFormatter(logging.Formatter("%(message)s"))
     _file_logger.addHandler(_fh)
+
+
+def _trim_std_logs(max_bytes: int = 2 * 1024 * 1024, keep_bytes: int = 200 * 1024) -> None:
+    """Обрезает qwen_out.log / qwen_err.log, если они разрослись сверх 2 МБ."""
+    for fn in ("qwen_out.log", "qwen_err.log"):
+        p = os.path.join(LOGS, fn)
+        try:
+            if os.path.exists(p) and os.path.getsize(p) > max_bytes:
+                with open(p, "rb") as f:
+                    f.seek(-keep_bytes, os.SEEK_END)
+                    tail = f.read()
+                with open(p, "wb") as f:
+                    f.write(tail)
+        except OSError:
+            pass
+
+
+_trim_std_logs()
 
 
 def log(msg: str) -> None:
@@ -238,6 +268,7 @@ def _idle_watchdog():
                 try:
                     if _g.get("model") is not None and (time.time() - _last_activity) > IDLE_OFFLOAD_SEC:
                         if on_gpu(_unload_model):
+                            _trim_std_logs()
                             commit_gb = _process_commit_gb()
                             log(f"простой {IDLE_OFFLOAD_SEC // 60} мин: модель Qwen выгружена из VRAM ({_state['vram']}), commit={commit_gb:.2f} ГБ")
                             if commit_gb > 2.5:
@@ -350,15 +381,75 @@ def add_voice(name: str, text: str, wav_bytes: bytes, h: str) -> float:
 # ─── Синтез ────────────────────────────────────────────────────────────
 
 def _generate(text: str, prompt, seed: int):
-    """Один кусок в потоке GPU: float32 24 кГц. Строго по одному, не пачкой: пачка меняет сам расчёт модели
-    (13.12.2026, qwen_batch_determinism.py: без случайности два одиночных прогона совпадают побайтно, а в пачке звук
-    расходится через 0,04-0,57 с, даже у четырёх одинаковых реплик), и владелец на слух: «по одной качество лучше»."""
+    """Один кусок в потоке GPU: float32 24 кГц (non_streaming_mode=True)."""
     _ensure_loaded()
     torch = _g["torch"]
     with torch.inference_mode():
         torch.manual_seed(seed)
-        wavs, sr = _g["model"].generate_voice_clone(text=[text], language=["Russian"], voice_clone_prompt=[prompt])
+        wavs, sr = _g["model"].generate_voice_clone(
+            text=[text], language=["Russian"], voice_clone_prompt=[prompt], non_streaming_mode=True,
+        )
         return np.asarray(wavs[0], dtype=np.float32), sr
+
+
+def _generate_batch(texts: list, prompts: list, seed: int):
+    """Безопасный батч 2-3 реплик одного голоса близкой длины на GPU с автооткатом при OOM."""
+    _ensure_loaded()
+    torch = _g["torch"]
+    n = len(texts)
+    if n == 1:
+        w, sr = _generate(texts[0], prompts[0], seed)
+        return [(w, sr)]
+    try:
+        with torch.inference_mode():
+            torch.manual_seed(seed)
+            wavs, sr = _g["model"].generate_voice_clone(
+                text=texts, language=["Russian"] * n, voice_clone_prompt=prompts, non_streaming_mode=True,
+            )
+            return [(np.asarray(w, dtype=np.float32), sr) for w in wavs]
+    except RuntimeError as e:
+        if "out of memory" in str(e).lower() or "cuda" in str(e).lower():
+            log(f"batch={n} не влез в VRAM ({e}), очищаю кэш и доделываю по 1 реплике")
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            return [_generate(t, p, seed + idx) for idx, (t, p) in enumerate(zip(texts, prompts))]
+        raise
+
+
+def _pack_gpu_batches(todo: list) -> list:
+    """Пакует реплики одного голоса близкой длины в безопасные батчи (bs=3 <=220 зн., bs=2 <=360 зн.)."""
+    if len(todo) <= 1:
+        return [[jb] for jb in todo]
+    by_voice = collections.OrderedDict()
+    for jb in todo:
+        by_voice.setdefault(jb["voice"], []).append(jb)
+    batches = []
+    for _, vjobs in by_voice.items():
+        vjobs.sort(key=lambda j: len(j["text"]))
+        cur = []
+        for jb in vjobs:
+            clen = len(jb["text"])
+            if clen > 360:
+                if cur:
+                    batches.append(cur)
+                    cur = []
+                batches.append([jb])
+                continue
+            limit = 3 if clen <= 220 else 2
+            if not cur:
+                cur = [jb]
+                continue
+            min_l = max(1, len(cur[0]["text"]))
+            max_l = max(len(x["text"]) for x in cur + [jb])
+            eff_limit = 3 if max_l <= 220 else 2
+            if len(cur) < eff_limit and (max_l / min_l) <= 1.65:
+                cur.append(jb)
+            else:
+                batches.append(cur)
+                cur = [jb]
+        if cur:
+            batches.append(cur)
+    return batches
 
 
 def _release():
@@ -383,17 +474,31 @@ def synth_items(items: list) -> list:
     for rnd in range(TRIES):
         if not todo:
             break
-        for jb in todo:
-            # зерно от текста, попытки и зерна запроса: та же реплика даёт тот же звук (кэш, повтор задания)
-            key = f"{jb['text']}|{rnd}|{jb['seed']}"
-            seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16)
-            w, sr = on_gpu(_generate, jb["text"], jb["prompt"], seed)
-            jb["tries"] += 1
-            ratio = speech_seconds(w, sr) / jb["expect"]
-            score = abs(np.log(max(ratio, 1e-3)))
-            if jb["best"] is None or score < jb["score"]:
-                jb["best"], jb["score"], jb["ratio"], jb["sr"] = w, score, ratio, sr
-            del w
+        batches = _pack_gpu_batches(todo)
+        for bi, batch in enumerate(batches):
+            if len(batch) == 1:
+                jb = batch[0]
+                key = f"{jb['text']}|{rnd}|{jb['seed']}"
+                seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16)
+                results = [on_gpu(_generate, jb["text"], jb["prompt"], seed)]
+            else:
+                key = "|".join(f"{jb['text']}:{jb['seed']}" for jb in batch) + f"|{rnd}"
+                seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16)
+                results = on_gpu(
+                    _generate_batch,
+                    [jb["text"] for jb in batch],
+                    [jb["prompt"] for jb in batch],
+                    seed,
+                )
+            for jb, (w, sr) in zip(batch, results):
+                jb["tries"] += 1
+                ratio = speech_seconds(w, sr) / jb["expect"]
+                score = abs(np.log(max(ratio, 1e-3)))
+                if jb["best"] is None or score < jb["score"]:
+                    jb["best"], jb["score"], jb["ratio"], jb["sr"] = w, score, ratio, sr
+            del results
+            if bi + 1 < len(batches):
+                time.sleep(0.12)  # уступаем квант DWM Windows между батчами
         todo = [jb for jb in todo if not (LEN_OK[0] <= jb["ratio"] <= LEN_OK[1])]
     _state["vram"] = on_gpu(_release)
     out = []

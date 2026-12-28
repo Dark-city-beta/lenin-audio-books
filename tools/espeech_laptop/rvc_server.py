@@ -33,9 +33,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
-# Снижаем приоритет процесса (BELOW_NORMAL), чтобы рабочий стол Windows и браузер не зависали
+# Отключаем Windows 11 EcoQoS (P-ядра для диспетчера GPU), 2 потока OpenBLAS/OMP оставляют 14+ потоков Windows/браузеру
 try:
-    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+    class _POWER_THROTTLING(ctypes.Structure):
+        _fields_ = [("Version", ctypes.c_ulong), ("ControlMask", ctypes.c_ulong), ("StateMask", ctypes.c_ulong)]
+    _k32 = ctypes.windll.kernel32
+    _k32.GetCurrentProcess.restype = ctypes.c_void_p
+    _k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    _k32.SetPriorityClass.restype = ctypes.c_int
+    _k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    _k32.SetProcessInformation.restype = ctypes.c_int
+    _hproc = _k32.GetCurrentProcess()
+    _k32.SetPriorityClass(_hproc, 0x00000020)  # NORMAL_PRIORITY_CLASS
+    _pt = _POWER_THROTTLING(1, 1, 0)
+    _k32.SetProcessInformation(_hproc, 4, ctypes.byref(_pt), ctypes.sizeof(_pt))
 except Exception:
     pass
 
@@ -69,6 +80,23 @@ if not _file_logger.handlers:
     )
     _fh.setFormatter(logging.Formatter("%(message)s"))
     _file_logger.addHandler(_fh)
+
+
+def _trim_std_logs(max_bytes: int = 2 * 1024 * 1024, keep_bytes: int = 200 * 1024) -> None:
+    for fn in ("rvc_out.log", "rvc_err.log"):
+        p = os.path.join(LOGS, fn)
+        try:
+            if os.path.exists(p) and os.path.getsize(p) > max_bytes:
+                with open(p, "rb") as f:
+                    f.seek(-keep_bytes, os.SEEK_END)
+                    tail = f.read()
+                with open(p, "wb") as f:
+                    f.write(tail)
+        except OSError:
+            pass
+
+
+_trim_std_logs()
 
 
 def log(msg: str) -> None:

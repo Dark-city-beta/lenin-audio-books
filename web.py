@@ -4663,6 +4663,8 @@ from src.voice_studio_ui import register_studio_routes
 register_studio_routes(app, on_voice_deleted=_on_custom_voice_deleted, on_voice_changed=_invalidate_preview_voice)
 
 if __name__ == '__main__':
+    from src import cleanup as _cleanup
+    _cleanup.rotate_text_log(os.path.join(config.PROJECT_ROOT, "web.log"))
     port = int(os.environ.get("PORT", 5000))
     print(f"{config.PROJECT_NAME} Web UI (waitress) запущена на порту {port}", flush=True)
     try:

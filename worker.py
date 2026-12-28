@@ -16,7 +16,7 @@ import threading
 import time
 
 import config
-from src import jobs
+from src import cleanup, jobs
 from src.progress import ProgressTracker
 
 STOP = threading.Event()
@@ -183,6 +183,14 @@ def lane(kind: str) -> None:
             continue
         try:
             run_job(job)
+            try:
+                active = jobs.active()
+                cleanup.run_housekeeping(
+                    has_running_jobs=bool(active),
+                    protected_logs=[j.get("log_path", "") for j in active],
+                )
+            except Exception:
+                pass
         except Exception as e:
             log(f"#{job['id']} сбой worker: {e}")
             jobs.update(job["id"], status="error", finished=time.time(), error=f"Сбой worker: {e}"[:900])
@@ -202,6 +210,7 @@ def main() -> None:
     os.chdir(config.PROJECT_ROOT)
     jobs.init()
     again = jobs.requeue_interrupted()
+    cleanup.run_housekeeping(has_running_jobs=False)
     if again:
         log(f"после перезапуска снова в очереди: {again}")
     signal.signal(signal.SIGTERM, stop)

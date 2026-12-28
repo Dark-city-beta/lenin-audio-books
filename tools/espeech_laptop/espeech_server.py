@@ -645,6 +645,8 @@ log(f"проиндексировано образцов голосов (лени
 # ─── Не засыпать, пока идёт озвучка ────────────────────────────────────
 
 _last_request = 0.0
+_active_requests = 0
+_active_lock = threading.Lock()
 
 
 def _keep_awake() -> None:
@@ -652,7 +654,7 @@ def _keep_awake() -> None:
     ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
     busy = False
     while True:
-        want = time.time() - _last_request < 600
+        want = (_active_requests > 0) or (time.time() - _last_request < 600)
         if want != busy:
             ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if want else 0))
             busy = want
@@ -681,11 +683,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, code: int, obj) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
@@ -702,8 +707,10 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "нет такого адреса"})
 
     def do_POST(self):
-        global _last_request
+        global _last_request, _active_requests
         _last_request = time.time()
+        with _active_lock:
+            _active_requests += 1
         try:
             req = self._body()
             if self.path.startswith("/unload"):
@@ -730,6 +737,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             log("ОШИБКА " + traceback.format_exc().replace("\n", " | ")[-800:])
             self._json(500, {"error": f"{type(e).__name__}: {e}"})
+        finally:
+            _last_request = time.time()
+            with _active_lock:
+                _active_requests = max(0, _active_requests - 1)
 
     def _voice(self, req: dict) -> None:
         name = _safe.sub("_", req["name"])[:60]

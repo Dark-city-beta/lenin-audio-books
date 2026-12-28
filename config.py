@@ -6,7 +6,7 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 AUDIO_CACHE_MAX_GB = 30.0
 AUDIO_CACHE_MAX_DAYS = 60
 PROJECT_TITLE = "Lenin Audio Books"
@@ -857,7 +857,7 @@ QWEN_CHUNK_PAUSE_S = 0.35        # пауза между кусками длин
 QWEN_TIMBRE_MIN_SEC = 1.5        # короче 1.5 с тембр ECAPA не оцениваем
 QWEN_CHECK_TRIES = 2             # дополнительных дублей (макс. 3 попытки вместо 4)
 QWEN_BATCH_MAX = 3               # безопасный GPU-батч для реплик одного голоса <= 220 зн. (2 для 221-360 зн.)
-QWEN_BATCH_MAX_CHARS_B3 = 220
+QWEN_BATCH_MAX_CHARS_B3 = 200
 JOB_LOGS_MAX_KEEP = 30           # сколько последних логов data/logs/job_*.log хранить
 JOB_LOGS_MAX_DAYS = 14           # максимальный возраст логов заданий, дней
 STUDIO_TEMP_MAX_DAYS = 7         # автоочистка старых завершённых сессий Студии голосов, дней

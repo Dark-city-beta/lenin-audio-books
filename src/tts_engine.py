@@ -1072,7 +1072,15 @@ class TTSEngine:
         max_len = max((len(it.get("text", "")) for it in req_items), default=100)
         timeout = 180 + max_len * 0.9 * len(req_items)
         for _ in range(2):
-            code, data, _ = self._espeech_request("POST", "/tts_batch", {"items": req_items}, timeout=timeout)
+            try:
+                code, data, _ = self._espeech_request("POST", "/tts_batch", {"items": req_items}, timeout=timeout)
+            except ESpeechUnavailable:
+                # Если ноутбук на связи (/health ок), но одна пачка словила таймаут - откатываемся на одиночный /tts
+                from src import espeech_link
+                if espeech_link.online():
+                    print(f"  [Qwen] пачка {voice} не уложилась в таймаут: доделываю реплики по одной", flush=True)
+                    return None
+                raise
             if code == 200:
                 payload = json.loads(data.decode("utf-8"))
                 out = []

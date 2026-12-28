@@ -380,31 +380,38 @@ def add_voice(name: str, text: str, wav_bytes: bytes, h: str) -> float:
 
 # ─── Синтез ────────────────────────────────────────────────────────────
 
-def _generate(text: str, prompt, seed: int):
-    """Один кусок в потоке GPU: float32 24 кГц (non_streaming_mode=True)."""
+def _calc_max_tokens(expect_sec: float) -> int:
+    """Жёсткий потолок токенов кодека (12.5 Гц): не даёт зависшему <EOS> раздуть KV-кэш сверх 8 ГБ VRAM."""
+    return max(96, min(600, int(max(expect_sec, 0.5) * 12.5 * 2.4) + 64))
+
+
+def _generate(text: str, prompt, seed: int, max_tokens: int = 600):
+    """Один кусок в потоке GPU: float32 24 кГц (non_streaming_mode=True, с защитой max_new_tokens)."""
     _ensure_loaded()
     torch = _g["torch"]
     with torch.inference_mode():
         torch.manual_seed(seed)
         wavs, sr = _g["model"].generate_voice_clone(
-            text=[text], language=["Russian"], voice_clone_prompt=[prompt], non_streaming_mode=True,
+            text=[text], language=["Russian"], voice_clone_prompt=[prompt],
+            non_streaming_mode=True, max_new_tokens=int(max_tokens),
         )
         return np.asarray(wavs[0], dtype=np.float32), sr
 
 
-def _generate_batch(texts: list, prompts: list, seed: int):
+def _generate_batch(texts: list, prompts: list, seed: int, max_tokens: int = 600):
     """Безопасный батч 2-3 реплик одного голоса близкой длины на GPU с автооткатом при OOM."""
     _ensure_loaded()
     torch = _g["torch"]
     n = len(texts)
     if n == 1:
-        w, sr = _generate(texts[0], prompts[0], seed)
+        w, sr = _generate(texts[0], prompts[0], seed, max_tokens=max_tokens)
         return [(w, sr)]
     try:
         with torch.inference_mode():
             torch.manual_seed(seed)
             wavs, sr = _g["model"].generate_voice_clone(
-                text=texts, language=["Russian"] * n, voice_clone_prompt=prompts, non_streaming_mode=True,
+                text=texts, language=["Russian"] * n, voice_clone_prompt=prompts,
+                non_streaming_mode=True, max_new_tokens=int(max_tokens),
             )
             return [(np.asarray(w, dtype=np.float32), sr) for w in wavs]
     except RuntimeError as e:
@@ -412,12 +419,12 @@ def _generate_batch(texts: list, prompts: list, seed: int):
             log(f"batch={n} не влез в VRAM ({e}), очищаю кэш и доделываю по 1 реплике")
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            return [_generate(t, p, seed + idx) for idx, (t, p) in enumerate(zip(texts, prompts))]
+            return [_generate(t, p, seed + idx, max_tokens=max_tokens) for idx, (t, p) in enumerate(zip(texts, prompts))]
         raise
 
 
 def _pack_gpu_batches(todo: list) -> list:
-    """Пакует реплики одного голоса близкой длины в безопасные батчи (bs=3 <=220 зн., bs=2 <=360 зн.)."""
+    """Пакует реплики одного голоса близкой длины в безопасные батчи (bs=3 <=200 зн., bs=2 <=340 зн.)."""
     if len(todo) <= 1:
         return [[jb] for jb in todo]
     by_voice = collections.OrderedDict()
@@ -429,19 +436,18 @@ def _pack_gpu_batches(todo: list) -> list:
         cur = []
         for jb in vjobs:
             clen = len(jb["text"])
-            if clen > 360:
+            if clen > 340:
                 if cur:
                     batches.append(cur)
                     cur = []
                 batches.append([jb])
                 continue
-            limit = 3 if clen <= 220 else 2
             if not cur:
                 cur = [jb]
                 continue
             min_l = max(1, len(cur[0]["text"]))
             max_l = max(len(x["text"]) for x in cur + [jb])
-            eff_limit = 3 if max_l <= 220 else 2
+            eff_limit = 3 if max_l <= 200 else 2
             if len(cur) < eff_limit and (max_l / min_l) <= 1.65:
                 cur.append(jb)
             else:
@@ -476,11 +482,12 @@ def synth_items(items: list) -> list:
             break
         batches = _pack_gpu_batches(todo)
         for bi, batch in enumerate(batches):
+            max_tok = _calc_max_tokens(max(jb["expect"] for jb in batch))
             if len(batch) == 1:
                 jb = batch[0]
                 key = f"{jb['text']}|{rnd}|{jb['seed']}"
                 seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16)
-                results = [on_gpu(_generate, jb["text"], jb["prompt"], seed)]
+                results = [on_gpu(_generate, jb["text"], jb["prompt"], seed, max_tok)]
             else:
                 key = "|".join(f"{jb['text']}:{jb['seed']}" for jb in batch) + f"|{rnd}"
                 seed = int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16)
@@ -489,6 +496,7 @@ def synth_items(items: list) -> list:
                     [jb["text"] for jb in batch],
                     [jb["prompt"] for jb in batch],
                     seed,
+                    max_tok,
                 )
             for jb, (w, sr) in zip(batch, results):
                 jb["tries"] += 1
@@ -535,11 +543,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, code: int, obj) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)

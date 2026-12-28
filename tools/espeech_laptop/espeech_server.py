@@ -644,6 +644,51 @@ log(f"проиндексировано образцов голосов (лени
 
 # ─── Не засыпать, пока идёт озвучка ────────────────────────────────────
 
+_nvml_state = {"inited": False, "lib": None, "handle": None}
+_nvml_lock = threading.Lock()
+
+
+def _gpu_temp_c() -> int:
+    """Читает температуру GPU через системную nvml.dll за <1 мс."""
+    with _nvml_lock:
+        if not _nvml_state["inited"]:
+            _nvml_state["inited"] = True
+            try:
+                lib = ctypes.WinDLL("nvml.dll")
+                if lib.nvmlInit_v2() == 0:
+                    h = ctypes.c_void_p()
+                    if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)) == 0:
+                        _nvml_state["lib"] = lib
+                        _nvml_state["handle"] = h
+            except Exception:
+                pass
+        lib, h = _nvml_state["lib"], _nvml_state["handle"]
+        if lib is None or h is None:
+            return 0
+        try:
+            t = ctypes.c_uint()
+            if lib.nvmlDeviceGetTemperature(h, 0, ctypes.byref(t)) == 0:
+                return int(t.value)
+        except Exception:
+            pass
+        return 0
+
+
+def _thermal_cooldown(crit_c: int = 80, resume_c: int = 74, max_wait_s: int = 60) -> None:
+    """Если GPU прогрелась >= crit_c на F5/RVC, даёт короткую паузу остывания."""
+    temp = _gpu_temp_c()
+    if temp < crit_c:
+        return
+    log(f"термоконтроль ESpeech: GPU {temp} C >= {crit_c} C, пауза остывания до <= {resume_c} C...")
+    t0 = time.time()
+    while (time.time() - t0) < max_wait_s:
+        time.sleep(3.0)
+        temp = _gpu_temp_c()
+        if temp == 0 or temp <= resume_c:
+            break
+    log(f"термоконтроль ESpeech: продолжение (GPU {temp} C)")
+
+
 _last_request = 0.0
 _active_requests = 0
 _active_lock = threading.Lock()
@@ -699,6 +744,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/health"):
             return self._json(200, {"ok": True, "model": REPO, "nfe_step": NFE_STEP, "sample_rate": OUT_SR,
+                                    "gpu_temp_c": _gpu_temp_c(),
                                     "voices": {k: v["hash"] for k, v in _voices.items()}, "stats": _stats,
                                     "rvc": {k: v["rvc"]["model"] for k, v in _voices.items() if v.get("rvc")},
                                     "qwen": dict(qwen_health(), forwarded=_qwen_stats,
@@ -864,6 +910,7 @@ class Handler(BaseHTTPRequestHandler):
                         log(f"Qwen недоступен ({type(e).__name__}: {e}) - пауза попыток на {QWEN_COOLDOWN_SEC} с, озвучка ровно идёт на ESpeech")
                     else:
                         log(f"Qwen не озвучил {name} ({type(e).__name__}: {e}): запасной ESpeech-клон")
+        _thermal_cooldown()
         with GPU:
             v = on_gpu(_ensure_voice_ready, name)
             if not _espeech_on_gpu:

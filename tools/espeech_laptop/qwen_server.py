@@ -88,6 +88,12 @@ LEN_OK = (0.45, 2.2) # допустимое отношение длины реч
 MAX_VOICES = 24      # образцов в памяти (самые давние выпадают)
 IDLE_OFFLOAD_SEC = 300  # через 5 мин простоя выгружаем модель из VRAM (при новом запросе вернётся сама)
 MIN_COMMIT_GB = 4.0     # минимум свободной виртуальной памяти Windows перед загрузкой Qwen (защита от 1455)
+THERMAL_WARM_C = 74     # >= 74 C: снижаем потолок батча до 2 и паузу до 2.0 с
+THERMAL_HOT_C = 78      # >= 78 C: переходим на batch=1 и паузу 4.0 с
+THERMAL_CRIT_C = 81     # >= 81 C: пауза остывания до THERMAL_RESUME_C (запас ~10-15 C до отсечки EC)
+THERMAL_RESUME_C = 74
+THERMAL_MAX_WAIT_S = 90
+BASE_BATCH_PAUSE_S = 0.5
 VOW = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
 os.makedirs(LOGS, exist_ok=True)
 
@@ -423,9 +429,63 @@ def _generate_batch(texts: list, prompts: list, seed: int, max_tokens: int = 600
         raise
 
 
-def _pack_gpu_batches(todo: list) -> list:
-    """Пакует реплики одного голоса близкой длины в безопасные батчи (bs=3 <=200 зн., bs=2 <=340 зн.)."""
-    if len(todo) <= 1:
+_nvml_state = {"inited": False, "lib": None, "handle": None}
+_nvml_lock = threading.Lock()
+
+
+def _gpu_temp_c() -> int:
+    """Читает реальную температуру GPU через системную nvml.dll за <1 мс (0 при недоступности)."""
+    with _nvml_lock:
+        if not _nvml_state["inited"]:
+            _nvml_state["inited"] = True
+            try:
+                lib = ctypes.WinDLL("nvml.dll")
+                if lib.nvmlInit_v2() == 0:
+                    h = ctypes.c_void_p()
+                    if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)) == 0:
+                        _nvml_state["lib"] = lib
+                        _nvml_state["handle"] = h
+            except Exception:
+                pass
+        lib, h = _nvml_state["lib"], _nvml_state["handle"]
+        if lib is None or h is None:
+            return 0
+        try:
+            t = ctypes.c_uint()
+            if lib.nvmlDeviceGetTemperature(h, 0, ctypes.byref(t)) == 0:
+                return int(t.value)
+        except Exception:
+            pass
+        return 0
+
+
+def _thermal_policy() -> tuple:
+    """Термо-круиз-контроль GPU: при >= 81 C ждёт остывания до <= 74 C. Возвращает (max_batch, pause_s, temp_c)."""
+    temp = _gpu_temp_c()
+    if temp >= THERMAL_CRIT_C:
+        log(f"термоконтроль: GPU {temp} C >= {THERMAL_CRIT_C} C, пауза остывания до <= {THERMAL_RESUME_C} C...")
+        try:
+            on_gpu(_release)
+        except Exception:
+            pass
+        t0 = time.time()
+        while (time.time() - t0) < THERMAL_MAX_WAIT_S:
+            time.sleep(3.0)
+            temp = _gpu_temp_c()
+            if temp == 0 or temp <= THERMAL_RESUME_C:
+                break
+        log(f"термоконтроль: пауза завершена за {time.time() - t0:.0f} с, GPU {temp} C")
+    if temp >= THERMAL_HOT_C:
+        return 1, 4.0, temp
+    if temp >= THERMAL_WARM_C:
+        return 2, 2.0, temp
+    return 3, BASE_BATCH_PAUSE_S, temp
+
+
+def _pack_gpu_batches(todo: list, max_batch: int = 3) -> list:
+    """Пакует реплики одного голоса близкой длины в безопасные батчи (с учётом max_batch от термоконтроля)."""
+    max_batch = max(1, min(3, int(max_batch)))
+    if len(todo) <= 1 or max_batch <= 1:
         return [[jb] for jb in todo]
     by_voice = collections.OrderedDict()
     for jb in todo:
@@ -447,7 +507,7 @@ def _pack_gpu_batches(todo: list) -> list:
                 continue
             min_l = max(1, len(cur[0]["text"]))
             max_l = max(len(x["text"]) for x in cur + [jb])
-            eff_limit = 3 if max_l <= 200 else 2
+            eff_limit = min(max_batch, 3 if max_l <= 200 else 2)
             if len(cur) < eff_limit and (max_l / min_l) <= 1.65:
                 cur.append(jb)
             else:
@@ -477,11 +537,17 @@ def synth_items(items: list) -> list:
                          "expect": max(0.4, syllables(ch) / v["rate"]), "seed": int(it.get("seed") or 0),
                          "best": None, "score": None, "tries": 0})
     todo = list(jobs)
+    last_pause_s = BASE_BATCH_PAUSE_S
     for rnd in range(TRIES):
         if not todo:
             break
-        batches = _pack_gpu_batches(todo)
+        max_b, pause_s, _ = _thermal_policy()
+        last_pause_s = pause_s
+        batches = _pack_gpu_batches(todo, max_batch=max_b)
         for bi, batch in enumerate(batches):
+            if bi > 0:
+                _, pause_s, _ = _thermal_policy()
+                last_pause_s = pause_s
             max_tok = _calc_max_tokens(max(jb["expect"] for jb in batch))
             if len(batch) == 1:
                 jb = batch[0]
@@ -506,9 +572,10 @@ def synth_items(items: list) -> list:
                     jb["best"], jb["score"], jb["ratio"], jb["sr"] = w, score, ratio, sr
             del results
             if bi + 1 < len(batches):
-                time.sleep(0.12)  # уступаем квант DWM Windows между батчами
+                time.sleep(pause_s)  # пауза охлаждения и уступка кванта DWM Windows между батчами
         todo = [jb for jb in todo if not (LEN_OK[0] <= jb["ratio"] <= LEN_OK[1])]
     _state["vram"] = on_gpu(_release)
+    _state["pause_s"] = last_pause_s
     out = []
     for i in range(len(items)):
         parts = sorted((jb for jb in jobs if jb["i"] == i), key=lambda jb: jb["j"])
@@ -561,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
             with _voices_lock:
                 voices = {k: v["hash"] for k, v in _voices.items()}
             return self._json(200, {"ok": True, "model": REPO, "revision": REVISION, "sample_rate": OUT_SR,
-                                    "loaded": _g.get("model") is not None,
+                                    "loaded": _g.get("model") is not None, "gpu_temp_c": _gpu_temp_c(),
                                     "voices": voices, "stats": _stats, "vram_mib": _state["vram"]})
         self._json(404, {"error": "нет такого адреса"})
 
@@ -603,8 +670,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"missing": missing})
         t1 = time.time()
         res = synth_items(items)
-        time.sleep(0.12)  # короткая пауза для композитора Windows DWM/браузера
         took = time.time() - t1
+        pause_after = float(_state.get("pause_s") or BASE_BATCH_PAUSE_S)
+        time.sleep(pause_after)  # пауза охлаждения и уступка кванта DWM Windows
         out, audio = [], 0.0
         for it, r in zip(items, res):
             sec = len(r["x"]) / OUT_SR
@@ -620,7 +688,9 @@ class Handler(BaseHTTPRequestHandler):
             _stats["retries"] += sum(r["tries"] - 1 for r in res)
             _stats["suspect"] += sum(bool(r["suspect"]) for r in res)
         voices = ",".join(sorted({it["voice"] for it in items}))
-        log(f"{len(items)} реплик ({voices}): {audio:.1f} с звука за {took:.1f} с, x{took / max(audio, 0.01):.2f}")
+        temp_now = _gpu_temp_c()
+        t_str = f", t={temp_now}C" if temp_now else ""
+        log(f"{len(items)} реплик ({voices}): {audio:.1f} с звука за {took:.1f} с, x{took / max(audio, 0.01):.2f}{t_str}")
         self._json(200, {"items": out})
 
 

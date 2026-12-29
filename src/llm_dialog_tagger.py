@@ -40,7 +40,10 @@ SYSTEM_PROMPT = (
     "Правила:\n"
     "1. Если это уже известный персонаж, пиши его имя точно как в списке известных персонажей "
     "(учитывай уменьшительные формы, имя-отчество, фамилии, прозвища, титулы, должности: «Иван Петрович», "
-    "«Петрович», «Ваня» и «старик», если речь о нём, это один персонаж).\n"
+    "«Петрович», «Ваня» и «старик», если речь о нём, это один персонаж). "
+    "Не записывай общие слова-эпитеты («воин», «легионер», «солдат», «человек», «мужчина», «женщина», "
+    "«старик», «примарх», «офицер», «командир») в aliases персонажей. Внутри диалога двух героев не меняй "
+    "говорящего на другого персонажа из-за ремарки «сказал воин» или «отозвался легионер»: это тот же собеседник.\n"
     "2. Новому персонажу дай короткое каноническое имя, как его чаще называет автор (имя, прозвище "
     "или роль: «Мать», «Старик», «Кондуктор»), и добавь его в characters с полом и вариантами имени. "
     "Пол определяй по тексту: окончания глаголов (сказала, подумала), местоимения она/он, имя.\n"
@@ -76,6 +79,17 @@ SYSTEM_PROMPT = (
 )
 
 PRONOUNS = {"я", "ты", "он", "она", "оно", "мы", "вы", "они", "мне", "меня", "его", "её", "ее", "ему", "ей"}
+
+# Общие родовые эпитеты, которыми автор называет разных персонажей одной книги:
+# их нельзя закреплять глобальным алиасом за одним героем и нельзя перезаписывать ими именного говорящего.
+GENERIC_EPITHETS = {
+    "воин", "воитель", "легионер", "солдат", "боец", "десантник", "космодесантник", "астартес",
+    "примарх", "офицер", "командир", "капитан", "лейтенант", "сержант", "пилот", "гвардеец",
+    "страж", "охранник", "человек", "мужчина", "женщина", "парень", "девушка", "юноша",
+    "старик", "старуха", "мальчик", "девочка", "брат", "сестра", "друг", "товарищ", "спутник",
+    "враг", "незнакомец", "незнакомка", "некто", "чужак", "путник", "маг", "псайкер", "колдун",
+    "ведьма", "жрец", "рыцарь", "магистр", "мастер", "хранитель", "лорд", "голос", "фигура",
+}
 
 
 # ─── Клиент llama-server ────────────────────────────────────────────────
@@ -177,6 +191,7 @@ class Roster:
     def __init__(self, book_aliases: Optional[Dict[str, str]] = None, series_chars: Optional[Dict[str, Dict]] = None):
         self.chars: Dict[str, Dict] = {}
         self.alias: Dict[str, str] = {}
+        self.ambiguous_aliases: set = set()
         # Персонажи серии: те же имена и пол, что в прошлых книгах (голоса раздаст casting)
         for canon, c in (series_chars or {}).items():
             info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0, "series_lines": 0})
@@ -184,14 +199,28 @@ class Roster:
                 info["gender"] = c["gender"]
             info["series_lines"] = c.get("lines", 0)
             for a in c.get("aliases", []):
-                if _key(a) not in PRONOUNS:
-                    info["aliases"].add(a)
-                    self.alias.setdefault(_key(a), canon)
+                self._bind_alias(a, canon, info)
+
         # Персонажи из файла алиасов книги сразу известны модели под каноническими именами
         for variant, canon in (book_aliases or {}).items():
             self.alias[_key(variant)] = canon
             info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0, "series_lines": 0})
             info["aliases"].add(variant)
+
+    def _bind_alias(self, alias_text: str, canon: str, info: Dict) -> None:
+        a = str(alias_text or "").strip()
+        ka = _key(a)
+        if not a or ka == _key(canon) or ka in NARRATOR_WORDS | UNKNOWN_WORDS | PRONOUNS | GENERIC_EPITHETS:
+            return
+        info["aliases"].add(a)
+        if ka in self.ambiguous_aliases:
+            return
+        prev = self.alias.get(ka)
+        if prev is not None and prev != canon:
+            del self.alias[ka]
+            self.ambiguous_aliases.add(ka)
+        else:
+            self.alias[ka] = canon
 
     def _by_tokens(self, name: str) -> Optional[str]:
         """«Азек Ариман» = «Ариман», «Брат Ктесиас» = «Ктесиас»: общее имя собственное."""
@@ -276,15 +305,11 @@ class Roster:
         info = self.chars.setdefault(canon, {"gender": None, "aliases": set(), "lines": 0, "series_lines": 0})
         if gender in ("male", "female") and not info["gender"]:
             info["gender"] = gender
-        if _key(name) != _key(canon) and _key(name) not in PRONOUNS:
-            info["aliases"].add(name.strip())
-            self.alias.setdefault(_key(name), canon)
+        if _key(name) != _key(canon):
+            self._bind_alias(name, canon, info)
         for a in aliases or []:
-            a = str(a).strip()
-            # «я», «он» не варианты имени: в другой книге серии «я» может быть другим героем
-            if a and _key(a) != _key(canon) and _key(a) not in NARRATOR_WORDS | UNKNOWN_WORDS | PRONOUNS:
-                info["aliases"].add(a)
-                self.alias.setdefault(_key(a), canon)
+            # «я», «он» и общие эпитеты («воин», «легионер») не могут быть глобальными алиасами
+            self._bind_alias(a, canon, info)
 
     def drop_vocatives(self, canon: str, text: str) -> List[str]:
         """
@@ -394,6 +419,8 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
         # Подлежащее: имя («Манилов», «Азек Ариман»), «я» или роль из состава книги («городовой»)
         # Подлежащее среди первых слов после глагола, до знака препинания («думает вслух городовой»)
         head = re.split(r"[,.!?…:;—–(]", rt[verb.end():], maxsplit=1)[0].split()[:3]
+        cur_spk = e.get("speaker")
+        has_known_spk = bool(cur_spk) and cur_spk not in (UNKNOWN_SPEAKER, UNKNOWN_FEMALE, UNKNOWN_SECOND)
         canon = None
         for k, word in enumerate(head):
             if word == "я":
@@ -402,10 +429,15 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
                 pair = " ".join(head[k:k + 2])
                 canon = roster.resolve(pair) if len(head) > k + 1 and head[k + 1][:1].isupper() else None
                 if canon not in roster.chars:
+                    kw = _key(word)
+                    # Общие родовые слова («воин», «легионер», «солдат») и спорные алиасы не смеют
+                    # перезаписывать уже назначенного персонажа в ремарках вроде «сказал воин»
+                    if has_known_spk and (kw in GENERIC_EPITHETS or kw in roster.ambiguous_aliases):
+                        continue
                     canon = roster.resolve(word[:1].upper() + word[1:])
             if canon in roster.chars:
                 break
-        if canon not in roster.chars or canon == e.get("speaker"):
+        if canon not in roster.chars or canon == cur_spk:
             continue
         e["speaker"] = canon
         e["gender"] = roster.chars[canon]["gender"] or e.get("gender")
@@ -713,6 +745,120 @@ def fix_alternation(script: List[Dict]) -> List[Tuple[int, str, str]]:
     return changes
 
 
+_NEW_SPEAKER_HINT_RE = re.compile(
+    r"вокс|раци|связ[ьи]|передач|чужим голосом|кто-то|вош[её]л|вошла|подош[её]л|подошла|"
+    r"открыл[аи]?\s+дверь|выкрикнул\w*\s+из|послышался\s+голос",
+    re.IGNORECASE,
+)
+
+
+def _speaker_mentioned(spk: str, text: str, roster: Optional["Roster"]) -> bool:
+    if not text or not spk:
+        return False
+    if roster is not None and spk in roster.present(text):
+        return True
+    low = _key(text)
+    for tok in spk.split():
+        kt = _key(tok)
+        if kt in GENERIC_EPITHETS or len(kt) < 4:
+            continue
+        stem = kt[:-1] if len(kt) > 5 else kt
+        if _is_proper(tok) and re.search(rf"(?<!\w){re.escape(stem)}", low):
+            return True
+    return False
+
+
+def stabilize_two_party_scenes(script: List[Dict], roster: Optional["Roster"] = None) -> List[Tuple[int, str, str]]:
+    """Сглаживает случайные 1-2-абзацные перескоки говорящего C внутри непрерывного диалога пары A <-> B.
+    Пример: в прологе Магнус и Легионер чередуются 20 реплик подряд, и в середине на 1-2 реплики без
+    упоминания нового имени вклинивается третий персонаж (из-за ремарки «отозвался легионер»)."""
+    ps = _paragraphs(script)
+    changes: List[Tuple[int, str, str]] = []
+    skip = {"Все", None, ""}
+
+    # Разбиваем абзацы на сцены по заголовкам глав и scene_start
+    scenes: List[List[int]] = []
+    cur_scene: List[int] = []
+    for idx, p in enumerate(ps):
+        if p["kind"] == "break":
+            if cur_scene:
+                scenes.append(cur_scene)
+                cur_scene = []
+            continue
+        if p["kind"] == "dlg":
+            cur_scene.append(idx)
+    if cur_scene:
+        scenes.append(cur_scene)
+
+    def _gender_of(name: str) -> Optional[str]:
+        if roster is not None and name in roster.chars and roster.chars[name].get("gender"):
+            return roster.chars[name]["gender"]
+        for e in script:
+            if e.get("type") == "dialogue" and e.get("speaker") == name and e.get("gender"):
+                return e["gender"]
+        return None
+
+    for dlg_idxs in scenes:
+        if len(dlg_idxs) < 5:
+            continue
+        counts: Dict[str, int] = {}
+        for p_idx in dlg_idxs:
+            s = ps[p_idx]["spk"]
+            if s not in skip:
+                counts[s] = counts.get(s, 0) + 1
+        pos = 2
+        while pos <= len(dlg_idxs) - 3:
+            c_spk = ps[dlg_idxs[pos]]["spk"]
+            if c_spk in skip:
+                pos += 1
+                continue
+            end_pos = pos
+            while end_pos + 1 < len(dlg_idxs) - 2 and ps[dlg_idxs[end_pos + 1]]["spk"] == c_spk:
+                end_pos += 1
+            run_len = end_pos - pos + 1
+            if run_len > 2:
+                pos = end_pos + 1
+                continue
+            prev1 = ps[dlg_idxs[pos - 1]]["spk"]
+            prev2 = ps[dlg_idxs[pos - 2]]["spk"]
+            next1 = ps[dlg_idxs[end_pos + 1]]["spk"]
+            next2 = ps[dlg_idxs[end_pos + 2]]["spk"]
+            # Жёсткий паттерн: B -> A -> C (1..2) -> A -> B, где A != B и B уже закреплён в сцене
+            if (
+                prev1 == next1
+                and prev2 == next2
+                and prev1 not in skip
+                and prev2 not in skip
+                and prev1 != prev2
+                and c_spk not in (prev1, prev2)
+                and counts.get(prev2, 0) >= 2
+            ):
+                b_spk = prev2
+                g_b, g_c = _gender_of(b_spk), _gender_of(c_spk)
+                if g_b and g_c and g_b != g_c:
+                    pos = end_pos + 1
+                    continue
+                lo_line = max(0, ps[dlg_idxs[pos]]["lines"][0] - 2)
+                hi_line = min(len(script), ps[dlg_idxs[end_pos]]["lines"][-1] + 3)
+                narr_ctx = " ".join(
+                    script[k].get("text", "")
+                    for k in range(lo_line, hi_line)
+                    if script[k].get("type") != "dialogue"
+                )
+                if not _speaker_mentioned(c_spk, narr_ctx, roster) and not _NEW_SPEAKER_HINT_RE.search(narr_ctx):
+                    for q in range(pos, end_pos + 1):
+                        p_obj = ps[dlg_idxs[q]]
+                        for li in p_obj["lines"]:
+                            script[li]["speaker"] = b_spk
+                            if g_b:
+                                script[li]["gender"] = g_b
+                        p_obj["spk"] = b_spk
+                        changes.append((p_obj["lines"][0], c_spk, b_spk))
+                    counts[b_spk] = counts.get(b_spk, 0) + run_len
+            pos = end_pos + 1
+    return changes
+
+
 def refine_dialogues(
     script: List[Dict],
     mode: str = "hybrid",
@@ -875,6 +1021,9 @@ def refine_dialogues(
         alt = fix_alternation(script)
         if alt:
             report(f"  [LLM] Реплики без ремарок переставлены по чередованию: {len(alt)}")
+        stab = stabilize_two_party_scenes(script, roster)
+        if stab:
+            report(f"  [LLM] Сглажены случайные перескоки говорящего в диалоге двоих: {len(stab)}")
     unknown_genders(script)
 
     # Пол, который модель так и не назвала: берём из разметки реплик (эвристика по глаголам)

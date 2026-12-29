@@ -97,7 +97,7 @@ _EN_WORDS = {
     "smartphone": "смартф+он", "laptop": "л+эптоп", "computer": "комп+ьютер", "steam": "стим",
     "playstation": "плейст+ейшн", "xbox": "иксб+окс", "amazon": "ам+азон", "netflix": "н+етфликс",
     # Warhammer и книги владельца
-    "warhammer": "в+архаммер", "workshop": "в+оркшоп", "games": "геймс", "game": "гейм", "black": "блэк",
+    "warhammer": "варх+аммер", "workshop": "в+оркшоп", "games": "геймс", "game": "гейм", "black": "блэк",
     "throne": "трон", "agent": "+эйджент", "players": "пл+ейерс", "fate": "фейт", "scribe": "скрайб",
     "blood": "блад", "lies": "лайз", "truth": "трут", "dreams": "дримс", "ashes": "+эшес", "oaths": "оутс",
     "undying": "анд+айинг", "ahriman": "арим+ан", "john": "джон", "french": "френч", "group": "груп",

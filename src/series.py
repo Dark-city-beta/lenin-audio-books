@@ -126,10 +126,10 @@ def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = No
         for e in script:
             if e.get("type") == "dialogue" and e.get("speaker") and e.get("speaker") != "narrator":
                 counts[e["speaker"]] = counts.get(e["speaker"], 0) + 1
-        from src.llm_dialog_tagger import _is_proper
+        from src.llm_dialog_tagger import GENERIC_EPITHETS, _is_proper, _key
         for spk, n in counts.items():
-            # «Собеседник» (неизвестный) и «Я» (рассказчик от первого лица) в каждой книге свои
-            if spk in ("Собеседник", "Собеседница", "Второй собеседник", "Я", "Все"):
+            # «Собеседник», «Я» и общие ролевые имена («Легионер», «Воин», «Солдат») в каждой книге свои
+            if spk in ("Собеседник", "Собеседница", "Второй собеседник", "Я", "Все") or _key(spk) in GENERIC_EPITHETS:
                 continue
             entry = next((e for e in script if e.get("type") == "dialogue" and e.get("speaker") == spk), {})
             c = chars.get(spk)
@@ -168,7 +168,12 @@ def update(name: str, book: str, script: List[Dict], roster: Optional[Dict] = No
 
 def set_voice(name: str, character: str, voice: str) -> bool:
     """Ручная смена голоса персонажа: запоминаем для всей серии."""
-    if not name or not character or character in ("narrator", "Рассказчик", "Собеседник", "Собеседница", "Второй собеседник"):
+    from src.llm_dialog_tagger import GENERIC_EPITHETS, _key
+    if (
+        not name or not character
+        or character in ("narrator", "Рассказчик", "Собеседник", "Собеседница", "Второй собеседник", "Я", "Все")
+        or _key(character) in GENERIC_EPITHETS
+    ):
         return False
     with _locked(name):
         data = load(name)

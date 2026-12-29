@@ -158,11 +158,39 @@ def test_stabilize_two_party_scenes() -> None:
           f"реплика другого пола сохранена (changes={ch4})")
 
 
+def test_series_skips_generic_roles() -> None:
+    print("5. series.update() и set_voice() не сохраняют общие ролевые имена (Легионер/Воин/Солдат)")
+    import shutil, tempfile
+    from src import series
+    tmp = tempfile.mkdtemp(prefix="lenin_t0910_ser_")
+    orig_dir = series.SERIES_DIR
+    try:
+        series.SERIES_DIR = tmp
+        sc = [
+            {"type": "dialogue", "speaker": "Азек Ариман", "gender": "male", "voice": "usr_rs021_uverennyy", "text": "Вперед."},
+            {"type": "dialogue", "speaker": "Император", "gender": "male", "voice": "wh40k_emperor", "text": "Слушай."},
+            {"type": "dialogue", "speaker": "Легионер", "gender": "male", "voice": "usr_rs001_brutal", "text": "Есть!"},
+            {"type": "dialogue", "speaker": "Воин", "gender": "male", "voice": "usr_rs001_brutal", "text": "Да."},
+        ]
+        series.update("ТестСерия", "book1.fb2", sc)
+        saved = series.load("ТестСерия")["characters"]
+        check("Азек Ариман" in saved and "Император" in saved,
+              f"именные герои сохранены в серию: {sorted(saved.keys())}")
+        check("Легионер" not in saved and "Воин" not in saved,
+              f"общие роли Легионер/Воин не попали в серию: {sorted(saved.keys())}")
+        check(series.set_voice("ТестСерия", "Легионер", "wtc_geralt") is False,
+              "set_voice отклоняет общую роль Легионер")
+    finally:
+        series.SERIES_DIR = orig_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_warhammer_stress()
     test_roster_generic_and_ambiguous_aliases()
     test_explicit_speakers_no_theft()
     test_stabilize_two_party_scenes()
+    test_series_skips_generic_roles()
     print(f"\nИтого: {ok_count} OK, {len(errors)} FAIL")
     if errors:
         print("ОШИБКИ:", errors)

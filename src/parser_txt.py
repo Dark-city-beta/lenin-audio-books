@@ -393,11 +393,49 @@ def _remark_then_speech(text: str):
             for i, t in enumerate(toks) if t.strip()]
 
 
+_ptxt_morph = []
+
+
+def _is_verb_token(word: str) -> bool:
+    w = re.sub(r"[^а-яёА-ЯЁ]", "", word or "").lower()
+    if len(w) < 2:
+        return False
+    if not _ptxt_morph:
+        try:
+            import pymorphy3
+            _ptxt_morph.append(pymorphy3.MorphAnalyzer())
+        except Exception:
+            _ptxt_morph.append(None)
+    m = _ptxt_morph[0]
+    if m is None:
+        return False
+    ps = m.parse(w)
+    return bool(ps) and (ps[0].tag.POS in ("VERB", "GRND") or any(p.tag.POS == "VERB" and p.score >= 0.35 for p in ps[:2]))
+
+
+def _action_remark_match(text: str) -> bool:
+    m = _ACTION_REMARK.match(text)
+    if not m:
+        return False
+    # Защита от ложных срабатываний на существительных на -ла/-ли («куски металла»)
+    last_w = m.group(0).split()[-1]
+    return _is_verb_token(last_w)
+
+
 def _looks_like_remark(tok: str) -> bool:
     t = tok.strip()
     if not t or len(t) > 180 or any(ch in t for ch in ("?", "!", "\u2026")):
         return False
-    return bool(_SPEECH_VERB_RE.search(t[:100]) or _ACTION_REMARK.match(t))
+    if _SPEECH_VERB_RE.search(t[:100]) or _action_remark_match(t):
+        return True
+    # Настоящая ремарка после запятой-тире часто начинается с редкого глагола («смирился Ариман», «окончил Магнус», «заявил он»)
+    ws = t.split()[:3]
+    if ws and ws[0][:1].islower():
+        if _is_verb_token(ws[0]):
+            return True
+        if len(ws) >= 2 and ws[1][:1].islower() and _is_verb_token(ws[1]):
+            return True
+    return False
 
 
 def _collapse_false_remarks(tokens: List[str]) -> List[str]:
@@ -609,11 +647,15 @@ def _is_inline_dialogue(before: str, speech: str, after: str) -> bool:
         return False
 
     if before.rstrip().endswith(":"):
+        # После двоеточия одиночное строчное слово в кавычках внутри фразы («просто: «думы» людей...») - не реплика
+        if len(inner.split()) == 1 and inner[0].islower() and not re.search(r"[!?\u2026]", inner) and re.match(r"^\s*[а-яё]", after):
+            return False
         return True
     after_remark_early = bool(
         after and (
             re.match(r"^\s*,\s*[\u2014\u2013-]\s+", after)
-            or (after[0] in (",", ".", "\u2014", "\u2013", "-") and _SPEECH_VERB_RE.search(after[:120]))
+            or (after[0] in (",", "\u2014", "\u2013", "-") and _SPEECH_VERB_RE.search(after[:80]))
+            or (after[0] == "." and re.match(r"^\.\s+[а-яё]", after) and _SPEECH_VERB_RE.search(after[:80]))
         )
     )
     # Одиночное слово в кавычках без !/?/... и без ремарки после («думы», «Носорога», «Претор») - термин или название

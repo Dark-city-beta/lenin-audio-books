@@ -121,10 +121,12 @@ def fx_demonl1(x):  # лёгкий демон поверх голоса Qwen: ч
 def fx_magos3b(x):  # робот чуть заметнее: интонация на три четверти ровная, лёгкое гудение 60 Гц
     return fx_magos(ring(flatten(x, 0.75), 60, 0.12))
 
-def fx_psy3b(x):  # «мысль приходит раньше слов»: обратный отзвук нарастает перед каждой фразой
-    pre = reverb(x[::-1].copy(), 2.0, 1.0, 0, 5000, 32)[::-1]
+def fx_psy3b(x):  # «мысль приходит раньше слов»: обратный отзвук нарастает перед фразой (срез гула <160 Гц)
+    pre = reverb(x[::-1].copy(), 1.6, 1.0, 0, 4800, 32)[::-1]
+    pre = sos_filter(pre, "highpass", 160, 2)
     dry = np.concatenate([np.zeros(len(pre) - len(x)), x])
-    return reverb(mix((1.0, dry), (0.35, pre)), 0.8, 0.1, 10, 6000, 33)
+    out = reverb(mix((1.0, dry), (0.24, pre)), 0.7, 0.08, 10, 5600, 33)
+    return sos_filter(out, "highpass", 85, 2)
 
 def fx_titan3b(x):  # рация погромче и пониже: тот же вокс, голос на полтона ниже, плотнее низ
     return fx_vox(biquad(sat(semis(x, -1.5, 0.95), 1.6), "low", 300, 4))

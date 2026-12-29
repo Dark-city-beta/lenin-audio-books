@@ -128,11 +128,21 @@ def _unload_rvc():
     if VC is None:
         return False
     import torch
-    changed = bool(VC.net_g is not None or VC.hubert_model is not None or VC.loaded_model)
+    changed = bool(
+        VC.net_g is not None
+        or VC.vc is not None
+        or VC.hubert_model is not None
+        or VC.loaded_model
+        or getattr(VC, "loaded_model_key", None) is not None
+    )
     VC.net_g = None
     VC.vc = None
+    VC.cpt = None
     VC.hubert_model = None
+    VC.last_embedder_model = None
     VC.loaded_model = None
+    VC.loaded_model_key = None
+    VC.model_path = None
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -179,6 +189,8 @@ def convert(name: str, x: np.ndarray, sr: int, pitch: int, index_rate: float, pr
         for attempt in range(2):
             try:
                 vc_inst = _get_vc()
+                if vc_inst.vc is None or vc_inst.net_g is None:
+                    vc_inst.loaded_model_key = None
                 vc_inst.get_vc(pth, 0)
                 if not vc_inst.hubert_model:
                     vc_inst.load_hubert("contentvec")

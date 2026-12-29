@@ -396,9 +396,9 @@ class TTSEngine:
             filepath = os.path.join(parts_dir, f"part_{part_id:05d}.wav")
             # Заголовок «IV. Название» читается как «Глава четвёртая. Название», в оглавлении остаётся как есть
             head = spoken_heading(text, bare=numbered_heads) if entry["type"] == "chapter_title" else text
-            if entry["type"] == "chapter_title":  # Silero ставит «глав+а» (как «глава́ семьи»): «Гл+ава первая»
-                head = _HEAD_GLAVA.sub(lambda m: m.group(1) + m.group(2)[:2] + "+" + m.group(2)[2:], head)
             cleaned_text = clean_for_tts(head, keep_ellipsis=self.synth == "espeech")
+            if entry["type"] == "chapter_title":  # Silero ставит «глав+а» (как «глава́ семьи»): «Гл+ава первая»
+                cleaned_text = _HEAD_GLAVA.sub(lambda m: m.group(1) + m.group(2)[:2] + "+" + m.group(2)[2:], cleaned_text)
 
             if not cleaned_text or len(cleaned_text) < 2:
                 print(f"  [{i+1}/{total}] ПРОПУСК (пустой текст): \"{text[:50]}\"", flush=True)
@@ -499,19 +499,40 @@ class TTSEngine:
                 "scene_start": t["scene_start"], "mood": t["mood"],
             }
 
+        failed_tasks: List[Tuple[int, Exception]] = []
+        self.last_errors = 0
+
+        def _call_render(t: Dict):
+            is_t = t["entry_type"] == "chapter_title"
+            if "render_line" in self.__dict__:
+                return self.render_line(t["cleaned_text"], t["voice"])
+            return self.render_line(t["cleaned_text"], t["voice"], is_title=is_t)
+
         def _run_single(tidx: int, already_reported: bool = False) -> None:
             t = tasks[tidx]
             if not already_reported:
                 _report_step(t)
-            try:
-                is_t = t["entry_type"] == "chapter_title"
-                if "render_line" in self.__dict__:
-                    cache_file, used_voice, from_cache = self.render_line(t["cleaned_text"], t["voice"])
-                else:
-                    cache_file, used_voice, from_cache = self.render_line(t["cleaned_text"], t["voice"], is_title=is_t)
-                _finalize_file(tidx, cache_file, used_voice, from_cache)
-            except Exception as e:
-                _record_error(tidx, e)
+            max_retries = max(0, int(getattr(config, "LINE_RETRY_COUNT", 2)))
+            real_remote = self.synth == "espeech" and "render_line" not in self.__dict__
+            last_exc: Optional[Exception] = None
+            for attempt in range(max_retries + 1):
+                try:
+                    cache_file, used_voice, from_cache = _call_render(t)
+                    _finalize_file(tidx, cache_file, used_voice, from_cache)
+                    return
+                except Exception as e:
+                    if isinstance(e, ESpeechUnavailable):
+                        raise
+                    last_exc = e
+                    if attempt < max_retries:
+                        print(
+                            f"  [TTS] Временный сбой part_{t['part_id']} "
+                            f"(попытка {attempt + 1}/{max_retries + 1}): {e} - повторяю...",
+                            flush=True,
+                        )
+                        if real_remote:
+                            time.sleep(min(2.0 * (attempt + 1), 4.0))
+            failed_tasks.append((tidx, last_exc))
 
         def _fmt_probs_short(probs):
             return "; ".join(
@@ -581,7 +602,9 @@ class TTSEngine:
                                 pass
                         _finalize_file(tidx, cache_file, voice, False)
                     except Exception as e:
-                        _record_error(tidx, e)
+                        if isinstance(e, ESpeechUnavailable):
+                            raise
+                        failed_tasks.append((tidx, e))
 
             for ui, (ukind, uidxs) in enumerate(units):
                 if ukind == "single":
@@ -646,12 +669,40 @@ class TTSEngine:
                                     pass
                         _finalize_file(tidx, cache_file, voice, False)
                     except Exception as e:
-                        _record_error(tidx, e)
+                        if isinstance(e, ESpeechUnavailable):
+                            raise
+                        failed_tasks.append((tidx, e))
 
                 if prefetched is None:
                     _drain_retries()
             _drain_retries()
 
+        # Финальный проход доозвучки по всем репликам, которые упали с временной ошибкой
+        if failed_tasks:
+            seen_failed = set()
+            retry_items = []
+            for tidx, exc in failed_tasks:
+                if tidx not in seen_failed and generated_slots[tidx] is None:
+                    seen_failed.add(tidx)
+                    retry_items.append((tidx, exc))
+            if retry_items:
+                real_remote = self.synth == "espeech" and "render_line" not in self.__dict__
+                print(
+                    f"\n[TTS 0.4] Финальный проход доозвучки: {len(retry_items)} реплик после временных сбоев...",
+                    flush=True,
+                )
+                for tidx, _prev_exc in retry_items:
+                    t = tasks[tidx]
+                    if real_remote:
+                        time.sleep(2.0)
+                    try:
+                        cache_file, used_voice, from_cache = _call_render(t)
+                        _finalize_file(tidx, cache_file, used_voice, from_cache)
+                        print(f"  [TTS] Доозвучено part_{t['part_id']} успешно", flush=True)
+                    except Exception as e:
+                        _record_error(tidx, e)
+
+        self.last_errors = errors
         generated_files = [g for g in generated_slots if g is not None]
 
         if guard:

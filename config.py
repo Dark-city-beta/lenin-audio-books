@@ -6,7 +6,7 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 AUDIO_CACHE_MAX_GB = 30.0
 AUDIO_CACHE_MAX_DAYS = 60
 PROJECT_TITLE = "Lenin Audio Books"
@@ -855,7 +855,9 @@ QWEN_BOOK_TIMBRE_MIN = 0.57      # мин. сходство ECAPA реплики
 QWEN_BOOK_ANCHOR_MIN_SEC = 3.5   # якорь книги ставим только с нормального абзаца >= 3.5 с (не с заголовка)
 QWEN_CHUNK_PAUSE_S = 0.35        # пауза между кусками длинного абзаца Qwen, с
 QWEN_TIMBRE_MIN_SEC = 1.5        # короче 1.5 с тембр ECAPA не оцениваем
-QWEN_CHECK_TRIES = 2             # дополнительных дублей (макс. 3 попытки вместо 4)
+QWEN_CHECK_TRIES = 2
+# Автоповторы реплики при разовом сбое сервера (HTTP 500/OOM) до вставки тишины
+LINE_RETRY_COUNT = 2             # дополнительных дублей (макс. 3 попытки вместо 4)
 QWEN_BATCH_MAX = 3               # безопасный GPU-батч для реплик одного голоса <= 220 зн. (2 для 221-360 зн.)
 QWEN_BATCH_MAX_CHARS_B3 = 200
 JOB_LOGS_MAX_KEEP = 30           # сколько последних логов data/logs/job_*.log хранить

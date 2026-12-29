@@ -1111,6 +1111,9 @@ def import_book(src_path: str, input_dir: str, output_dir: str, display_name: Op
     Готовит книгу к работе. src_path: файл, как его прислали. display_name: исходное имя файла.
     Возвращает {"path": путь к .fb2/.txt в input_dir, "format": исходный формат, "notes": [...]}.
     """
+    os.makedirs(input_dir, exist_ok=True)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
     name = display_name or os.path.basename(src_path)
     with open(src_path, "rb") as f:
         data = f.read()

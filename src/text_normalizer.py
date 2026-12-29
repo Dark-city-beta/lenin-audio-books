@@ -63,18 +63,18 @@ for _w in "в во на за через про под по".split():
 _MONTHS_GEN = ("января февраля марта апреля мая июня июля августа сентября "
                "октября ноября декабря").split()
 
-_PREV_WORD_RE = re.compile(r"([А-Яа-яЁё]+)\.?[  ]+$")
-_NEXT_WORD_RE = re.compile(r"[  ]+([А-Яа-яЁё]+)")
+_PREV_WORD_RE = re.compile(r"([А-Яа-яЁё+]+)\.?[  ]+$")
+_NEXT_WORD_RE = re.compile(r"[  ]+([А-Яа-яЁё+]+)")
 
 
 def _prev_word(s: str, pos: int) -> str:
     m = _PREV_WORD_RE.search(s[max(0, pos - 30):pos])
-    return m.group(1) if m else ""
+    return m.group(1).replace("+", "") if m else ""
 
 
 def _next_word(s: str, pos: int) -> str:
     m = _NEXT_WORD_RE.match(s, pos)
-    return m.group(1) if m else ""
+    return m.group(1).replace("+", "") if m else ""
 
 
 def _prep_case(s: str, pos: int, default: Optional[str] = "nomn", place: bool = False) -> Optional[str]:
@@ -91,7 +91,7 @@ def _noun_info(word: str):
     m = _morph()
     if not m or not word:
         return None
-    p = m.parse(word.lower())[0]
+    p = m.parse(word.replace("+", "").lower())[0]
     if p.tag.POS != "NOUN":
         return None
     gender = p.tag.gender
@@ -456,7 +456,7 @@ def _roman_to_int(s: str) -> Optional[int]:
 
 _R = r"[IVXLCDM]+"
 _CENTURY_RE = re.compile(r"(?<![\w.])(" + _R + r")(?:\s*[–—-]\s*(" + _R + r"))?\s*(вв?\.)")
-_NOUN_ROMAN_RE = re.compile(r"(?<![\w.])([А-Яа-яЁё]+)\s+(" + _R + r")\b(?![\w.-]*[A-Za-z])")
+_NOUN_ROMAN_RE = re.compile(r"(?<![\w.+])([А-Яа-яЁё+]+)\s+(" + _R + r")\b(?![\w.-]*[A-Za-z])")
 _ROMAN_NOUN_RE = re.compile(r"(?<![\w.])(" + _R + r")\s+(?=[А-Яа-яЁё])")
 _ROMAN_LEFT_RE = re.compile(r"(?<=[А-Яа-яЁё,] )(" + _R + r")\b(?!\s*[A-Za-z])")
 

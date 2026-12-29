@@ -119,10 +119,23 @@ user_state = {}
 PERSISTED = ("file", "narrator", "excluded", "export_format", "jingle_style", "speed", "analysis_mode", "characters", "series", "synth")
 
 
+def _default_narrator() -> str:
+    """Живой Qwen-рассказчик по умолчанию для новых пользователей Telegram-бота."""
+    if "wtc_narrator" in config.VOICE_CATALOG:
+        return "wtc_narrator"
+    for vid, info in config.VOICE_CATALOG.items():
+        if info.get("subgroup") == "narrators" and info.get("qwen"):
+            return vid
+    for vid, info in config.VOICE_CATALOG.items():
+        if info.get("qwen") and not info.get("rvc"):
+            return vid
+    return config.DEFAULT_NARRATOR_VOICE
+
+
 def _default_state() -> dict:
     return {
         "file": None,
-        "narrator": config.DEFAULT_NARRATOR_VOICE,
+        "narrator": _default_narrator(),
         "excluded": set(),
         "export_format": getattr(config, "DEFAULT_EXPORT_FORMAT", "both"),
         "jingle_style": getattr(config, "DEFAULT_JINGLE_STYLE", "none"),
@@ -149,7 +162,7 @@ def get_state(user_id: int) -> dict:
             st["excluded"] = {v for v in (st.get("excluded") or []) if v in config.VOICE_CATALOG}
             st["speed"] = config.normalize_speed(st.get("speed", config.DEFAULT_SPEED))
             if st["narrator"] not in config.VOICE_CATALOG:
-                st["narrator"] = config.DEFAULT_NARRATOR_VOICE
+                st["narrator"] = _default_narrator()
             if st.get("file") and os.path.exists(_script_path(st["file"])):
                 with open(_script_path(st["file"]), "r", encoding="utf-8") as f:
                     st["script"] = json.load(f)
@@ -402,7 +415,7 @@ async def cmd_start(message: types.Message):
         get_state(message.from_user.id)
         text = (
             f"📖 {config.PROJECT_NAME}: студия аудиокниг\n"
-            f"Silero {config.SILERO_MODEL_ID} + Silero СНГ ({len(config.voices_in_group('silero_cis'))} голосов), без интернета | CPU\n"
+            f"Qwen3-TTS + ESpeech ({len(config.VOICE_CATALOG)} голосов в каталоге), локально без интернета\n"
             "────────────────────────\n\n"
             "Как пользоваться:\n"
             "1. Отправь мне файл книги: FB2, EPUB, TXT, RTF, DOC, DOCX, HTML или ZIP-архив с ней\n"

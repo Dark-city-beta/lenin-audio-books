@@ -625,7 +625,7 @@ def _prev_head(i: int, low: List[str], sid: List[int], cases: Tuple[str, ...]) -
     return (j if j >= 0 and sid[j] == sid[i] else -1), adj
 
 
-def _rule_pick(i: int, word: str, low: List[str], sid: List[int]) -> Optional[str]:
+def _rule_pick(i: int, word: str, low: List[str], sid: List[int], gap_before: str = "") -> Optional[str]:
     w = low[i]
     nxt = low[i + 1] if i + 1 < len(low) and sid[i + 1] == sid[i] else ""
     prev = low[i - 1] if i > 0 and sid[i - 1] == sid[i] else ""
@@ -654,6 +654,8 @@ def _rule_pick(i: int, word: str, low: List[str], sid: List[int]) -> Optional[st
     if word.replace("+", "") in _ALWAYS_CASED:
         return _ALWAYS_CASED[word.replace("+", "")]
     if w in _ALWAYS:
+        if w == "своему" and prev == "по" and "-" in gap_before:
+            return "св+оему"
         return _ALWAYS[w]
     if w == "синее":
         return None if nxt == "чем" or prev in _COMPARE_PREV else "с+инее"
@@ -708,7 +710,7 @@ def mark_context(text: str) -> str:
         elif low[i] in _VYHOD or low[i] in _TENSE or low[i] in ("берег", "села", "вещей", "самой"):
             pick = _special_pick(i, low, sid, words, gaps)
         else:
-            pick = _rule_pick(i, w, low, sid)
+            pick = _rule_pick(i, w, low, sid, gap_before=gaps[i])
         idx = stress_index(pick) if pick else None
         if idx is None:
             continue

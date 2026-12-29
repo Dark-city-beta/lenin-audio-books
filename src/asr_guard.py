@@ -53,8 +53,10 @@ def find_drops(ref_text: str, heard: str) -> List[list]:
         if op not in ("delete", "replace"):
             continue
         deficit = sum(map(len, ref[a0:a1])) - sum(map(len, hyp[b0:b1]))
-        if deficit >= DROP_CHARS and (a1 - a0 >= 2 or b1 == b0):
-            out.append([" ".join(ref[a0:a1]), " ".join(hyp[b0:b1]), deficit])
+        is_tail = (a1 == len(ref) and b1 == len(hyp) and len(ref) >= 2)
+        tail_drop = is_tail and ((b0 == b1 and deficit >= 2) or (deficit >= 3 and a1 - a0 == 1))
+        if (deficit >= DROP_CHARS and (a1 - a0 >= 2 or b1 == b0)) or tail_drop:
+            out.append([" ".join(ref[a0:a1]), " ".join(hyp[b0:b1]), max(deficit, DROP_CHARS) if tail_drop else deficit])
     return out + find_repeats(ref, hyp)
 
 

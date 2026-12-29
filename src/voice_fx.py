@@ -149,6 +149,14 @@ def finish(y, ref):
     pk = np.max(np.abs(y)); lim = 10 ** (-1 / 20)
     if pk > lim:  # мягкий ограничитель только сверху
         y = np.where(np.abs(y) > 0.7 * lim, np.sign(y) * (0.7 * lim + 0.3 * lim * np.tanh((np.abs(y) - 0.7 * lim) / (0.3 * lim))), y)
+    fade_in = min(int(SR * 0.015), len(y) // 4)
+    fade_out = min(int(SR * 0.045), len(y) // 4)
+    if fade_in > 1:
+        y = y.copy()
+        y[:fade_in] *= 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in)))
+    if fade_out > 1:
+        y = y.copy()
+        y[-fade_out:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out)))
     return y.astype(np.float32)
 
 

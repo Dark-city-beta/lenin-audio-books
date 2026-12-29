@@ -403,7 +403,7 @@ def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = No
 # таких букв, от трёх»: «Вааа» ловит и «Вааа!», и «Ваааааа!», но не «Ваааагх» и не часть другого слова.
 # Строки ударений («слово = сл+ово») эту запись не видят: у неё другие буквы, valid() её отбрасывает.
 
-_SAY_LINE = re.compile(r"^\s*([А-Яа-яЁё-]+)\s*=>\s*([^#]+?)\s*(?:#.*)?$")
+_SAY_LINE = re.compile(r"^\s*([А-Яа-яЁё\-'’]+)\s*=>\s*([^#]+?)\s*(?:#.*)?$")
 
 
 def parse_sayings(text: str) -> List[Tuple[str, str]]:
@@ -421,7 +421,10 @@ def _say_regex(word: str) -> str:
     parts = []
     for run in re.finditer(r"(.)\1*", word):
         ch, n = run.group(1), len(run.group(0))
-        parts.append(re.escape(ch) + ("{3,}" if n >= 3 else f"{{{n}}}" if n > 1 else ""))
+        if ch in "'’":
+            parts.append("['’]")
+        else:
+            parts.append(re.escape(ch) + ("{3,}" if n >= 3 else f"{{{n}}}" if n > 1 else ""))
     return "".join(parts)
 
 
@@ -486,6 +489,12 @@ _VSE_YO_NEXT = {"равно", "же", "ещё", "еще", "таки", "врем�
 _VSE_PL_PRON = {"мы", "вы", "они"}
 _VSE_PL_POS = {"NOUN", "ADJF", "PRTF", "NPRO"}
 _VSE_STARTERS = {"и", "а", "но", "тут", "тогда"}
+_VSE_PL_NEXT = {"тут", "здесь", "там", "вместе", "рядом", "дома", "равны", "живы", "мертвы", "целы", "готовы"}
+_VSE_PL_INTRANS = {
+    "говорят", "поступят", "поступают", "думают", "молчат", "живут", "умрут", "умирают",
+    "придут", "уйдут", "спят", "бегут", "смеются", "кричат", "твердят", "верят", "ждут",
+}
+_VSE_ACC_PREP = {"через", "сквозь", "про", "за"}
 _vse_morph = []
 
 
@@ -496,17 +505,24 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
     nxt = toks[i + 1].group(0).replace("+", "").lower() if i + 1 < len(toks) else None
     gap_before = text[toks[i - 1].end():m.start()] if i else text[:m.start()]
     gap_after = text[m.end():toks[i + 1].start()] if nxt else text[m.end():]
-    end = nxt is None or bool(re.search(r"[.,!?;:—–…-]", gap_after))
+    end = nxt is None or bool(re.search(r"[.,!?;:\u2014\u2013…-]", gap_after))
+    if nxt == "кроме" and "," in gap_after:
+        return "все"  # «все, кроме неё»
     if nxt and not end:
         if nxt in _VSE_YO_NEXT:
             return "всё"  # всё равно, всё же, всё время
+        if nxt in _VSE_PL_NEXT:
+            return "все"  # вы все тут, они все здесь, они все равны
         if i + 3 < len(toks) and toks[i + 2].group(0).lower() == "и" and toks[i + 3].group(0).replace("+", "").lower() == nxt:
             return "всё"  # всё новые и новые
         if not _vse_morph:
             import pymorphy3
             _vse_morph.append(pymorphy3.MorphAnalyzer())
         morph = _vse_morph[0]
-        parses = morph.parse(nxt)
+        check_word = nxt
+        if i + 2 < len(toks) and text[toks[i + 1].end():toks[i + 2].start()] == "-":
+            check_word = toks[i + 2].group(0).replace("+", "").lower()
+        parses = morph.parse(check_word)
         t = parses[0].tag
         if "COMP" in t:
             return "всё"  # всё больше, всё чаще
@@ -516,12 +532,23 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
             return "всё"  # всё было, всё кончилось
         if t.POS in _VSE_PL_POS and all("plur" in q.tag for q in parses[:2]):
             return "все"  # все люди, все эти, все они
+        if check_word != nxt and t.POS in _VSE_PL_POS and any("plur" in q.tag and ("nomn" in q.tag or "accs" in q.tag) for q in parses[:3]):
+            return "все"  # Все вокс-системы, все кин-щиты
+        if prev in _VSE_ACC_PREP and t.POS in _VSE_PL_POS and any("plur" in q.tag and "accs" in q.tag for q in parses[:3]):
+            return "все"  # через все Исчисления
         starts = not prev or re.search(r"\S", gap_before) or prev in _VSE_STARTERS
         if t.POS == "VERB" and "plur" in t and starts:
-            return "все"  # «Все засмеялись.» («у нас все/всё забрали», «они все/всё знали» решает Silero)
+            return "все"  # «Все засмеялись.»
+        if nxt in ("в", "на") and starts:
+            for k in range(i + 2, min(i + 5, len(toks))):
+                if re.search(r"[.!?;:]", text[toks[k - 1].end():toks[k].start()]):
+                    break
+                kt = morph.parse(toks[k].group(0).replace("+", "").lower())[0].tag
+                if kt.POS == "VERB" and "plur" in kt:
+                    return "все"  # «и все в столице умрут»
     if prev and not re.search(r"\S", gap_before) and end:
-        if prev in _VSE_PL_PRON:
-            return "все"  # «Вы все, мои сыны», «они все.»
+        if prev in _VSE_PL_PRON or prev == "не" or prev in _VSE_PL_INTRANS:
+            return "все"  # «Вы все, мои сыны», «не все.», «так говорят все.»
         if prev == "это":
             return "всё"  # «это всё.»
     return None

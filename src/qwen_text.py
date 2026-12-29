@@ -15,7 +15,7 @@ try:
 except ImportError:  # запуск из src/
     from text_normalizer import _morph
 
-RULES_TAG = "qr4-20261223"  # в ключе кэша голосов Qwen: сменить при любой правке правил ниже
+RULES_TAG = "qr5-20261230"  # в ключе кэша голосов Qwen: сменить при любой правке правил ниже
 
 _VOW = set("аеёиоуыэюя")
 _B = r"(?<![А-Яа-яЁё+\-])"
@@ -143,8 +143,43 @@ def spell_initialisms(text: str) -> str:
     return "".join(out) + text[last:]
 
 
+# Слоговые раскрытия аббревиатур через дефис (из warhammer40k.stress.txt: «бэ-тэ-+эр», «э-эм-+и»)
+# Qwen рвёт паузой на каждом дефисе - для Qwen склеиваем их в слитное слово («бэтэ+эр», «эм+и»).
+_SYL_INIT_RE = re.compile(
+    r"(?<![А-Яа-яЁё+\-])"
+    r"(?:(?:бэ|вэ|гэ|дэ|жэ|зэ|ка|пэ|тэ|цэ|чэ|ша|ща|эл|эм|эн|эр|эс|эф|ха|и|о|у|а|э)-){1,4}"
+    r"\+?(?:бэ|вэ|гэ|дэ|жэ|зэ|ка|пэ|тэ|цэ|чэ|ша|ща|эл|эм|эн|эр|эс|эф|ха|и|о|у|а|э)"
+    r"(?:[а-яё]{0,3})(?![А-Яа-яЁё+\-])",
+    re.IGNORECASE,
+)
+_TERRA_HARD_RE = re.compile(r"(?<![А-Яа-яЁё+])([Тт])\+?е(рр(?:а|ы|е|у|ой|ою|\+?ан[\w+]*))(?![А-Яа-яЁё+])")
+
+
+def _glue_phonetic_initialisms(text: str) -> str:
+    def _join(m):
+        w = m.group(0)
+        if "+" not in w:
+            return w
+        glued = w.replace("-", "")
+        if glued.lower() == "ээм+и":
+            return "эм+и"
+        return glued
+    return _SYL_INIT_RE.sub(_join, text)
+
+
+def _terra_hard_e(text: str) -> str:
+    def _repl(m):
+        t_ch, tail = m.group(1), m.group(2)
+        if tail.replace("+", "").lower().startswith("рран"):
+            return t_ch + "э" + tail
+        return t_ch + "+э" + tail
+    return _TERRA_HARD_RE.sub(_repl, text)
+
+
 def prepare(text: str) -> str:
     """Текст реплики (после clean_for_tts) перед расстановкой ударений, только для голосов Qwen."""
+    text = _glue_phonetic_initialisms(text)
+    text = _terra_hard_e(text)
     return spell_initialisms(interjections(text))
 
 
@@ -192,4 +227,10 @@ def fix_stressed(text: str, marked: str) -> str:
         new = "".join(fixed)
         marked = marked[:found.start()] + new + marked[found.end():]
         pos = found.start() + len(new)
+    # BPE-защита Qwen3-TTS: combining acute рвёт «Катего́рия» на «К+ат+его+ри+я» (звучит «Кативория»)
+    # и «безопа́сн*» (звучит «заопасн*»). Без «+» Qwen держит целый корень и произносит чисто.
+    marked = re.sub(r"(?i)([Бб])\+?езоп\+([Аа]сн)", r"\1езоп\2", marked)
+    marked = re.sub(r"(?i)([Кк])атег\+([Оо]ри)", r"\1атег\2", marked)
+    # Защита наречий по-своему / по-моему / по-твоему от ударения Silero на конечную -у
+    marked = re.sub(r"(?i)(?<![А-Яа-яЁё+])([Пп])\+?о-(св|м|тв)\+?оем\+?у(?![А-Яа-яЁё+])", r"\1о-\2+оему", marked)
     return marked

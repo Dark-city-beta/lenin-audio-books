@@ -28,7 +28,7 @@ import soundfile as sf
 import config
 
 try:
-    from scipy.signal import butter, lfilter, resample_poly
+    from scipy.signal import butter, fftconvolve, lfilter, resample_poly, sosfilt
     HAS_SCIPY = True
 except ImportError:
     HAS_SCIPY = False
@@ -47,9 +47,20 @@ class AudioAssembler:
         self.mp3_bitrate = getattr(config, "MP3_BITRATE", getattr(config, "EXPORT_BITRATE", "96k"))
         self.m4b_bitrate = getattr(config, "M4B_BITRATE", "64k")
         self._meter = pyln.Meter(self.sample_rate)
-        self._thought_filter = None
+        self._thought_sos = None
+        self._thought_ir = None
         if HAS_SCIPY:
-            self._thought_filter = butter(1, 5200, btype="low", fs=self.sample_rate)
+            # Мягкий внутренний голос / телепатия: фокус 220-3600 Гц + короткий камерный хвост 0.28 с
+            self._thought_sos = butter(2, [220, 3600], btype="bandpass", fs=self.sample_rate, output="sos")
+            n_ir = int(self.sample_rate * 0.28)
+            t_ir = np.arange(n_ir, dtype=np.float32) / self.sample_rate
+            rng = np.random.default_rng(42)
+            ir = rng.standard_normal(n_ir).astype(np.float32) * np.exp(-6.91 * t_ir / 0.26).astype(np.float32)
+            ir = sosfilt(butter(2, 2600, btype="low", fs=self.sample_rate, output="sos"), ir).astype(np.float32)
+            pre = int(self.sample_rate * 0.018)
+            ir = np.concatenate([np.zeros(pre, dtype=np.float32), ir])
+            norm = float(np.sqrt(np.sum(ir ** 2))) or 1.0
+            self._thought_ir = ir / norm
 
     # ─── Вспомогательное ───────────────────────────────────────────────
 
@@ -95,10 +106,16 @@ class AudioAssembler:
         return config.PAUSE_AFTER_NARRATOR_MS
 
     def _apply_thought_effect(self, data: np.ndarray) -> np.ndarray:
-        if self._thought_filter is not None:
-            b, a = self._thought_filter
-            data = lfilter(b, a, data).astype(np.float32)
-        return data * (10 ** (-1.5 / 20))
+        if self._thought_sos is not None and data.size > 0:
+            filt = sosfilt(self._thought_sos, data).astype(np.float32)
+            if self._thought_ir is not None:
+                wet = fftconvolve(filt, self._thought_ir)[: len(filt) + int(self.sample_rate * 0.22)].astype(np.float32)
+                dry = np.concatenate([filt, np.zeros(len(wet) - len(filt), dtype=np.float32)])
+                scale = (float(np.std(filt)) / (float(np.std(wet[: len(filt)])) or 1.0)) if filt.size else 1.0
+                data = (0.82 * dry + 0.18 * wet * scale).astype(np.float32)
+            else:
+                data = filt
+        return data * (10 ** (-2.2 / 20))
 
     def _limit(self, data: np.ndarray) -> np.ndarray:
         """Плавный ограничитель пиков: только там, где сигнал выше потолка, усиление на короткое время
@@ -119,8 +136,8 @@ class AudioAssembler:
         return np.clip(data * g, -self.max_peak, self.max_peak).astype(np.float32)
 
     def _edge_fade(self, data: np.ndarray) -> np.ndarray:
-        """Сглаживает 4 мс на краях фразы: обрыв звука на стыке слышен как щелчок."""
-        n = min(int(self.sample_rate * 0.004), len(data) // 2)
+        """Сглаживает 15 мс на краях фразы: убирает щелчки и резкий обрыв шума на стыках."""
+        n = min(int(self.sample_rate * 0.015), len(data) // 4)
         if n > 1:
             ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
             data = data.copy()
@@ -213,6 +230,7 @@ class AudioAssembler:
 
         sr = self.sample_rate
         written = 0  # сэмплов
+        last_jingle_end = -10**12
         chapters = []
         current_title, chapter_start = "Начало", 0
         step = max(1, total // 40)
@@ -225,9 +243,11 @@ class AudioAssembler:
                         chapters.append({"title": current_title, "start_ms": chapter_start * 1000 // sr, "end_ms": written * 1000 // sr})
                     current_title = re.sub(r"\s+", " ", (e.get("text") or "").replace("+", "").strip(" *\t\n")) or f"Глава {len(chapters) + 1}"
                     chapter_start = written  # глава начинается со своей отбивки: главы идут встык, без «ничьих» кусков
-                    if jingle is not None:
+                    prev_was_title = index > 0 and entries[index - 1].get("type") == "chapter_title"
+                    if jingle is not None and not prev_was_title and (written - last_jingle_end >= int(sr * 8.0)):
                         out.write(jingle)
                         written += len(jingle)
+                        last_jingle_end = written
 
                 data = self._read_mono(e["filepath"]) * gains.get(e.get("voice", "?"), 1.0)
                 if e.get("is_thought") and getattr(config, "ENABLE_THOUGHT_EFFECT", True):

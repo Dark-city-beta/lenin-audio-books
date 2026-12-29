@@ -244,6 +244,60 @@ def _process_sections(element, paragraphs: list, st: dict):
                     paragraphs.append({"type": "narrator", "text": normalize_dashes(text)})
 
 
+_FB2_HYPH_PREFIXES = {
+    "по", "из", "во", "кое", "пол", "полу", "экс", "вице", "пси", "вокс", "кин", "био", "ауг",
+    "нео", "суб", "авто", "фото", "гипер", "мега", "микро", "макро", "ультра", "анти", "контр",
+    "квази", "псевдо", "архи", "обер", "эко", "веб", "топ", "пресс", "блок", "мини", "макси",
+    "спец", "гос", "воен", "глав", "зам", "нач", "штаб", "астро", "техно", "магно", "пиро",
+    "крио", "термо", "электро", "гидро", "аэро", "космо", "нейро", "хроно", "гено", "ксено",
+    "варп", "грав", "лаз", "болт", "мелт", "плазм", "турбо", "мульти", "поли", "моно", "люмен",
+    "темно", "тёмно", "светло", "ярко", "бледно", "сине", "красно", "черно", "чёрно", "бело",
+    "серо", "зелено", "желто", "жёлто", "юго", "северо", "восточно", "западно", "все", "само",
+}
+_FB2_HYPH_SUFFIXES = {"то", "либо", "нибудь", "таки", "ка", "де", "с"}
+_FB2_BROKEN_ENDINGS = {
+    "ста", "стов", "сту", "стом", "сте", "сты", "ном", "ной", "ным", "ных", "ную", "ное",
+    "ные", "ный", "ная", "ого", "его", "ому", "ему", "ами", "ями", "ах", "ях", "хору", "хора",
+}
+_FB2_HYPH_RE = re.compile(r"\b([А-ЯЁа-яё]{2,})-([а-яё]{2,})\b")
+_FB2_SPLIT_END_RE = re.compile(
+    r"\b(примарх|легионер|командир|император|капитан|библиарий|сержант|астартес)\s+([ауеы])\b"
+    r"(?![,\s]+(?:не|он|она|они|мы|вы|я|ты|это|вот|тут|там|потом|затем))",
+    re.IGNORECASE,
+)
+_fb2_morph = []
+
+
+def _fix_ocr_breaks(text: str) -> str:
+    """Склеивает мягкие переносы, разорванные дефисом слова («культи-ста») и оторванное окончание («примарх а»)."""
+    if not text:
+        return text
+    text = text.replace("\u00ad", "")
+    if "-" in text:
+        if not _fb2_morph:
+            try:
+                import pymorphy3
+                _fb2_morph.append(pymorphy3.MorphAnalyzer())
+            except Exception:
+                _fb2_morph.append(None)
+        morph = _fb2_morph[0]
+        if morph is not None:
+            def _join_hyph(m):
+                l, r = m.group(1), m.group(2)
+                ll, rl = l.lower(), r.lower()
+                if ll in _FB2_HYPH_PREFIXES or rl in _FB2_HYPH_SUFFIXES:
+                    return m.group(0)
+                joined = l + r
+                if (rl in _FB2_BROKEN_ENDINGS and len(ll) >= 3) or (
+                    not morph.word_is_known(ll) and (not morph.word_is_known(rl) or len(rl) <= 3) and morph.word_is_known(joined.lower())
+                ):
+                    return joined
+                return m.group(0)
+            text = _FB2_HYPH_RE.sub(_join_hyph, text)
+    text = _FB2_SPLIT_END_RE.sub(r"\1\2", text)
+    return text
+
+
 def _clean_text(text: str) -> str:
     text = re.sub(r'\s+', ' ', text)
-    return text.strip()
+    return _fix_ocr_breaks(text.strip())

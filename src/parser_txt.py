@@ -312,6 +312,14 @@ def _parse_paragraph(text: str) -> List[Dict]:
     if _starts_with_dash_dialogue(text):
         return _parse_dash_dialogue(text)
 
+    # 1b. Пропущенное открывающее тире в FB2: «Какое из них? - уточнил Магнус.»
+    m_miss = re.match(r"^[^«\"\n]{2,320}[,!?\u2026]\s*[\u2014\u2013-]\s+([а-яё][^\n]{1,140})", text)
+    if m_miss and not text.startswith("«"):
+        tail_r = m_miss.group(1).strip()
+        first_w = tail_r.split()[0].lower().strip(",.!?;:") if tail_r else ""
+        if first_w not in ("и", "а", "но", "что", "как", "когда", "если", "ведь", "чтобы") and _SPEECH_VERB_RE.search(tail_r[:60]):
+            return _parse_dash_dialogue("- " + text)
+
     # 2. Диалог в кавычках-ёлочках «...»
     if "«" in text and "»" in text:
         return _parse_inline(text)
@@ -395,6 +403,13 @@ def _looks_like_remark(tok: str) -> bool:
 def _collapse_false_remarks(tokens: List[str]) -> List[str]:
     """Склеивает ложную ремарку внутри речи (после запятой и тире без глагола речи/действия)."""
     out = list(tokens)
+    # Проверяем и tokens[1]: вставное тире внутри реплики («- Да, то, что сотворили здесь, - мерзко...»)
+    while len(out) > 1 and out[0].rstrip().endswith(",") and out[1].lstrip()[:1].islower() and not _looks_like_remark(out[1]):
+        out[0] = out[0].rstrip() + " - " + out[1].lstrip()
+        out.pop(1)
+        if len(out) > 1 and not _looks_like_remark(out[1]):
+            out[0] = out[0].rstrip() + " - " + out[1].lstrip()
+            out.pop(1)
     i = 3
     while i < len(out):
         if not _looks_like_remark(out[i]):
@@ -595,6 +610,15 @@ def _is_inline_dialogue(before: str, speech: str, after: str) -> bool:
 
     if before.rstrip().endswith(":"):
         return True
+    after_remark_early = bool(
+        after and (
+            re.match(r"^\s*,\s*[\u2014\u2013-]\s+", after)
+            or (after[0] in (",", ".", "\u2014", "\u2013", "-") and _SPEECH_VERB_RE.search(after[:120]))
+        )
+    )
+    # Одиночное слово в кавычках без !/?/... и без ремарки после («думы», «Носорога», «Претор») - термин или название
+    if not after_remark_early and len(inner.split()) == 1 and not re.search(r"[!?\u2026]", inner):
+        return False
     # Название в кавычках, после которого авторская фраза продолжается (запятая без тире или строчная
     # буква) без глагола речи: «Дщерь Хель», «Грозовой вирм» и «Молот старки» были крупнейшими. Не реплика
     tail = after.lstrip()

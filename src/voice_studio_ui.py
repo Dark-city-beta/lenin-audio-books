@@ -390,7 +390,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 
     <!-- 2. Прогресс -->
     <div class="card" id="progressCard" style="display:none;">
-        <h2><span>2. Разбор аудиокниги <i>/ Analysis</i></span><span class="badge cyan" id="progStage">Ожидание</span></h2>
+        <h2><span>2. Разбор аудиокниги <i>/ Analysis</i></span><span class="row" style="gap:8px;align-items:center;"><span class="badge cyan" id="progStage">Ожидание</span><button type="button" class="btn btn-danger" id="btnCancelParse" style="display:none;" onclick="cancelCurrentParse()">✕ Отменить разбор</button></span></h2>
         <div class="progress-outer"><div class="progress-inner" id="progBar"></div></div>
         <div class="log-box" id="progLog"></div>
     </div>
@@ -627,9 +627,12 @@ function browseParent() {
 function startParse() {
     const msg = document.getElementById('parseMsg');
     const btn = document.getElementById('btnStartParse');
-    const startMin = parseFloat(document.getElementById('startMin').value || '0') || 0;
-    const maxMin = parseFloat(document.getElementById('maxMin').value || '15') || 0;
-    const maxClusters = parseInt(document.getElementById('maxClusters').value || '12', 10) || 12;
+    const _sMin = parseFloat(document.getElementById('startMin').value);
+    const _mMin = parseFloat(document.getElementById('maxMin').value);
+    const _mCl = parseInt(document.getElementById('maxClusters').value, 10);
+    const startMin = isNaN(_sMin) ? 0 : _sMin;
+    const maxMin = isNaN(_mMin) ? 15 : _mMin;
+    const maxClusters = isNaN(_mCl) ? 0 : _mCl;
 
     if (curSrcMode === 'server') {
         if (!selectedFile) {
@@ -684,21 +687,60 @@ function openSession(sid) {
     pollSession();
 }
 
+function cancelCurrentParse() {
+    if (!currentSessionId) return;
+    const btn = document.getElementById('btnCancelParse');
+    if (btn) { btn.disabled = true; btn.textContent = 'Останавливаю...'; }
+    fetch('/voice_studio/cancel/' + encodeURIComponent(currentSessionId), { method: 'POST' })
+        .then(r => r.json())
+        .then(() => {
+            if (pollTimer) clearTimeout(pollTimer);
+            pollSession();
+        })
+        .catch(() => {
+            if (btn) { btn.disabled = false; btn.textContent = '✕ Отменить разбор'; }
+        });
+}
+
 function pollSession() {
     if (!currentSessionId) return;
-    fetch('/voice_studio/session/' + encodeURIComponent(currentSessionId))
+    const sidAtCall = currentSessionId;
+    fetch('/voice_studio/session/' + encodeURIComponent(sidAtCall))
         .then(r => r.json())
         .then(d => {
+            if (currentSessionId !== sidAtCall) return;
             if (!d.ok) return;
             const st = d.status || {};
-            document.getElementById('progStage').textContent = (st.stage || '') + ' (' + (st.progress || 0) + '%)';
+            const stBadge = document.getElementById('progStage');
+            const cancelBtn = document.getElementById('btnCancelParse');
+            const startBtn = document.getElementById('btnStartParse');
+            const logEl = document.getElementById('progLog');
+            const isRun = st.status === 'running';
+            if (stBadge) {
+                stBadge.textContent = (st.stage || '') + ' (' + (st.progress || 0) + '%)';
+                stBadge.className = isRun ? 'badge cyan' : (st.status === 'done' ? 'badge ok' : (st.status === 'error' ? 'badge bad' : 'badge warn'));
+            }
+            if (cancelBtn) {
+                cancelBtn.style.display = isRun ? '' : 'none';
+                cancelBtn.disabled = false;
+                cancelBtn.textContent = '✕ Отменить разбор';
+            }
+            if (startBtn && !isRun) startBtn.disabled = false;
             document.getElementById('progBar').style.width = (st.progress || 0) + '%';
-            document.getElementById('progLog').innerHTML = (st.log || []).map(l => '<div>' + esc(l) + '</div>').join('');
+            if (logEl) {
+                logEl.innerHTML = (st.log || []).map(l => '<div>' + esc(l) + '</div>').join('');
+                logEl.scrollTop = logEl.scrollHeight;
+            }
             if (d.session && Array.isArray(d.session.clusters)) {
                 renderClusters(d.session);
             }
-            if (st.status === 'running') {
+            if (isRun) {
                 pollTimer = setTimeout(pollSession, 2000);
+            }
+        })
+        .catch(() => {
+            if (currentSessionId === sidAtCall) {
+                pollTimer = setTimeout(pollSession, 3000);
             }
         });
 }
@@ -1487,6 +1529,10 @@ function upgradeCyberAudios(root) {
 refreshEspeechBadge();
 browseServer('/mnt/city17');
 upgradeCyberAudios(document);
+const ACTIVE_SESSION_ID = {{ active_session_id|tojson }};
+if (ACTIVE_SESSION_ID) {
+    openSession(ACTIVE_SESSION_ID);
+}
 </script>
 <footer class="foot">{{ project_title|upper }} v{{ version }} // VOICE STUDIO // OFFLINE NEURAL PIPELINE</footer>
 </body>
@@ -1545,12 +1591,23 @@ def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
             coverage=cov,
             voice_tags_map=voice_tags_map,
             fallbacks_js=fallbacks_js,
+            active_session_id=voice_studio.get_active_session_id() or "",
         )
 
     @app.route("/voice_studio/browse")
     def vs_browse():
         path = request.args.get("path", "/mnt/city17")
         return jsonify(voice_studio.browse_server_dir(path))
+
+    def _opt_float(val, default):
+        if val is None or str(val).strip() == "":
+            return float(default)
+        return float(val)
+
+    def _opt_int(val, default):
+        if val is None or str(val).strip() == "":
+            return int(default)
+        return int(val)
 
     @app.route("/voice_studio/parse_server_file", methods=["POST"])
     def vs_parse_server():
@@ -1561,9 +1618,9 @@ def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
         try:
             sid = voice_studio.start_parse_job(
                 path,
-                start_min=float(data.get("start_min") or 0),
-                max_min=float(data.get("max_min") or 15),
-                max_clusters=int(data.get("max_clusters") or 0),
+                start_min=_opt_float(data.get("start_min"), 0.0),
+                max_min=_opt_float(data.get("max_min"), 15.0),
+                max_clusters=_opt_int(data.get("max_clusters"), 0),
             )
             return jsonify(ok=True, session_id=sid)
         except Exception as e:
@@ -1577,6 +1634,8 @@ def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
         ext = os.path.splitext(f.filename)[1].lower()
         if ext not in voice_studio.AUDIO_EXTS:
             return jsonify(ok=False, error=f"Неподдерживаемый формат: {ext}")
+        if voice_studio.get_active_session_id():
+            return jsonify(ok=False, error="Уже идёт разбор другой аудиокниги: дождись окончания или нажми «Отменить разбор»")
         sid, sdir = voice_studio.create_session_dir()
         safe = re.sub(r"[^0-9A-Za-zА-Яа-яЁё._-]", "_", os.path.basename(f.filename))[:80]
         dest = os.path.join(sdir, "source", safe)
@@ -1584,12 +1643,19 @@ def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
         try:
             voice_studio.start_parse_job(
                 dest,
-                start_min=float(request.form.get("start_min") or 0),
-                max_min=float(request.form.get("max_min") or 15),
-                max_clusters=int(request.form.get("max_clusters") or 0),
+                start_min=_opt_float(request.form.get("start_min"), 0.0),
+                max_min=_opt_float(request.form.get("max_min"), 15.0),
+                max_clusters=_opt_int(request.form.get("max_clusters"), 0),
                 precreated_sid=sid,
             )
             return jsonify(ok=True, session_id=sid)
+        except Exception as e:
+            return jsonify(ok=False, error=str(e))
+
+    @app.route("/voice_studio/cancel/<sid>", methods=["POST"])
+    def vs_cancel(sid):
+        try:
+            return jsonify(voice_studio.cancel_session(sid))
         except Exception as e:
             return jsonify(ok=False, error=str(e))
 

@@ -26,6 +26,138 @@ ALLOWED_ROOTS = ("/mnt/city17", "/home/dark")
 AUDIO_EXTS = (".mp3", ".m4b", ".m4a", ".wav", ".ogg", ".flac", ".opus")
 _SESSION_LOCK = threading.Lock()
 _ACTIVE_SESSIONS = set()
+_ACTIVE_PROCS: Dict[str, subprocess.Popen] = {}
+_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+
+
+class _SessionCancelled(Exception):
+    pass
+
+
+def _is_cancelled(sid: str) -> bool:
+    with _SESSION_LOCK:
+        ev = _CANCEL_EVENTS.get(sid)
+    return bool(ev and ev.is_set())
+
+
+def _kill_proc(proc: Optional[subprocess.Popen]) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
+def get_active_session_id() -> Optional[str]:
+    with _SESSION_LOCK:
+        for sid in _ACTIVE_SESSIONS:
+            return sid
+    return None
+
+
+def cancel_session(sid: str) -> Dict:
+    sdir = _session_dir(sid)
+    with _SESSION_LOCK:
+        ev = _CANCEL_EVENTS.get(sid)
+        if ev is not None:
+            ev.set()
+        proc = _ACTIVE_PROCS.get(sid)
+        active = sid in _ACTIVE_SESSIONS
+    if proc is not None:
+        _kill_proc(proc)
+    if os.path.isdir(sdir):
+        _update_status(sid, 0, "Отменено", "Разбор остановлен пользователем", status="cancelled", error="")
+    return {"ok": True, "session_id": sid, "was_active": active}
+
+
+def _run_cancellable(sid: str, cmd: List[str], timeout: float = 300.0,
+                     stall_timeout: Optional[float] = None, on_line=None) -> str:
+    if _is_cancelled(sid):
+        raise _SessionCancelled()
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    with _SESSION_LOCK:
+        _ACTIVE_PROCS[sid] = proc
+    last_activity = [time.monotonic()]
+    out_tail: List[str] = []
+    err_tail: List[str] = []
+
+    def _drain_stdout():
+        try:
+            for raw in proc.stdout:
+                line = raw.rstrip("\r\n")
+                last_activity[0] = time.monotonic()
+                out_tail.append(line)
+                if len(out_tail) > 40:
+                    del out_tail[:20]
+                if on_line is not None:
+                    try:
+                        on_line(line)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _drain_stderr():
+        try:
+            for raw in proc.stderr:
+                line = raw.rstrip("\r\n")
+                err_tail.append(line)
+                if len(err_tail) > 40:
+                    del err_tail[:20]
+        except Exception:
+            pass
+
+    t_out = threading.Thread(target=_drain_stdout, daemon=True)
+    t_err = threading.Thread(target=_drain_stderr, daemon=True)
+    t_out.start()
+    t_err.start()
+    start_ts = time.monotonic()
+    try:
+        while proc.poll() is None:
+            if _is_cancelled(sid):
+                _kill_proc(proc)
+                raise _SessionCancelled()
+            now = time.monotonic()
+            if stall_timeout and (now - last_activity[0] > stall_timeout):
+                _kill_proc(proc)
+                raise RuntimeError(f"Процесс завис (нет прогресса более {int(stall_timeout)} с)")
+            if timeout and (now - start_ts > timeout):
+                _kill_proc(proc)
+                raise RuntimeError(f"Превышен лимит времени ({int(timeout)} с)")
+            time.sleep(0.35)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        if _is_cancelled(sid):
+            raise _SessionCancelled()
+        rc = proc.returncode
+        if rc != 0:
+            msg = "\n".join(err_tail[-12:] or out_tail[-12:])[-400:]
+            raise RuntimeError(f"Код возврата {rc}: {msg}")
+        return "\n".join(out_tail)
+    finally:
+        with _SESSION_LOCK:
+            if _ACTIVE_PROCS.get(sid) is proc:
+                _ACTIVE_PROCS.pop(sid, None)
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+        except Exception:
+            pass
 _ACCENTOR = None
 _ACCENTOR_LOCK = threading.Lock()
 _SID_RE = re.compile(r"^st_[0-9_]+_[0-9a-f]{4}$")
@@ -259,7 +391,7 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
     asr_json = os.path.join(sdir, "asr.json")
     try:
         # 1. Извлечение окна 16 kHz mono
-        _update_status(sid, 10, "Извлечение аудио", f"Читаю {os.path.basename(source_path)}...")
+        _update_status(sid, 8, "Извлечение аудио", f"Читаю {os.path.basename(source_path)}...")
         cmd = ["ffmpeg", "-y", "-v", "error"]
         if start_min and start_min > 0:
             cmd += ["-ss", str(start_min * 60.0)]
@@ -267,38 +399,99 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
         if max_min and max_min > 0:
             cmd += ["-t", str(max_min * 60.0)]
         cmd += ["-ac", "1", "-ar", "16000", wav_16k]
-        subprocess.run(cmd, check=True, timeout=300)
+        _run_cancellable(sid, cmd, timeout=600)
 
-        # 2. Whisper сегментация и текст
-        _update_status(sid, 30, "Распознавание речи (Whisper)", "Запускаю faster-whisper на CPU...")
-        asr_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_asr.py")
-        r = subprocess.run(
-            [config.ASR_PYTHON, asr_script, wav_16k, asr_json, config.ASR_MODEL, str(config.ASR_THREADS)],
-            capture_output=True, text=True, timeout=1800,
+        import soundfile as sf
+        audio_dur = 0.0
+        try:
+            audio_dur = float(sf.info(wav_16k).duration or 0.0)
+        except Exception:
+            audio_dur = 0.0
+        dur_min = audio_dur / 60.0
+        _update_status(
+            sid, 18, "Распознавание речи (Whisper)",
+            f"Извлечено {dur_min:.1f} мин аудио. Запускаю faster-whisper на CPU (быстрый режим)...",
         )
-        if r.returncode != 0:
-            raise RuntimeError(f"Whisper error: {(r.stderr or r.stdout)[-400:]}")
-        segments = _read_json(asr_json, [])
-        _update_status(sid, 55, "Оценка чистоты и нарезка", f"Найдено сегментов: {len(segments)}")
 
-        # 3. Сборка кандидатов и метрики качества
+        # 2. Whisper сегментация и текст с живым прогрессом и защитой от зависания
+        asr_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_asr.py")
+        asr_start = time.monotonic()
+        last_ui_ts = [0.0]
+        last_log_ts = [0.0]
+
+        def _on_asr_line(line: str):
+            if not line.startswith("PROGRESS "):
+                return
+            parts = line.split()
+            if len(parts) < 4:
+                return
+            try:
+                pos_s = float(parts[1])
+                tot_s = float(parts[2]) or audio_dur or 1.0
+                seg_n = int(parts[3])
+            except ValueError:
+                return
+            now = time.monotonic()
+            if now - last_ui_ts[0] < 2.0 and pos_s < tot_s:
+                return
+            last_ui_ts[0] = now
+            frac = max(0.0, min(1.0, pos_s / max(tot_s, 1.0)))
+            pct = 18 + int(frac * 44)
+            elapsed = max(0.5, now - asr_start)
+            spd = pos_s / elapsed if pos_s > 0 else 0.0
+            eta_txt = ""
+            if spd > 0.05 and tot_s > pos_s:
+                eta_min = (tot_s - pos_s) / spd / 60.0
+                eta_txt = f" · осталось ~{eta_min:.1f} мин" if eta_min >= 1.0 else f" · осталось ~{int((tot_s - pos_s) / spd)} с"
+            stage_txt = f"Whisper: {pos_s / 60.0:.1f}/{tot_s / 60.0:.1f} мин ({seg_n} сегм.){eta_txt}"
+            log_msg = ""
+            if now - last_log_ts[0] >= 20.0 and pos_s > 0:
+                last_log_ts[0] = now
+                spd_txt = f"{spd:.1f}x" if spd > 0 else "..."
+                log_msg = f"Whisper: {pos_s / 60.0:.1f} / {tot_s / 60.0:.1f} мин · сегментов: {seg_n} · скорость {spd_txt}{eta_txt}"
+            _update_status(sid, pct, stage_txt, log_msg)
+
+        asr_timeout = max(3600.0, audio_dur * 2.5)
+        try:
+            _run_cancellable(
+                sid,
+                [config.ASR_PYTHON, asr_script, wav_16k, asr_json, config.ASR_MODEL, str(config.ASR_THREADS)],
+                timeout=asr_timeout,
+                stall_timeout=360.0,
+                on_line=_on_asr_line,
+            )
+        except _SessionCancelled:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"Whisper error: {exc}") from exc
+
+        segments = _read_json(asr_json, [])
+        _update_status(sid, 64, "Оценка чистоты и нарезка", f"Whisper завершён: найдено сегментов: {len(segments)}")
+
+        # 3. Сборка кандидатов и метрики качества (читаем кусками из WAV без загрузки гигабайтов в RAM)
         cands = build_candidates(segments, min_dur=5.0, max_dur=11.5)
         if not cands:
             raise RuntimeError("Не найдено подходящих фраз длиной 5-11.5 с (попробуй увеличить окно анализа)")
 
-        raw_pcm = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", wav_16k, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
-            capture_output=True, check=True, timeout=180,
-        ).stdout
-        full_arr = np.frombuffer(raw_pcm, dtype=np.float32)
-
         scored = []
-        for c in cands:
-            i0 = max(0, int(c["start"] * 16000))
-            i1 = min(len(full_arr), int(c["end"] * 16000))
-            m = analyze_clip_metrics(full_arr[i0:i1], 16000)
-            rec = dict(c, **m)
-            scored.append(rec)
+        with sf.SoundFile(wav_16k, "r") as wf:
+            sr_w = int(wf.samplerate)
+            total_frames = len(wf)
+            for c in cands:
+                if _is_cancelled(sid):
+                    raise _SessionCancelled()
+                i0 = max(0, int(c["start"] * sr_w))
+                i1 = min(total_frames, int(c["end"] * sr_w))
+                if i1 <= i0:
+                    continue
+                wf.seek(i0)
+                chunk = wf.read(i1 - i0, dtype="float32")
+                if chunk.ndim > 1:
+                    chunk = chunk.mean(axis=1)
+                m = analyze_clip_metrics(chunk, sr_w)
+                rec = dict(c, **m)
+                scored.append(rec)
+
         # Равномерный отбор клипов по всей длине записи: 150 для длинных книг, 80 для коротких окон
         scored.sort(key=lambda r: (r["quality_score"], 1 if r["text"].endswith((".", "!", "?", "…")) else 0), reverse=True)
         clip_limit = 150 if (not max_min or max_min >= 30) else 80
@@ -328,15 +521,19 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
 
         manifest = []
         clip_map = {}
+        total_cut = len(scored)
         for idx, rec in enumerate(scored, 1):
+            if _is_cancelled(sid):
+                raise _SessionCancelled()
             cid = f"cand_{idx:03d}"
             out_wav = os.path.join(clips_dir, f"{cid}.wav")
             t0 = max(0.0, start_min * 60.0 + rec["start"])
             dur = rec["end"] - rec["start"]
-            subprocess.run(
+            _run_cancellable(
+                sid,
                 ["ffmpeg", "-y", "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
                  "-i", source_path, "-ac", "1", "-ar", "48000", out_wav],
-                check=True, timeout=60,
+                timeout=60,
             )
             rec["id"] = cid
             rec["wav_name"] = f"{cid}.wav"
@@ -344,20 +541,24 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             rec["abs_start_s"] = round(t0, 2)
             manifest.append({"id": cid, "wav": out_wav})
             clip_map[cid] = rec
+            if idx % 20 == 0 or idx == total_cut:
+                cut_pct = 66 + int(idx / max(total_cut, 1) * 14)
+                _update_status(sid, cut_pct, f"Нарезка клипов: {idx}/{total_cut}")
 
         # 4. ECAPA-кластеризация (с мягким откатом по F0)
-        _update_status(sid, 80, "Кластеризация голосов", f"Нарезано клипов: {len(manifest)}. Группирую по тембру...")
+        _update_status(sid, 82, "Кластеризация голосов", f"Нарезано клипов: {len(manifest)}. Группирую по тембру...")
         clusters = []
         ecapa_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_ecapa.py")
         man_path = os.path.join(sdir, "manifest.json")
         ec_out = os.path.join(sdir, "clusters.json")
         _write_json(man_path, manifest)
         try:
-            r_ec = subprocess.run(
+            _run_cancellable(
+                sid,
                 [config.TIMBRE_PYTHON, ecapa_script, man_path, ec_out, config.TIMBRE_MODEL_DIR, str(config.TIMBRE_THREADS)],
-                capture_output=True, text=True, timeout=600,
+                timeout=600,
             )
-            if r_ec.returncode == 0 and os.path.exists(ec_out):
+            if os.path.exists(ec_out):
                 ec_data = _read_json(ec_out, {})
                 ec_list = ec_data.get("clusters") or []
                 if max_clusters and max_clusters > 0:
@@ -372,8 +573,10 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
                     if members:
                         members.sort(key=lambda m: (m["quality_score"], m.get("cluster_sim", 0)), reverse=True)
                         clusters.append(members[:5])
+        except _SessionCancelled:
+            raise
         except Exception as e:
-            _update_status(sid, 85, "Кластеризация голосов", f"ECAPA недоступна, группирую по F0: {e}")
+            _update_status(sid, 88, "Кластеризация голосов", f"ECAPA недоступна, группирую по F0: {e}")
 
         if not clusters:
             # Откат: простые корзины по F0
@@ -414,23 +617,26 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         _write_json(os.path.join(sdir, "session.json"), session_data)
-        # Удаляем большой промежуточный window_16k.wav
-        try:
-            if os.path.exists(wav_16k):
-                os.remove(wav_16k)
-        except OSError:
-            pass
         _update_status(
             sid, 100, "Готово",
             f"Найдено голосов: {len(out_clusters)} (клипов: {len(manifest)})",
             status="done",
         )
+    except _SessionCancelled:
+        _update_status(sid, 0, "Отменено", "Разбор остановлен пользователем", status="cancelled", error="")
     except Exception as e:
         _update_status(sid, 0, "Ошибка", str(e), status="error", error=str(e))
     finally:
+        # Всегда удаляем большой промежуточный window_16k.wav (даже при ошибке или отмене)
+        try:
+            if os.path.exists(wav_16k):
+                os.remove(wav_16k)
+        except OSError:
+            pass
         with _SESSION_LOCK:
             _ACTIVE_SESSIONS.discard(sid)
-
+            _CANCEL_EVENTS.pop(sid, None)
+            _ACTIVE_PROCS.pop(sid, None)
 
 def start_parse_job(
     source_path: str,
@@ -450,7 +656,11 @@ def start_parse_job(
         sdir = _session_dir(sid)
         os.makedirs(sdir, exist_ok=True)
     with _SESSION_LOCK:
+        others = [x for x in _ACTIVE_SESSIONS if x != sid]
+        if others:
+            raise RuntimeError(f"Уже идёт разбор сессии {others[0]}: дождись окончания или нажми «Отменить разбор»")
         _ACTIVE_SESSIONS.add(sid)
+        _CANCEL_EVENTS[sid] = threading.Event()
     _write_json(os.path.join(sdir, "status.json"), {
         "id": sid,
         "status": "running",
@@ -658,6 +868,15 @@ def finish_and_clear_workbench() -> Dict:
 
 def delete_session(sid: str) -> Dict:
     sdir = _session_dir(sid)
+    with _SESSION_LOCK:
+        is_running = sid in _ACTIVE_SESSIONS
+    if is_running:
+        cancel_session(sid)
+        for _ in range(30):
+            with _SESSION_LOCK:
+                if sid not in _ACTIVE_SESSIONS:
+                    break
+            time.sleep(0.1)
     if not os.path.isdir(sdir):
         return {"ok": False, "error": "Сессия не найдена"}
     shutil.rmtree(sdir, ignore_errors=True)

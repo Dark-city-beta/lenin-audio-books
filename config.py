@@ -6,7 +6,7 @@
 import os
 
 # --- Версионирование ---
-VERSION = "0.9.15"
+VERSION = "0.9.16"
 AUDIO_CACHE_MAX_GB = 30.0
 AUDIO_CACHE_MAX_DAYS = 60
 PROJECT_TITLE = "Lenin Audio Books"

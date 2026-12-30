@@ -216,7 +216,32 @@ STUDIO_HTML = """<!DOCTYPE html>
         .clip-card.is-added {
             border-color: rgba(255, 210, 63, 0.72); border-left: 4px solid var(--amber); background: rgba(78, 60, 12, 0.34);
         }
-        audio { width: 100%; margin-top: 6px; filter: hue-rotate(80deg) saturate(0.9); }
+        .cyber-audio {
+            display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+            border: 1px solid var(--line); background: rgba(0, 0, 0, 0.62);
+            font-family: var(--mono); font-size: 11.5px; max-width: 420px; margin-top: 6px;
+        }
+        .cyber-audio.full { max-width: 100%; margin-top: 8px; }
+        .cyber-audio-btn {
+            flex: none; font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+            padding: 3px 10px; border: 1px solid var(--green); color: var(--green);
+            background: rgba(88, 245, 138, 0.12); cursor: pointer; white-space: nowrap;
+            transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+        }
+        .cyber-audio-btn:hover { background: var(--green); color: var(--ink); box-shadow: 0 0 10px rgba(88, 245, 138, 0.45); }
+        .cyber-audio-btn.playing { border-color: var(--amber); color: var(--amber); background: rgba(255, 210, 63, 0.16); }
+        .cyber-audio-btn.playing:hover { background: var(--amber); color: var(--ink); }
+        .cyber-seek {
+            flex: 1; min-width: 70px; height: 10px; background: rgba(88, 245, 138, 0.10);
+            border: 1px solid var(--line-dim); cursor: pointer; position: relative; overflow: hidden;
+        }
+        .cyber-seek-fill {
+            height: 100%; width: 0%; background: linear-gradient(90deg, var(--green-dim), var(--green));
+            box-shadow: 0 0 8px rgba(88, 245, 138, 0.55); pointer-events: none;
+        }
+        .cyber-time { flex: none; color: var(--text); font-size: 11px; min-width: 74px; text-align: right; }
+        .cyber-audio.err { border-color: var(--red); }
+        .cyber-audio.err .cyber-time { color: var(--red); }
         .add-form { border-top: 1px dashed var(--line-dim); margin-top: 10px; padding-top: 10px; display: none; }
         .add-form.open { display: block; }
         .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
@@ -424,7 +449,7 @@ STUDIO_HTML = """<!DOCTYPE html>
                     <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
                     {% endif %}
                     <div class="hint mt8">{{ info.desc }}</div>
-                    <audio controls src="/sample/{{ vid }}" style="max-width:340px;"></audio>
+                    <div class="cyber-audio-slot" data-src="/sample/{{ vid }}"></div>
                 </div>
                 <button type="button" class="btn btn-danger" onclick="deleteCustomVoice('{{ vid }}')">✕ Удалить</button>
             </div>
@@ -453,7 +478,7 @@ STUDIO_HTML = """<!DOCTYPE html>
                         <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
                         {% endif %}
                         <div class="hint mt8">{{ info.desc }}</div>
-                        <audio controls src="/sample/{{ vid }}" style="max-width:340px;"></audio>
+                        <div class="cyber-audio-slot" data-src="/sample/{{ vid }}"></div>
                     </div>
                     <button type="button" class="btn btn-danger" onclick="deleteCustomVoice('{{ vid }}')">✕ Удалить</button>
                 </div>
@@ -849,7 +874,7 @@ function renderClusters(sess) {
                 + (takeAdded ? ('<span class="badge ok">🎭 Дубль ' + esc(takeAdded.emotion) + ' -> ' + esc(takeAdded.voice_name) + '</span> ') : '')
                 + '<span class="hint">' + c.dur + ' с · темп ' + esc(c.tempo_band || 'средний') + ' · пол ' + c.noise_floor_db + ' дБ · F0 ' + c.f0_hz + ' Гц (' + esc(pitchBand(c.gender, c.f0_hz)) + ')</span></div>'
                 + '<button type="button" class="btn btn-primary" id="addbtn-' + esc(key) + '" onclick="toggleAddForm(\\'' + esc(key) + '\\')">' + (added ? '➕ Добавить ещё / дубль' : '➕ Добавить в комплекс') + '</button></div>';
-            html += '<audio controls src="' + encodeURI(c.audio_url) + '"></audio>';
+            html += '<div class="cyber-audio-slot" data-full="1" data-preload="none" data-dur="' + esc(c.dur || 0) + '" data-src="' + encodeURI(c.audio_url) + '"></div>';
             html += '<div class="mt8"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px;"><span class="hint">Текст образца (отредактируй при ошибке Whisper):</span>'
                 + '<div class="row" style="gap:6px;"><span class="hint" id="fixmsg-' + esc(key) + '"></span>'
                 + '<button type="button" class="btn" style="padding:2px 8px;font-size:11px;" onclick="fixWhisperText(\\'' + esc(key) + '\\')">✨ Поправить опечатки (LLM)</button></div></div>'
@@ -895,6 +920,7 @@ function renderClusters(sess) {
         html += '</div></div>';
     });
     box.innerHTML = html;
+    upgradeCyberAudios(box);
 }
 
 let _tagPickSeq = 1;
@@ -1024,8 +1050,8 @@ function testClone(sid, clipId, mode) {
             box.innerHTML = '<div class="hint" style="color:var(--amber);">' + esc(d.error) + '</div>';
             return;
         }
-        box.innerHTML = '<div class="hint" style="color:var(--green);">Тестовый клон (' + esc(d.engine) + '):</div>'
-            + '<audio controls autoplay src="' + encodeURI(d.audio_url) + '"></audio>';
+        box.innerHTML = '<div class="hint" style="color:var(--green);">Тестовый клон (' + esc(d.engine) + '):</div>';
+        mountCyberAudio(box, encodeURI(d.audio_url), { autoplay: true, fullWidth: true });
     }).catch(e => { box.innerHTML = '<div class="hint" style="color:var(--red);">' + esc(String(e)) + '</div>'; });
 }
 
@@ -1046,9 +1072,10 @@ function testClone3Emotions(sid, clipId) {
         const cards = (d.samples || []).map(s =>
             '<div class="emo3-card"><div class="hint" style="color:var(--green);font-weight:600;">' + esc(s.label) + '</div>'
             + '<div class="hint" style="font-size:11px;">' + esc(s.text) + '</div>'
-            + '<audio controls src="' + encodeURI(s.audio_url) + '"></audio></div>'
+            + '<div class="cyber-audio-slot" data-full="1" data-src="' + encodeURI(s.audio_url) + '"></div></div>'
         ).join('');
         box.innerHTML = '<div class="emo3-grid">' + cards + '</div>';
+        upgradeCyberAudios(box);
     }).catch(e => { box.innerHTML = '<div class="hint" style="color:var(--red);">' + esc(String(e)) + '</div>'; });
 }
 
@@ -1171,9 +1198,10 @@ function addVoiceToComplex(sid, clipId, f0) {
                 + '<span class="badge">' + (vc.qwen ? 'Qwen' : 'ESpeech') + '</span>'
                 + tHtml
                 + '<div class="hint mt8">' + esc(vc.desc || '') + '</div>'
-                + '<audio controls src="/sample/' + encodeURIComponent(vc.id) + '" style="max-width:340px;"></audio></div>'
+                + '<div class="cyber-audio-slot" data-src="/sample/' + encodeURIComponent(vc.id) + '"></div></div>'
                 + '<button type="button" class="btn btn-danger" onclick="deleteCustomVoice(\\'' + esc(vc.id) + '\\')">✕ Удалить</button>';
             cvBox.prepend(row);
+            upgradeCyberAudios(row);
             updateCustomVoicesCounter();
         }
         if (vc.id && !EXISTING_VOICES.some(v => v.id === vc.id)) {
@@ -1331,8 +1359,134 @@ function refreshSys() {
 refreshSys();
 setInterval(() => { if (!document.hidden) refreshSys(); }, 10000);
 
+function _fmtAudioTime(sec) {
+    if (!isFinite(sec) || sec < 0) return '0:00';
+    const s = Math.floor(sec);
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+function _pauseOtherAudios(exceptAudio) {
+    document.querySelectorAll('audio').forEach(a => {
+        if (a !== exceptAudio && !a.paused) {
+            try { a.pause(); } catch (_) {}
+        }
+    });
+}
+
+function mountCyberAudio(container, srcUrl, opts) {
+    const o = opts || {};
+    const wrap = document.createElement('div');
+    wrap.className = 'cyber-audio' + (o.fullWidth ? ' full' : '');
+    const initDur = (o.duration && isFinite(o.duration) && o.duration > 0) ? Number(o.duration) : 0;
+    const preload = o.preload || 'metadata';
+    wrap.innerHTML =
+        '<button type="button" class="cyber-audio-btn">▶ Слушать</button>'
+        + '<div class="cyber-seek" title="Перемотка"><div class="cyber-seek-fill"></div></div>'
+        + '<span class="cyber-time">0:00 / ' + (initDur ? _fmtAudioTime(initDur) : '--:--') + '</span>'
+        + '<audio preload="' + preload + '" style="display:none;"></audio>';
+    container.appendChild(wrap);
+
+    const btn = wrap.querySelector('.cyber-audio-btn');
+    const seek = wrap.querySelector('.cyber-seek');
+    const fill = wrap.querySelector('.cyber-seek-fill');
+    const tm = wrap.querySelector('.cyber-time');
+    const a = wrap.querySelector('audio');
+    let srcAttached = false;
+    function ensureSrc() {
+        if (!srcAttached) {
+            a.src = srcUrl;
+            srcAttached = true;
+        }
+    }
+    if (preload !== 'none' || o.autoplay) {
+        ensureSrc();
+    }
+
+    function syncTime() {
+        const dur = (isFinite(a.duration) && a.duration > 0) ? a.duration : initDur;
+        const cur = isFinite(a.currentTime) ? a.currentTime : 0;
+        tm.textContent = _fmtAudioTime(cur) + ' / ' + (dur ? _fmtAudioTime(dur) : '--:--');
+        fill.style.width = dur ? Math.min(100, (cur / dur) * 100).toFixed(1) + '%' : '0%';
+    }
+    function syncBtn() {
+        const playing = !a.paused && !a.ended;
+        btn.textContent = playing ? '■ Пауза' : '▶ Слушать';
+        btn.classList.toggle('playing', playing);
+    }
+
+    btn.addEventListener('click', () => {
+        ensureSrc();
+        if (a.paused || a.ended) {
+            _pauseOtherAudios(a);
+            a.play().catch(() => {});
+        } else {
+            a.pause();
+        }
+    });
+    function seekToEvent(ev) {
+        ensureSrc();
+        const dur = (isFinite(a.duration) && a.duration > 0) ? a.duration : initDur;
+        if (!dur) return;
+        const rect = seek.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+        if (isFinite(a.duration) && a.duration > 0) {
+            a.currentTime = ratio * a.duration;
+        } else {
+            a.addEventListener('loadedmetadata', function _once() {
+                a.removeEventListener('loadedmetadata', _once);
+                if (isFinite(a.duration) && a.duration > 0) a.currentTime = ratio * a.duration;
+            });
+            a.load();
+        }
+        fill.style.width = (ratio * 100).toFixed(1) + '%';
+        tm.textContent = _fmtAudioTime(ratio * dur) + ' / ' + _fmtAudioTime(dur);
+    }
+    let dragging = false;
+    seek.addEventListener('pointerdown', ev => {
+        dragging = true;
+        try { seek.setPointerCapture(ev.pointerId); } catch (_) {}
+        seekToEvent(ev);
+    });
+    seek.addEventListener('pointermove', ev => {
+        if (dragging) seekToEvent(ev);
+    });
+    seek.addEventListener('pointerup', () => { dragging = false; });
+    seek.addEventListener('pointercancel', () => { dragging = false; });
+
+    a.addEventListener('loadedmetadata', syncTime);
+    a.addEventListener('timeupdate', syncTime);
+    a.addEventListener('play', () => {
+        _pauseOtherAudios(a);
+        syncBtn();
+    });
+    a.addEventListener('pause', syncBtn);
+    a.addEventListener('ended', () => { syncBtn(); syncTime(); });
+    a.addEventListener('error', () => {
+        wrap.classList.add('err');
+        tm.textContent = 'ОШИБКА АУДИО';
+    });
+    if (o.autoplay) {
+        _pauseOtherAudios(a);
+        a.play().catch(() => { syncBtn(); });
+    }
+    return a;
+}
+
+function upgradeCyberAudios(root) {
+    (root || document).querySelectorAll('.cyber-audio-slot[data-src]').forEach(slot => {
+        if (slot.dataset.mounted === '1') return;
+        slot.dataset.mounted = '1';
+        const src = slot.dataset.src;
+        const fullWidth = slot.dataset.full === '1';
+        const dur = parseFloat(slot.dataset.dur || '0') || 0;
+        const preload = slot.dataset.preload || 'metadata';
+        mountCyberAudio(slot, src, { fullWidth, duration: dur, preload });
+    });
+}
+
 refreshEspeechBadge();
 browseServer('/mnt/city17');
+upgradeCyberAudios(document);
 </script>
 <footer class="foot">{{ project_title|upper }} v{{ version }} // VOICE STUDIO // OFFLINE NEURAL PIPELINE</footer>
 </body>

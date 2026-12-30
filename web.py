@@ -481,6 +481,7 @@ HTML_TEMPLATE = """
             border: 1px solid var(--line); background: rgba(0, 0, 0, 0.62);
             font-family: var(--mono); font-size: 11.5px; max-width: 420px;
         }
+        .cyber-audio.full { max-width: 100%; margin-top: 8px; }
         .cyber-audio-btn {
             flex: none; font-family: var(--mono); font-size: 11.5px; font-weight: 600;
             padding: 3px 9px; border: 1px solid var(--green); color: var(--green);
@@ -1615,10 +1616,8 @@ HTML_TEMPLATE = """
 
         function playSpeedSample() {
             const box = document.getElementById('speed-player');
-            box.innerHTML = '<audio controls autoplay style="width:100%; margin-top:8px;" src="/sample/{{ narrator }}"></audio>';
-            const a = box.querySelector('audio');
-            withReaderSpeed(a);
-            a.play().catch(() => {});
+            box.innerHTML = '';
+            mountCyberAudio(box, '/sample/{{ narrator }}', { autoplay: true, fullWidth: true });
         }
 
         function _renderSeriesList(list) {
@@ -2520,16 +2519,11 @@ HTML_TEMPLATE = """
                 container.innerHTML = '';
                 return;
             }
-            container.innerHTML = `
-                <audio controls autoplay style="width:100%; margin-top:8px;">
-                    <source src="/sample/${vid}">
-                </audio>
-            `;
-            withReaderSpeed(container.querySelector('audio'));  // образец звучит на скорости чтения книги
+            mountCyberAudio(container, '/sample/' + encodeURIComponent(vid), { autoplay: true, fullWidth: true });
         }
 
         function _pauseOtherAudios(exceptAudio) {
-            document.querySelectorAll('.cast-player audio, .cast-sample-box audio').forEach(a => {
+            document.querySelectorAll('audio').forEach(a => {
                 if (a !== exceptAudio && !a.paused) {
                     try { a.pause(); } catch (_) {}
                 }
@@ -2550,7 +2544,7 @@ HTML_TEMPLATE = """
         function mountCyberAudio(container, srcUrl, opts) {
             const o = opts || {};
             const wrap = document.createElement('div');
-            wrap.className = 'cyber-audio';
+            wrap.className = 'cyber-audio' + (o.fullWidth ? ' full' : '');
             wrap.innerHTML =
                 '<button type="button" class="cyber-audio-btn">▶ Слушать</button>'
                 + '<div class="cyber-seek" title="Перемотка"><div class="cyber-seek-fill"></div></div>'
@@ -2564,7 +2558,7 @@ HTML_TEMPLATE = """
             const tm = wrap.querySelector('.cyber-time');
             const a = wrap.querySelector('audio');
             a.src = srcUrl;
-            withReaderSpeed(a);
+            if (!o.rawSpeed) withReaderSpeed(a);
 
             function syncTime() {
                 const dur = isFinite(a.duration) && a.duration > 0 ? a.duration : 0;
@@ -3196,11 +3190,7 @@ HTML_TEMPLATE = """
                 container.innerHTML = '';
                 return;
             }
-            container.innerHTML = `
-                <audio controls autoplay style="width:100%; margin-top:6px;">
-                    <source src="/sample_jingle/${style}" type="audio/wav">
-                </audio>
-            `;
+            mountCyberAudio(container, '/sample_jingle/' + encodeURIComponent(style), { autoplay: true, fullWidth: true, rawSpeed: true });
         }
 
         function startSynthesis() {

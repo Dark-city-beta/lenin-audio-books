@@ -47,20 +47,24 @@ class AudioAssembler:
         self.mp3_bitrate = getattr(config, "MP3_BITRATE", getattr(config, "EXPORT_BITRATE", "96k"))
         self.m4b_bitrate = getattr(config, "M4B_BITRATE", "64k")
         self._meter = pyln.Meter(self.sample_rate)
-        self._thought_sos = None
+        self._hp75_sos = None
+        self._thought_shelf_ba = None
         self._thought_ir = None
+        self._thought_tail_samples = int(self.sample_rate * 0.85)
+        self._tele_ir = None
+        self._tele_tail_samples = int(self.sample_rate * 1.25)
+        self._tele_dbl_hp_sos = None
+        self._tele_dbl_lp_sos = None
         if HAS_SCIPY:
-            # Мягкий внутренний голос / телепатия: фокус 220-3600 Гц + короткий камерный хвост 0.28 с
-            self._thought_sos = butter(2, [220, 3600], btype="bandpass", fs=self.sample_rate, output="sos")
-            n_ir = int(self.sample_rate * 0.28)
-            t_ir = np.arange(n_ir, dtype=np.float32) / self.sample_rate
-            rng = np.random.default_rng(42)
-            ir = rng.standard_normal(n_ir).astype(np.float32) * np.exp(-6.91 * t_ir / 0.26).astype(np.float32)
-            ir = sosfilt(butter(2, 2600, btype="low", fs=self.sample_rate, output="sos"), ir).astype(np.float32)
-            pre = int(self.sample_rate * 0.018)
-            ir = np.concatenate([np.zeros(pre, dtype=np.float32), ir])
-            norm = float(np.sqrt(np.sum(ir ** 2))) or 1.0
-            self._thought_ir = ir / norm
+            sr = self.sample_rate
+            self._hp75_sos = butter(2, 75, btype="highpass", fs=sr, output="sos")
+            # Вариант A (обычная мысль): полный бас + high-shelf -2 дБ >6 кГц + темный реверб 1.0 с (wet 250-2500 Гц)
+            self._thought_shelf_ba = self._high_shelf_ba(6000.0, -2.0, sr, q=0.707)
+            self._thought_ir = self._make_dark_ir(sr, rt60=1.0, pre_ms=25, lo_hz=250, hi_hz=2500, seed=101)
+            # Вариант B (телепатия +...+): полный бас + реверб 1.45 с (wet 250-2800 Гц) + микро-даблер 180-5500 Гц
+            self._tele_ir = self._make_dark_ir(sr, rt60=1.45, pre_ms=35, lo_hz=250, hi_hz=2800, seed=202)
+            self._tele_dbl_hp_sos = butter(2, 180, btype="highpass", fs=sr, output="sos")
+            self._tele_dbl_lp_sos = butter(2, 5500, btype="lowpass", fs=sr, output="sos")
 
     # ─── Вспомогательное ───────────────────────────────────────────────
 
@@ -105,17 +109,115 @@ class AudioAssembler:
                 return ms
         return config.PAUSE_AFTER_NARRATOR_MS
 
-    def _apply_thought_effect(self, data: np.ndarray) -> np.ndarray:
-        if self._thought_sos is not None and data.size > 0:
-            filt = sosfilt(self._thought_sos, data).astype(np.float32)
-            if self._thought_ir is not None:
-                wet = fftconvolve(filt, self._thought_ir)[: len(filt) + int(self.sample_rate * 0.22)].astype(np.float32)
-                dry = np.concatenate([filt, np.zeros(len(wet) - len(filt), dtype=np.float32)])
-                scale = (float(np.std(filt)) / (float(np.std(wet[: len(filt)])) or 1.0)) if filt.size else 1.0
-                data = (0.82 * dry + 0.18 * wet * scale).astype(np.float32)
-            else:
-                data = filt
-        return data * (10 ** (-2.2 / 20))
+    @staticmethod
+    def _high_shelf_ba(f0: float, gain_db: float, sr: int, q: float = 0.707):
+        A = 10.0 ** (gain_db / 40.0)
+        w = 2.0 * np.pi * f0 / sr
+        cw, sw = np.cos(w), np.sin(w)
+        al = sw / (2.0 * q)
+        sq = 2.0 * np.sqrt(A) * al
+        b = np.array([
+            A * ((A + 1.0) + (A - 1.0) * cw + sq),
+            -2.0 * A * ((A - 1.0) + (A + 1.0) * cw),
+            A * ((A + 1.0) + (A - 1.0) * cw - sq),
+        ], dtype=np.float64)
+        a = np.array([
+            (A + 1.0) - (A - 1.0) * cw + sq,
+            2.0 * ((A - 1.0) - (A + 1.0) * cw),
+            (A + 1.0) - (A - 1.0) * cw - sq,
+        ], dtype=np.float64)
+        return b / a[0], a / a[0]
+
+    @staticmethod
+    def _make_dark_ir(sr: int, rt60: float, pre_ms: float, lo_hz: float, hi_hz: float, seed: int) -> np.ndarray:
+        n = int(sr * min(rt60 * 1.15, 2.4))
+        t = np.arange(n, dtype=np.float64) / sr
+        ir = np.random.default_rng(seed).standard_normal(n) * np.exp(-6.91 * t / rt60)
+        att = max(1, int(sr * 0.004))
+        ir[:att] *= np.linspace(0.0, 1.0, att)
+        ir = sosfilt(butter(2, lo_hz, btype="highpass", fs=sr, output="sos"), ir)
+        ir = sosfilt(butter(2, hi_hz, btype="lowpass", fs=sr, output="sos"), ir)
+        norm = float(np.sqrt(np.sum(ir ** 2))) or 1.0
+        ir = ir / norm
+        pre = np.zeros(int(sr * pre_ms / 1000.0), dtype=np.float64)
+        return np.concatenate([pre, ir]).astype(np.float64)
+
+    @staticmethod
+    def _speech_rms(x: np.ndarray) -> float:
+        if not x.size:
+            return 1e-9
+        p = np.abs(x)
+        thr = float(p.max()) * 0.08
+        m = p > thr
+        return float(np.sqrt(np.mean(x[m] ** 2))) if np.any(m) else (float(np.sqrt(np.mean(x ** 2))) or 1e-9)
+
+    def _micro_doubler(self, x: np.ndarray) -> np.ndarray:
+        sr = self.sample_rate
+        n = len(x)
+        idx = np.arange(n, dtype=np.float64)
+        t = idx / sr
+        src = sosfilt(self._tele_dbl_hp_sos, x)
+        src = sosfilt(self._tele_dbl_lp_sos, src)
+        d1 = (14.0 + 1.3 * np.sin(2.0 * np.pi * 0.52 * t)) * sr / 1000.0
+        d2 = (18.5 + 1.1 * np.sin(2.0 * np.pi * 0.38 * t + 1.9)) * sr / 1000.0
+        y1 = np.interp(idx - d1, idx, src, left=0.0, right=0.0)
+        y2 = np.interp(idx - d2, idx, src, left=0.0, right=0.0)
+        out = 0.55 * y1 + 0.45 * y2
+        return out * (self._speech_rms(x) / (self._speech_rms(out) or 1e-9))
+
+    def _apply_thought_effect(self, data: np.ndarray, telepathy: bool = False) -> np.ndarray:
+        """Мысль (Вариант A) или телепатия +...+ (Вариант B): полный бас + чистое пространство вокруг голоса.
+        Возвращает массив длины len(data) + tail_samples, где [:len(data)] - основная фраза, а [len(data):] -
+        мягко затухающий хвост реверба для бесшовного наложения в паузу."""
+        if not data.size or self._hp75_sos is None:
+            return (data * (10 ** (-0.5 / 20))).astype(np.float32)
+
+        x = data.astype(np.float64, copy=True)
+        # Мягкие края сухого голоса до свертки, чтобы исключить щелчки на стыках
+        edge = min(int(self.sample_rate * 0.010), len(x) // 4)
+        if edge > 1:
+            ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, edge)))
+            x[:edge] *= ramp
+            x[-edge:] *= ramp[::-1]
+
+        ref_rms = self._speech_rms(x)
+        dry = sosfilt(self._hp75_sos, x)
+
+        if telepathy:
+            ir = self._tele_ir
+            tail_pad = self._tele_tail_samples
+            wet_mix = 0.24
+            gain_db = -0.3
+            fade_tail_ms = 0.150
+            dbl = self._micro_doubler(dry)
+            dry_mix = dry + 0.14 * dbl
+        else:
+            b, a = self._thought_shelf_ba
+            dry = lfilter(b, a, dry)
+            ir = self._thought_ir
+            tail_pad = self._thought_tail_samples
+            wet_mix = 0.19
+            gain_db = -0.5
+            fade_tail_ms = 0.120
+            dry_mix = dry
+
+        wet = fftconvolve(dry, ir)[: len(x) + tail_pad]
+        w_rms = self._speech_rms(wet[: len(x)]) or 1e-9
+        wet = wet * (self._speech_rms(dry) / w_rms)
+
+        out = np.zeros(len(wet), dtype=np.float64)
+        out[: len(dry_mix)] += dry_mix
+        out += wet_mix * wet
+
+        # Подгонка речевой громкости на активном участке и плавный fade-out конца хвоста
+        target_rms = ref_rms * (10.0 ** (gain_db / 20.0))
+        out = out * (target_rms / (self._speech_rms(out[: len(x)]) or 1e-9))
+
+        fo = min(int(self.sample_rate * fade_tail_ms), max(1, len(out) - len(x)))
+        if fo > 1:
+            out[-fo:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fo)))
+
+        return out.astype(np.float32)
 
     def _limit(self, data: np.ndarray) -> np.ndarray:
         """Плавный ограничитель пиков: только там, где сигнал выше потолка, усиление на короткое время
@@ -235,10 +337,26 @@ class AudioAssembler:
         current_title, chapter_start = "Начало", 0
         step = max(1, total // 40)
 
+        carry_tail = np.zeros(0, dtype=np.float32)
+
+        def _flush_tail(out_file) -> None:
+            nonlocal carry_tail, written
+            if carry_tail.size == 0:
+                return
+            buf = self._limit(carry_tail)
+            fo = min(int(sr * 0.040), len(buf) // 2)
+            if fo > 1:
+                buf = buf.copy()
+                buf[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
+            out_file.write(np.clip(buf, -1.0, 1.0))
+            written += len(buf)
+            carry_tail = np.zeros(0, dtype=np.float32)
+
         with sf.SoundFile(wav_path, "w", samplerate=sr, channels=1, subtype="PCM_16") as out:
             for index, e in enumerate(entries):
                 part_type = e.get("type", "narrator")
                 if part_type == "chapter_title":
+                    _flush_tail(out)
                     if written > chapter_start:
                         chapters.append({"title": current_title, "start_ms": chapter_start * 1000 // sr, "end_ms": written * 1000 // sr})
                     current_title = re.sub(r"\s+", " ", (e.get("text") or "").replace("+", "").strip(" *\t\n")) or f"Глава {len(chapters) + 1}"
@@ -250,19 +368,59 @@ class AudioAssembler:
                         last_jingle_end = written
 
                 data = self._read_mono(e["filepath"]) * gains.get(e.get("voice", "?"), 1.0)
-                if e.get("is_thought") and getattr(config, "ENABLE_THOUGHT_EFFECT", True):
-                    data = self._apply_thought_effect(data)
-                data = self._edge_fade(self._limit(data))
-                out.write(np.clip(data, -1.0, 1.0))
-                written += len(data)
+                dry_len = len(data)
+                is_tele = bool(e.get("is_telepathy") or e.get("mind"))
+                is_th = bool(e.get("is_thought") or is_tele)
+                if is_th and getattr(config, "ENABLE_THOUGHT_EFFECT", True):
+                    processed = self._apply_thought_effect(data, telepathy=is_tele)
+                    main_part = processed[:dry_len]
+                    new_tail = processed[dry_len:]
+                else:
+                    main_part = self._edge_fade(data)
+                    new_tail = np.zeros(0, dtype=np.float32)
+
+                if carry_tail.size > 0 and main_part.size > 0:
+                    ov = min(len(carry_tail), len(main_part))
+                    main_part = main_part.copy()
+                    main_part[:ov] += carry_tail[:ov]
+                    carry_tail = carry_tail[ov:]
+
+                main_part = self._limit(main_part)
+                out.write(np.clip(main_part, -1.0, 1.0))
+                written += len(main_part)
+
+                # Складываем остаток старого хвоста и хвост текущей реплики, накладываем в паузу
+                if carry_tail.size > 0 and new_tail.size > 0:
+                    tlen = max(len(carry_tail), len(new_tail))
+                    tail_mix = np.zeros(tlen, dtype=np.float32)
+                    tail_mix[: len(carry_tail)] += carry_tail
+                    tail_mix[: len(new_tail)] += new_tail
+                elif new_tail.size > 0:
+                    tail_mix = new_tail
+                else:
+                    tail_mix = carry_tail
 
                 nxt = entries[index + 1] if index + 1 < total else None
                 pause = int(sr * self._pause_for_part(e, nxt) / 1000)
-                out.write(np.zeros(pause, dtype=np.float32))
-                written += pause
+                pause_buf = np.zeros(pause, dtype=np.float32)
+                if tail_mix.size > 0:
+                    ov_p = min(len(tail_mix), pause)
+                    if ov_p > 0:
+                        pause_buf[:ov_p] += tail_mix[:ov_p]
+                    carry_tail = tail_mix[ov_p:]
+                else:
+                    carry_tail = np.zeros(0, dtype=np.float32)
+
+                if pause > 0:
+                    out.write(np.clip(self._limit(pause_buf), -1.0, 1.0))
+                    written += pause
+
+                if nxt is None or nxt.get("type") == "chapter_title":
+                    _flush_tail(out)
 
                 if (index + 1) % step == 0 or index == total - 1:
                     print(f"  Собрано {index + 1}/{total} частей...", flush=True)
+            _flush_tail(out)
 
         total_ms = written * 1000 // sr
         if total_ms > chapter_start * 1000 // sr:

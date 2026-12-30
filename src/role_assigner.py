@@ -620,6 +620,7 @@ def assign_roles(
         }
         if para.get("mind"):
             entry["mind"] = True
+            entry["is_telepathy"] = True
         if para.get("pid"):
             entry["pid"] = para["pid"]
         script.append(entry)

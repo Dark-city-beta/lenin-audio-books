@@ -269,7 +269,7 @@ class TTSEngine:
         base = info.get("fx_base") or (self.silero_voice(voice) if fx and self.synth != "espeech" else None)
         if fx and base:
             base_file, _, _ = self.render_line(text, base)
-            key = hashlib.sha256(f"fx:{fx}|{os.path.basename(base_file)}".encode("utf-8")).hexdigest()
+            key = hashlib.sha256(f"fx:{self._fx_cache_tag(fx)}|{os.path.basename(base_file)}".encode("utf-8")).hexdigest()
             cache_file = os.path.join(self.cache_dir, f"{key}.wav")
             if self._cache_ok(cache_file):
                 self._touch_cache(cache_file)
@@ -326,7 +326,7 @@ class TTSEngine:
             base_cache = self._cache_path(base, cleaned_text)
             if not self._cache_ok(base_cache):
                 return False
-            key = hashlib.sha256(f"fx:{fx}|{os.path.basename(base_cache)}".encode("utf-8")).hexdigest()
+            key = hashlib.sha256(f"fx:{self._fx_cache_tag(fx)}|{os.path.basename(base_cache)}".encode("utf-8")).hexdigest()
             return self._cache_ok(os.path.join(self.cache_dir, f"{key}.wav"))
         eff_voice = voice if self.synth == "espeech" else self.silero_voice(voice)
         return self._cache_ok(self._cache_path(eff_voice, cleaned_text))
@@ -382,7 +382,8 @@ class TTSEngine:
             voice = entry["voice"]
             text = entry["text"]
             speaker = entry["speaker"]
-            is_thought = entry.get("is_thought", False)
+            is_telepathy = bool(entry.get("is_telepathy") or entry.get("mind"))
+            is_thought = bool(entry.get("is_thought", False) or is_telepathy)
 
             if voice not in config.VOICE_CATALOG:
                 # Убранные голоса (облачный Edge) в старых сценариях: их прежний запасной голос
@@ -415,6 +416,7 @@ class TTSEngine:
                 "cleaned_text": cleaned_text,
                 "speaker": speaker,
                 "is_thought": is_thought,
+                "is_telepathy": is_telepathy,
                 "filepath": filepath,
                 "entry_type": entry["type"],
                 "pid": entry.get("pid"),
@@ -480,7 +482,7 @@ class TTSEngine:
                                   fx_voice=used_voice if fx_base else None, fx_file=cache_file))
             generated_slots[tidx] = {
                 "part_id": t["part_id"], "filepath": t["filepath"], "voice": moods_mod.base_voice(used_voice),
-                "type": t["entry_type"], "is_thought": t["is_thought"], "text": t["text"], "pid": t["pid"],
+                "type": t["entry_type"], "is_thought": t["is_thought"], "is_telepathy": t["is_telepathy"], "mind": t["is_telepathy"], "text": t["text"], "pid": t["pid"],
                 "scene_start": t["scene_start"], "mood": t["mood"],
             }
 
@@ -495,7 +497,7 @@ class TTSEngine:
             sf.write(t["filepath"], silence, self.sample_rate)
             generated_slots[tidx] = {
                 "part_id": t["part_id"], "filepath": t["filepath"], "voice": moods_mod.base_voice(t["voice"]),
-                "type": t["entry_type"], "is_thought": t["is_thought"], "text": t["text"], "pid": t["pid"],
+                "type": t["entry_type"], "is_thought": t["is_thought"], "is_telepathy": t["is_telepathy"], "mind": t["is_telepathy"], "text": t["text"], "pid": t["pid"],
                 "scene_start": t["scene_start"], "mood": t["mood"],
             }
 
@@ -1597,6 +1599,13 @@ class TTSEngine:
         if fx:
             audio = self._apply_fx(audio, fx)
         return self._match_loudness(audio, voice)
+
+    _FX_CACHE_VERSIONS = {"psy3b": "v3"}
+
+    @classmethod
+    def _fx_cache_tag(cls, fx: str) -> str:
+        ver = cls._FX_CACHE_VERSIONS.get(fx)
+        return f"{fx}:{ver}" if ver else fx
 
     def _apply_fx(self, audio: torch.Tensor, chain: str) -> torch.Tensor:
         from src import voice_fx  # parselmouth и pyworld грузятся только когда нужен эффект

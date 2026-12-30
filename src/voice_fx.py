@@ -121,11 +121,12 @@ def fx_demonl1(x):  # лёгкий демон поверх голоса Qwen: ч
 def fx_magos3b(x):  # робот чуть заметнее: интонация на три четверти ровная, лёгкое гудение 60 Гц
     return fx_magos(ring(flatten(x, 0.75), 60, 0.12))
 
-def fx_psy3b(x):  # «мысль приходит раньше слов»: обратный отзвук нарастает перед фразой (срез гула <160 Гц)
-    pre = reverb(x[::-1].copy(), 1.6, 1.0, 0, 4800, 32)[::-1]
+def fx_psy3b(x):  # «мысль приходит раньше слов»: чистый обратный предзвук 0.16 + LP 3200 Гц на wet
+    pre = reverb(x[::-1].copy(), 1.6, 1.0, 0, 3200, 32)[::-1]
     pre = sos_filter(pre, "highpass", 160, 2)
+    pre = sos_filter(pre, "lowpass", 3200, 2)
     dry = np.concatenate([np.zeros(len(pre) - len(x)), x])
-    out = reverb(mix((1.0, dry), (0.24, pre)), 0.7, 0.08, 10, 5600, 33)
+    out = reverb(mix((1.0, dry), (0.16, pre)), 0.7, 0.08, 10, 3200, 33)
     return sos_filter(out, "highpass", 85, 2)
 
 def fx_titan3b(x):  # рация погромче и пониже: тот же вокс, голос на полтона ниже, плотнее низ
@@ -169,6 +170,7 @@ def fx_sigillite(x):  # деликатная телепатия Сигиллит
 
 
 CHAINS = {"demonl1": fx_demonl1, "magos3b": fx_magos3b, "psy3b": fx_psy3b, "titan3b": fx_titan3b, "nec3b": fx_nec3b, "sigillite": fx_sigillite}
+FX_CACHE_VERSIONS = {"psy3b": "v3"}
 
 
 def apply(x: np.ndarray, chain: str, sr: int = SR) -> np.ndarray:

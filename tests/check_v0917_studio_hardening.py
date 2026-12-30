@@ -90,7 +90,7 @@ try:
         html = r.get_data(as_text=True)
         check("GET /voice_studio -> 200", r.status_code == 200)
         check("В HTML есть кнопка отмены btnCancelParse", "btnCancelParse" in html)
-        check("В HTML есть версия 0.9.17", "0.9.17" in html)
+        check("В HTML есть актуальная config.VERSION", config.VERSION in html)
         check("В JS нет бага || 12 для maxClusters", "|| 12" not in html)
 
         # Проверка, что max_min=0 и max_clusters=0 доходят как 0, а не 15 / 12
@@ -120,6 +120,17 @@ check("studio_asr использует beam_size=1", "beam_size=1" in asr_src)
 check("studio_asr использует temperature=0.0", "temperature=0.0" in asr_src)
 check("studio_asr использует condition_on_previous_text=False", "condition_on_previous_text=False" in asr_src)
 check("studio_asr печатает PROGRESS", "PROGRESS " in asr_src)
+
+
+print("=== 4. Проверка полировки v0.9.18 (preload=none, neutral пол, выбор сэмпла) ===")
+with open("src/voice_studio_ui.py", encoding="utf-8") as f:
+    ui_src = f.read()
+check("Архивные/настольные плееры используют data-preload=none", ui_src.count('data-preload="none" data-src="/sample/{{ vid }}"') == 2)
+check("Динамическая карточка поддерживает пол Нейтр", "'Нейтр'" in ui_src and "vc.gender === 'female' ? 'Жен' : 'Нейтр'" in ui_src)
+check("Предупреждение при откате Тест Qwen на espeech-fallback", "espeech-fallback" in ui_src or "indexOf('fallback')" in ui_src)
+with open("src/voice_studio.py", encoding="utf-8") as f:
+    vs_src = f.read()
+check("Выбор сэмпла не берёт q3_quiet/q3_angry", "_q3_neutral_" in vs_src)
 
 print(f"\nИТОГ: {passed} OK, {failed} FAIL")
 sys.exit(1 if failed else 0)

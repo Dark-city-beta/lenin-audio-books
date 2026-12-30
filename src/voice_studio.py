@@ -415,7 +415,7 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
 
         # 2. Whisper сегментация и текст с живым прогрессом и защитой от зависания
         asr_script = os.path.join(config.PROJECT_ROOT, "tools", "studio_asr.py")
-        asr_start = time.monotonic()
+        asr_start = [None]
         last_ui_ts = [0.0]
         last_log_ts = [0.0]
 
@@ -432,15 +432,17 @@ def _run_parse_session(sid: str, source_path: str, start_min: float, max_min: fl
             except ValueError:
                 return
             now = time.monotonic()
+            if asr_start[0] is None:
+                asr_start[0] = now
             if now - last_ui_ts[0] < 2.0 and pos_s < tot_s:
                 return
             last_ui_ts[0] = now
             frac = max(0.0, min(1.0, pos_s / max(tot_s, 1.0)))
             pct = 18 + int(frac * 44)
-            elapsed = max(0.5, now - asr_start)
-            spd = pos_s / elapsed if pos_s > 0 else 0.0
+            elapsed = max(0.5, now - asr_start[0])
+            spd = pos_s / elapsed if pos_s >= 10.0 else 0.0
             eta_txt = ""
-            if spd > 0.05 and tot_s > pos_s:
+            if spd > 0.1 and tot_s > pos_s:
                 eta_min = (tot_s - pos_s) / spd / 60.0
                 eta_txt = f" · осталось ~{eta_min:.1f} мин" if eta_min >= 1.0 else f" · осталось ~{int((tot_s - pos_s) / spd)} с"
             stage_txt = f"Whisper: {pos_s / 60.0:.1f}/{tot_s / 60.0:.1f} мин ({seg_n} сегм.){eta_txt}"
@@ -1036,17 +1038,29 @@ def add_voice_from_clip(sid: str, clip_id: str, payload: dict) -> Dict:
             os.remove(dest_wav)
         return {"ok": False, "error": str(e)}
 
-    # Генерация сэмпла для каталога: берём свежий клон, если есть, иначе оригинал клипа
+    # Генерация сэмпла для каталога: приоритет - одиночный клон, затем нейтральная проба (q3_neutral), иначе оригинал клипа
     sample_src = clip_path
     clones_dir = os.path.join(sdir, "clones")
     if os.path.isdir(clones_dir):
-        matching = sorted(
-            [os.path.join(clones_dir, fn) for fn in os.listdir(clones_dir) if fn.startswith(clip_safe + "_") and fn.endswith(".wav")],
+        all_clones = [
+            os.path.join(clones_dir, fn)
+            for fn in os.listdir(clones_dir)
+            if fn.startswith(clip_safe + "_") and fn.endswith(".wav")
+        ]
+        single_clones = sorted(
+            [p for p in all_clones if not os.path.basename(p).startswith(clip_safe + "_q3_")],
             key=lambda p: os.path.getmtime(p),
             reverse=True,
         )
-        if matching:
-            sample_src = matching[0]
+        neutral_q3 = sorted(
+            [p for p in all_clones if os.path.basename(p).startswith(clip_safe + "_q3_neutral_")],
+            key=lambda p: os.path.getmtime(p),
+            reverse=True,
+        )
+        if single_clones:
+            sample_src = single_clones[0]
+        elif neutral_q3:
+            sample_src = neutral_q3[0]
     sample_mp3 = os.path.join(config.VOICE_SAMPLES_DIR, f"{vid}.mp3")
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", sample_src, "-ac", "1", "-b:a", "96k", sample_mp3],

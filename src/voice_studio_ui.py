@@ -449,7 +449,7 @@ STUDIO_HTML = """<!DOCTYPE html>
                     <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
                     {% endif %}
                     <div class="hint mt8">{{ info.desc }}</div>
-                    <div class="cyber-audio-slot" data-src="/sample/{{ vid }}"></div>
+                    <div class="cyber-audio-slot" data-preload="none" data-src="/sample/{{ vid }}"></div>
                 </div>
                 <button type="button" class="btn btn-danger" onclick="deleteCustomVoice('{{ vid }}')">✕ Удалить</button>
             </div>
@@ -478,7 +478,7 @@ STUDIO_HTML = """<!DOCTYPE html>
                         <div class="row mt8" style="gap:4px;">{% for tg in vtags %}<span class="badge cyan">{{ tg }}</span>{% endfor %}</div>
                         {% endif %}
                         <div class="hint mt8">{{ info.desc }}</div>
-                        <div class="cyber-audio-slot" data-src="/sample/{{ vid }}"></div>
+                        <div class="cyber-audio-slot" data-preload="none" data-src="/sample/{{ vid }}"></div>
                     </div>
                     <button type="button" class="btn btn-danger" onclick="deleteCustomVoice('{{ vid }}')">✕ Удалить</button>
                 </div>
@@ -1092,7 +1092,10 @@ function testClone(sid, clipId, mode) {
             box.innerHTML = '<div class="hint" style="color:var(--amber);">' + esc(d.error) + '</div>';
             return;
         }
-        box.innerHTML = '<div class="hint" style="color:var(--green);">Тестовый клон (' + esc(d.engine) + '):</div>';
+        const fbNote = (mode === 'qwen' && String(d.engine || '').indexOf('fallback') !== -1)
+            ? '<div class="hint" style="color:var(--amber);">Qwen прогревался или был занят: прозвучал запасной ESpeech (нажми «Тест Qwen» ещё раз)</div>'
+            : '';
+        box.innerHTML = '<div class="hint" style="color:var(--green);">Тестовый клон (' + esc(d.engine) + '):</div>' + fbNote;
         mountCyberAudio(box, encodeURI(d.audio_url), { autoplay: true, fullWidth: true });
     }).catch(e => { box.innerHTML = '<div class="hint" style="color:var(--red);">' + esc(String(e)) + '</div>'; });
 }
@@ -1235,7 +1238,7 @@ function addVoiceToComplex(sid, clipId, f0) {
             row.id = 'cv-' + vc.id;
             row.innerHTML = '<div><b style="color:#fff;">' + esc(vc.name) + '</b> '
                 + '<span class="badge cyan">' + esc(vc.id) + '</span> '
-                + '<span class="badge">' + (vc.gender === 'male' ? 'Муж' : 'Жен') + ' · ' + esc(vc.f0) + ' Гц</span> '
+                + '<span class="badge">' + (vc.gender === 'male' ? 'Муж' : (vc.gender === 'female' ? 'Жен' : 'Нейтр')) + ' · ' + esc(vc.f0) + ' Гц</span> '
                 + '<span class="badge">' + esc(vc.subgroup_short || vc.subgroup || '') + '</span> '
                 + '<span class="badge">' + (vc.qwen ? 'Qwen' : 'ESpeech') + '</span>'
                 + tHtml
@@ -1707,7 +1710,7 @@ def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
                 data,
             )
             if res.get("ok") and callable(on_voice_changed):
-                vid = (res.get("voice") or {}).get("id") or str(data.get("id") or "").strip().lower()
+                vid = res.get("voice_id") or (res.get("voice_card") or {}).get("id") or str(data.get("id") or "").strip().lower()
                 if vid:
                     on_voice_changed(vid)
             return jsonify(res)
@@ -1731,8 +1734,10 @@ def register_studio_routes(app, on_voice_deleted=None, on_voice_changed=None):
         data = request.get_json(silent=True) or {}
         vid = str(data.get("voice_id") or "").strip()
         res = config.delete_custom_voice(vid)
-        if res.get("ok") and callable(on_voice_deleted):
-            on_voice_deleted(vid)
+        if res.get("ok"):
+            voice_studio._unarchive_workbench_voice(vid)
+            if callable(on_voice_deleted):
+                on_voice_deleted(vid)
         return jsonify(res)
 
     @app.route("/voice_studio/fix_text", methods=["POST"])

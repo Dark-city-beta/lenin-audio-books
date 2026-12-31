@@ -947,6 +947,21 @@ def normalize_numbers_and_dates(text: str) -> str:
     text = _TIME_RE.sub(_time, text)
     text = _HYPHEN_RE.sub(_hyphen, text)
     text = _UNIT_RE.sub(_unit, text)
+    # «Глава 1», «Глава 4», «Часть 2», «Книга 3» -> женское порядковое («Глава первая», «Глава четвёртая»)
+    def _chap_arabic(m):
+        word, num = m.group(1), int(m.group(2))
+        if not 1 <= num <= 200:
+            return m.group(0)
+        wl = word.lower()
+        info = _noun_info(wl)
+        if info:
+            return f"{word} {_ordinal(num, info['case'], info['gender'], 'sing')}"
+        gen = "femn" if wl.startswith(("глав", "част", "книг", "песн", "повест")) else "masc"
+        return f"{word} {_ordinal(num, 'nomn', gen, 'sing')}"
+    text = re.sub(
+        r"(?<![А-Яа-яЁё])(глав[аыеу]|част[ьи]|книг[аиеу]|песн[ьяи]|повест[ьи]|том[ауе]?|раздел[ауе]?|акт[ауе]?)\s+(\d{1,3})(?![\d\w\-°%]|[.,]\d)",
+        _chap_arabic, text, flags=re.IGNORECASE,
+    )
     text = _BEFORE_RE.sub(_before, text)
     for rx, repl in _LONE_UNITS:
         text = rx.sub(lambda m, r=repl: _keep_period(m, r), text)

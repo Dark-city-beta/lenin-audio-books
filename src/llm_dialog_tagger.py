@@ -244,15 +244,24 @@ class Roster:
         ka = _key(a)
         if not a or ka == _key(canon) or ka in NARRATOR_WORDS | UNKNOWN_WORDS | PRONOUNS | GENERIC_EPITHETS:
             return
-        info["aliases"].add(a)
+        # Если имя уточнено в скобках («Амон (Кустодес)»), голое базовое имя («Амон») в aliases не кладём
+        base_c, qual_c = self._split_qualifier(canon)
+        if qual_c and ka == _key(base_c):
+            self.ambiguous_aliases.add(ka)
+            if ka in self.alias:
+                del self.alias[ka]
+            return
         if ka in self.ambiguous_aliases:
             return
         prev = self.alias.get(ka)
         if prev is not None and prev != canon:
             del self.alias[ka]
             self.ambiguous_aliases.add(ka)
-        else:
-            self.alias[ka] = canon
+            for _c, _inf in self.chars.items():
+                _inf["aliases"] = {x for x in _inf["aliases"] if _key(x) != ka}
+            return
+        info["aliases"].add(a)
+        self.alias[ka] = canon
 
     @staticmethod
     def _split_qualifier(name: str):
@@ -397,6 +406,9 @@ class Roster:
                 self.ambiguous_aliases.add(first_k)
                 if first_k in self.alias:
                     del self.alias[first_k]
+                for _c in [canon, *same_base]:
+                    if _c in self.chars:
+                        self.chars[_c]["aliases"] = {x for x in self.chars[_c]["aliases"] if _key(x) != first_k}
 
     def drop_vocatives(self, canon: str, text: str) -> List[str]:
         """

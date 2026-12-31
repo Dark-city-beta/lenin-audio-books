@@ -482,6 +482,81 @@ def apply_sayings(text: str, sayings: List[Tuple[str, str]]) -> str:
     return text
 
 
+
+# ─── Контекстные правила WH40k: «Гор -> Хорус» и «круты/крута -> кр+уты/кр+ута» ───
+_GOR_BOOK_MARKERS = re.compile(
+    r"\b(?:Воител[ьяею]\s+Гор[ауе]?|примарх[ауе]?\s+Гор[ауе]?|Ерес[ьи]\s+Гора|Сын(?:ы|ов|ам|ами|ах)\s+Гора|Гор[ауе]?\s+Луперкал\w*|Магистр\w*\s+Войны\s+Гор[ауе]?|Владык\w*\s+Гор[ауе]?)\b"
+)
+_HORUS_PRESENT_RE = re.compile(r"\bХорус[ауе]?(?:ом)?\b")
+_KROOT_BOOK_MARKERS = re.compile(
+    r"\b(?:тау|т['’`]ау|крутов|круут\w*|гуэ['’`]ла|шас['’`]\w*|круту|крутам|крутами|крутах)\b",
+    re.IGNORECASE,
+)
+
+_GOR_MAP = {"Гор": "Хорус", "Гора": "Хоруса", "Гору": "Хорусу", "Гором": "Хорусом", "Горе": "Хорусе"}
+_GOR_WORD_RE = re.compile(r"(?<![А-Яа-яЁё+])(Гор(?:а|у|ом|е)?)(?![А-Яа-яЁё+])")
+_GOR_GEO_LEFT_RE = re.compile(
+    r"(?:\b(?:величественная|огромная|высокая|снежная|ч[её]рная|священная|каменная|старая|древняя|"
+    r"эта|та|сама|склон\w*|вершин\w*|подножи\w*|на|к|ко|по|у|над|под|из-за|возле|около|вокруг|через)\s+$|"
+    r"\b[а-яё]{3,}(?:ая|яя)\s+$)",
+    re.IGNORECASE,
+)
+_GOR_GEO_RIGHT_RE = re.compile(
+    r"^\s+(?:была|стояла|возвышалась|росла|уходила|нависала|тянулась|скрывалась|горела|рухнула|"
+    r"побежд[её]нным|мне|тебе|нам|вам|им|тому|тем|людям)\b",
+    re.IGNORECASE,
+)
+
+_KROOT_WORD_RE = re.compile(r"(?<![А-Яа-яЁё+])([Кк]рут(?:ы|а))(?![А-Яа-яЁё+])")
+_KROOT_INANIMATE_RE = re.compile(
+    r"\b(?:троп\w*|лестниц\w*|склон\w*|берег\w*|гор[аыуе]?|ступен\w*|подъ[её]м\w*|"
+    r"спуск\w*|обрыв\w*|стен\w*|скал\w*|дорог\w*|поворот\w*|вираж\w*|уступ\w*|откос\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_universe_book_flags(full_text: str, universe: str) -> Dict[str, bool]:
+    """Определяет книжные флаги контекстных правил вселенной (WH40k: перевод «Гор», наличие Тау/крутов)."""
+    if (universe or "").lower() != "warhammer40k" or not full_text:
+        return {}
+    return {
+        "horus_as_gor": bool(_GOR_BOOK_MARKERS.search(full_text)) and not bool(_HORUS_PRESENT_RE.search(full_text)),
+        "has_kroot": bool(_KROOT_BOOK_MARKERS.search(full_text)),
+    }
+
+
+def apply_universe_contextual(text: str, universe: str, book_flags: Optional[Dict[str, bool]] = None) -> str:
+    """Контекстные замены WH40k: «Гор -> Хорус» и «круты/крута -> кр+уты/кр+ута» только при книжных маркерах."""
+    if not text or (universe or "").lower() != "warhammer40k" or not book_flags:
+        return text
+    if book_flags.get("horus_as_gor") and "Гор" in text:
+        def _gor_sub(m):
+            w = m.group(1)
+            left = text[max(0, m.start() - 32):m.start()]
+            right = text[m.end():min(len(text), m.end() + 32)]
+            if w in ("Гора", "Гору", "Горе"):
+                if _GOR_GEO_LEFT_RE.search(left) or _GOR_GEO_RIGHT_RE.search(right):
+                    return w
+            # «Горе побеждённым!» / «Гора возвышалась» в начале предложения
+            if w in ("Гора", "Горе") and _GOR_GEO_RIGHT_RE.search(right):
+                return w
+            return _GOR_MAP.get(w, w)
+        text = _GOR_WORD_RE.sub(_gor_sub, text)
+
+    if book_flags.get("has_kroot") and ("крут" in text.lower()):
+        def _kroot_sub(m):
+            w = m.group(1)
+            lo = max(0, m.start() - 35)
+            hi = min(len(text), m.end() + 35)
+            left_cl = re.split(r"[.!?;:]", text[lo:m.start()])[-1]
+            right_cl = re.split(r"[.!?;:]", text[m.end():hi])[0]
+            if _KROOT_INANIMATE_RE.search(left_cl + " " + right_cl):
+                return w
+            return w[:2] + "+" + w[2:]
+        text = _KROOT_WORD_RE.sub(_kroot_sub, text)
+
+    return text
+
 # ─── Омограф «все/всё» ─────────────────────────────────────────────────
 
 _VSE_TOK = re.compile(r"[А-Яа-яЁё+]+")

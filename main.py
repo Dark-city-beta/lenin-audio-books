@@ -355,6 +355,11 @@ def run_pipeline(
     if sayings:
         script = [dict(e, text=stress_dict.apply_sayings(e.get("text", ""), sayings)) for e in script]
         report("tts", "  Как читать: " + ", ".join(f"{w} → {s}" for w, s in sayings))
+    u_flags = stress_dict.detect_universe_book_flags(" ".join(e.get("text", "") for e in script), stress_universe)
+    if any(u_flags.values()):
+        script = [dict(e, text=stress_dict.apply_universe_contextual(e.get("text", ""), stress_universe, u_flags)) for e in script]
+        active_f = [k for k, v in u_flags.items() if v]
+        report("tts", "  Контекстные правила вселенной: " + ", ".join(active_f))
     # Правила вселенной (шапка словаря «# правила:»): номер мира числом, «на Истваане V» -> «на Истваане пять»
     if "номер-название" in stress_dict.universe_rules(stress_universe):
         from src.text_normalizer import roman_after_names

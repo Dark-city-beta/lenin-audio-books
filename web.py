@@ -4184,6 +4184,10 @@ def _prepare_preview_text(text: str, synth: str) -> str:
     sayings = stress_dict.load_sayings(input_file or None, series_name, universe=universe)
     if sayings:
         t = stress_dict.apply_sayings(t, sayings)
+    full_book_txt = " ".join(e.get("text", "") for e in (state.get("script") or [])) or t
+    u_flags = stress_dict.detect_universe_book_flags(full_book_txt, universe)
+    if any(u_flags.values()):
+        t = stress_dict.apply_universe_contextual(t, universe, u_flags)
     if "номер-название" in stress_dict.universe_rules(universe):
         from src.text_normalizer import roman_after_names
         t = roman_after_names(t)

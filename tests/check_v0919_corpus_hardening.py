@@ -214,5 +214,53 @@ def _test_v0920_fixes():
 
 _test_v0920_fixes()
 
+
+print("=== 8. v0.9.21: контекстные Гор/круты, Глава 1 -> первая, чистые aliases у тёзок ===")
+def _test_v0921_fixes():
+    from src import stress as _st
+    from src.text_normalizer import normalize_text_for_speech
+    from src.llm_dialog_tagger import Roster
+
+    # Контекстный Гор -> Хорус (только в книге со старым переводом без Хорус, без географии)
+    f_gor = _st.detect_universe_book_flags("Воитель Гор возглавил Сыны Гора в Ересь Гора.", "warhammer40k")
+    f_hor = _st.detect_universe_book_flags("Воитель Гор и Хорус Луперкаль.", "warhammer40k")
+    f_ts  = _st.detect_universe_book_flags("На планете Агхору стояла величественная Гора.", "warhammer40k")
+    check("v0921 флаг horus_as_gor в старом переводе", f_gor.get("horus_as_gor") is True, str(f_gor))
+    check("v0921 флаг horus_as_gor выключен если есть Хорус", f_hor.get("horus_as_gor") is False, str(f_hor))
+    check("v0921 флаг horus_as_gor выключен в Тысяче Сынов", f_ts.get("horus_as_gor") is False, str(f_ts))
+
+    out_gor = _st.apply_universe_contextual(
+        "Воители Гора шли вперёд. Гор кивнул. Величественная Гора была осью мира. Гора возвышалась. На Горе лежал снег. Горе побеждённым!",
+        "warhammer40k", f_gor
+    )
+    check("v0921 Гор->Хорус с защитой географии",
+          "Воители Хоруса" in out_gor and "Хорус кивнул" in out_gor
+          and "Величественная Гора была" in out_gor and "Гора возвышалась" in out_gor
+          and "На Горе лежал" in out_gor and "Горе побеждённым" in out_gor, out_gor)
+
+    # Контекстные круты/крута (только с маркерами Тау/крутов и без тропа/склоны)
+    f_kr = _st.detect_universe_book_flags("Наёмники тау и отряд крутов под командой шас'о.", "warhammer40k")
+    f_nokr = _st.detect_universe_book_flags("Тропа крута, склоны круты.", "warhammer40k")
+    check("v0921 флаг has_kroot с Тау", f_kr.get("has_kroot") is True and f_nokr.get("has_kroot") is False)
+    out_kr = _st.apply_universe_contextual("Круты налетели, крута убили. Но тропа крута и склоны круты.", "warhammer40k", f_kr)
+    check("v0921 круты/крута контекстно",
+          "Кр+уты налетели, кр+ута убили" in out_kr and "тропа крута и склоны круты" in out_kr, out_kr)
+
+    # Глава 1 / Глава 4 -> женское порядковое
+    ch1 = normalize_text_for_speech("Глава 1. ГОРА")
+    ch4 = normalize_text_for_speech("Глава 4. ПРИГОВОР")
+    check("v0921 Глава 1 -> Глава первая", "Глава первая" in ch1, ch1)
+    check("v0921 Глава 4 -> Глава четвёртая", "Глава четвёртая" in ch4, ch4)
+
+    # У Амон (Кустодес) в aliases нет голого «Амон»
+    r3 = Roster()
+    r3.add("Амон", "male", ["капитан Девятого братства"])
+    r3.add("Амон (Кустодес)", "male", ["Амон", "кустодий"])
+    check("v0921 голое Амон не попало в aliases Амон (Кустодес)",
+          "Амон" not in r3.chars["Амон (Кустодес)"]["aliases"] and "амон" in r3.ambiguous_aliases,
+          str(r3.chars["Амон (Кустодес)"]["aliases"]))
+
+_test_v0921_fixes()
+
 print(f"\nИТОГ: {passed} OK, {failed} FAIL")
 sys.exit(1 if failed else 0)

@@ -111,7 +111,7 @@ print("=== 5. Канон WH40k, 3 вида апострофов и BPE-защи�
 forms = stress.load_forms(None, "", universe="warhammer40k")
 say = stress.load_sayings(None, "", universe="warhammer40k")
 ap_test = stress.apply_sayings(stress.apply("Т'Кар, Т’Кар, Т`Кар, Жиллиман, Тизка, Малкадор, Механикум, Механикус, Омегон.", forms), say)
-check("Все 3 вида апострофа у Т'Кар/Т’Кар/Т`Кар -> Ткар", ap_test.count("Ткар") == 3, ap_test)
+check("Все 3 вида апострофа у Т'Кар/Т’Кар/Т`Кар -> Тэк+ар", ap_test.count("Тэк+ар") == 3, ap_test)
 check("Утверждённые ударения применены", "Жиллим+ан" in ap_test and "Т+изка" in ap_test and "Малкад+ор" in ap_test and "Мех+аникум" in ap_test and "Мех+аникус" in ap_test, ap_test)
 q_fixed = qwen_text.fix_stressed("Омегон и Категория", "Омег+он и Катег+ория")
 check("BPE-защита Qwen3-TTS снимает '+' с Омег+он и Катег+ория", "Омегон" in q_fixed and "Категория" in q_fixed, q_fixed)
@@ -123,6 +123,96 @@ r.add("Амон (Кустодес)", "male", [])
 check("Оба Амона хранятся раздельно в Roster", "Амон (Тысяча Сынов)" in r.chars and "Амон (Кустодес)" in r.chars, list(r.chars.keys()))
 check("Голое 'амон' помечено как ambiguous_aliases", "амон" in r.ambiguous_aliases, str(r.ambiguous_aliases))
 check("resolve('Амон (Кустодес)') не перенаправляется на Тысячу Сынов", r.resolve("Амон (Кустодес)") == "Амон (Кустодес)")
+
+
+print("=== 7. v0.9.20 регрессионные тесты (5 багов из verify_v0919) ===")
+def _test_v0920_fixes():
+    import re, yaml
+    from src.parser_fb2 import _extract_xml_text, _clean_text
+    from src.parser_txt import segment_paragraph
+    from src import stress as _st
+    from src.stress import mark_vse
+    from src.yoficator import yoficate
+    from src.llm_dialog_tagger import Roster, explicit_speakers, _scene_namesake_warnings
+    from lxml import etree
+
+    # 1. Гора != Хоруса, крута/круты без +, Т’Кар -> Тэк+ар, Слаанешь -> Слаан+еш
+    f_wh = _st.load_forms(None, "", universe="warhammer40k")
+    s_wh = _st.load_sayings(None, "", universe="warhammer40k")
+    s_gora = _st.apply_sayings(_st.apply("Величественная Гора на Агхору, тропа крута, склоны круты.", f_wh), s_wh)
+    check("v0920 Гора не Хоруса", "Хоруса" not in s_gora and "Гора" in s_gora, s_gora)
+    check("v0920 крута/круты без +", "кр+ута" not in s_gora and "кр+уты" not in s_gora, s_gora)
+    s_tkar = _st.apply_sayings(_st.apply("Фозис Т’Кар, Т'Кар и Т`Кар против Слаанешь.", f_wh), s_wh)
+    check("v0920 Т’Кар -> Тэк+ар (все 3 апострофа)", s_tkar.count("Тэк+ар") == 3, s_tkar)
+    check("v0920 Слаанешь -> Слаан+еш", "Слаан+еш" in s_tkar and "Слаан+ешь" not in s_tkar, s_tkar)
+
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "universes", "warhammer40k.canon.yaml"), encoding="utf-8") as f:
+        ydata = yaml.safe_load(f)
+    seen_norm = set()
+    dups = []
+    for t in ydata.get("terms", []):
+        k = re.sub(r"[\x27\u2019`]", "'", t.get("word", "")).lower()
+        if k in seen_norm:
+            dups.append(k)
+        seen_norm.add(k)
+    check("v0920 нет дублей апострофов в canon.yaml", not dups, str(dups))
+
+    # 2. Пробел после сноски между двумя <emphasis>
+    xml_p = etree.fromstring(
+        b'<p><emphasis>\xd0\xa2\xd0\xb5\xd1\x80\xd1\x80\xd1\x8b.</emphasis>'
+        b'<a type="note">[1]</a>'
+        b'<emphasis>\xd0\x92\xd0\xb5\xd1\x80\xd0\xbe\xd1\x8f\xd1\x82\xd0\xbd\xd0\xbe</emphasis></p>'
+    )
+    ex1 = _clean_text(_extract_xml_text(xml_p))
+    check("v0920 сноска между <emphasis> Терры. Вероятно", ex1 == "Терры. Вероятно", ex1)
+    ex2 = _clean_text("из-за Ормузда,и отчасти 004.M31 и 3.14, т.е. ok.ru")
+    check("v0920 Ормузда, и + защита 004.M31/3.14/т.е./ok.ru",
+          "Ормузда, и" in ex2 and "004.M31" in ex2 and "3.14" in ex2 and "т.е." in ex2 and "ok.ru" in ex2, ex2)
+
+    # 4. Ёфикатор: не о чем / не в чем + 3 FP mark_vse
+    y_neg = yoficate("Волноваться не о чем, упрекнуть не в чем, не на чем, не с чем, не при чем. Но о чем речь и ни в чем?")
+    check("v0920 не о чем / не в чем остаются с е",
+          "не о чем" in y_neg and "не в чем" in y_neg and "не на чем" in y_neg and "не с чем" in y_neg and "не при чем" in y_neg, y_neg)
+    check("v0920 о чём / ни в чём получают ё", "о чём" in y_neg and "ни в чём" in y_neg, y_neg)
+
+    for label, phrase in [
+        ("они все снаружи", "Я думал, они все снаружи остались."),
+        ("не все ещё улетели", "Значит, не все ещё улетели."),
+        ("все выше званием", "А все выше званием могли и не существовать."),
+    ]:
+        y_res = mark_vse(yoficate(phrase))
+        check(f"v0920 {label} != всё", "всё" not in y_res.lower(), y_res)
+
+    # 5. Ремарка внутри кавычек-ёлочек + тёзки + явная ремарка Хаэдо
+    segs, _ = segment_paragraph("«Неприкасаемые, - раздался в его мозгу голос, сохранивший знакомые модуляции. - Могущественные, но не слишком»")
+    check("v0920 сплит ремарки в ёлочках",
+          len(segs) == 3 and segs[0]["type"] == "dialogue" and segs[1]["type"] == "narrator" and segs[2]["type"] == "dialogue",
+          str([(s["type"], s["text"]) for s in segs]))
+
+    r2 = Roster()
+    r2.add("Амон", "male", ["капитан Девятого братства", "советник Магнуса"])
+    r2.add("Амон (Кустодес)", "male", ["Амон Тауромах"])
+    check("v0920 тёзки Амон и Амон (Кустодес) не сливаются",
+          "Амон" in r2.chars and "Амон (Кустодес)" in r2.chars, str(list(r2.chars.keys())))
+
+    mini = [
+        {"type": "dialogue", "pid": 1, "speaker": "Амон (Кустодес)", "gender": "male", "text": "- Охрана Императора."},
+        {"type": "narrator", "pid": 1, "speaker": "narrator", "text": "осторожно ответил Амон."},
+        {"type": "dialogue", "pid": 2, "speaker": "Магнус", "gender": "male", "text": "- Система идентифицировала метки,"},
+        {"type": "narrator", "pid": 2, "speaker": "narrator", "text": "сказал Хаэдо."},
+    ]
+    explicit_speakers(mini, r2)
+    check("v0920 осторожно ответил Амон не сбивает Амон (Кустодес)",
+          mini[0]["speaker"] == "Амон (Кустодес)", mini[0]["speaker"])
+    check("v0920 сказал Хаэдо создаёт и назначает Хаэдо",
+          mini[2]["speaker"] == "Хаэдо" and "Хаэдо" in r2.chars, mini[2]["speaker"])
+
+    warns = _scene_namesake_warnings(
+        "Ты носишь древнее имя, Амон. Так же зовут моего адъютанта.", r2, {}
+    )
+    check("v0920 детектор тёзок в сцене", bool(warns), str(warns))
+
+_test_v0920_fixes()
 
 print(f"\nИТОГ: {passed} OK, {failed} FAIL")
 sys.exit(1 if failed else 0)

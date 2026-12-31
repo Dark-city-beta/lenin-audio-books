@@ -15,7 +15,7 @@ try:
 except ImportError:  # запуск из src/
     from text_normalizer import _morph
 
-RULES_TAG = "qr6-20261231"  # в ключе кэша голосов Qwen: сменить при любой правке правил ниже
+RULES_TAG = "qr7-20261231"  # в ключе кэша голосов Qwen: сменить при любой правке правил ниже
 
 _VOW = set("аеёиоуыэюя")
 _B = r"(?<![А-Яа-яЁё+\-])"
@@ -232,6 +232,7 @@ def fix_stressed(text: str, marked: str) -> str:
     marked = re.sub(r"(?i)([Бб])\+?езоп\+([Аа]сн)", r"\1езоп\2", marked)
     marked = re.sub(r"(?i)([Кк])атег\+([Оо]ри)", r"\1атег\2", marked)
     marked = re.sub(r"(?i)([Оо])мег\+([Оо]н)", r"\1мег\2", marked)
+    marked = re.sub(r"(?i)([Сс]лаан)\+([Ее]шь)", r"\1\2", marked)
     # Защита наречий по-своему / по-моему / по-твоему от ударения Silero на конечную -у
     marked = re.sub(r"(?i)(?<![А-Яа-яЁё+])([Пп])\+?о-(св|м|тв)\+?оем\+?у(?![А-Яа-яЁё+])", r"\1о-\2+оему", marked)
     return marked

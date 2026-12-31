@@ -236,7 +236,12 @@ def _extract_xml_text(element) -> str:
         if is_note:
             tail = child.tail or ""
             prev_ch = "".join(parts)[-1:] if parts else ""
-            if prev_ch in ".,!?;:" and tail and tail[0].isalpha():
+            next_ch = tail[:1]
+            if not next_ch:
+                nxt = child.getnext()
+                if nxt is not None:
+                    next_ch = "".join(nxt.itertext()).lstrip()[:1]
+            if prev_ch in ".,!?;:" and next_ch and next_ch.isalpha():
                 parts.append(" ")
             if tail:
                 parts.append(tail)
@@ -403,6 +408,8 @@ _TEXT_NOTE_NOSPACE_RE = re.compile(r"([.,!?;:])[\[(\{]\d{1,3}[\])\}](?=[А-Яа-
 _TEXT_NOTE_TIGHT_RE = re.compile(r"(?<=[А-Яа-яЁёA-Za-z.,!?;:])[\[(\{]\d{1,3}[\])\}]")
 _PRIM_PER_RE = re.compile(r"\s*[\[(]\s*прим\.?\s*пер(?:ев)?\.?\s*[\])]", re.IGNORECASE)
 _VOX_PLUS_FRAME_RE = re.compile(r"(?:^|\s)\+{3,}\s*|\s*\+{3,}(?:$|\s)")
+# Склейка после удаления сноски на стыке тегов: «Терры.Вероятно», «Ормузда,и» (не трогает 004.M31, 3.14, т.е., URL)
+_PUNCT_GLUE_RE = re.compile(r"(?<!\.)([А-Яа-яЁё]{2,}[.,!?;:])([А-Яа-яЁё])")
 
 
 def _clean_text(text: str) -> str:
@@ -415,5 +422,6 @@ def _clean_text(text: str) -> str:
     # Рамки вокс/астропатических передач «+++ текст +++»: убираем только плюсы, текст оставляем
     if "+++" in text:
         text = _VOX_PLUS_FRAME_RE.sub(" ", text)
+    text = _PUNCT_GLUE_RE.sub(r"\1 \2", text)
     text = re.sub(r'\s+', ' ', text)
     return _fix_ocr_breaks(text.strip())

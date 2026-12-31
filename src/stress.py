@@ -509,6 +509,21 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
     if nxt == "кроме" and "," in gap_after:
         return "все"  # «все, кроме неё»
     if nxt and not end:
+        # 1) «они/мы/вы все <слово>» (кроме «всё равно/ещё/время/же/таки»): «они все снаружи остались» -> все
+        if prev in _VSE_PL_PRON and not re.search(r"\S", gap_before) and nxt not in {"равно", "ещё", "еще", "время", "же", "таки"}:
+            return "все"
+        # 2) «не все ещё <глагол/причастие мн.ч.>» («не все ещё улетели») -> все
+        if prev == "не" and not re.search(r"\S", gap_before) and nxt in ("ещё", "еще"):
+            if not _vse_morph:
+                import pymorphy3
+                _vse_morph.append(pymorphy3.MorphAnalyzer())
+            morph = _vse_morph[0]
+            for k in range(i + 2, min(i + 5, len(toks))):
+                if re.search(r"[.!?;:,]", text[toks[k - 1].end():toks[k].start()]):
+                    break
+                kp = morph.parse(toks[k].group(0).replace("+", "").lower())
+                if kp and any(p.tag.POS in ("VERB", "PRTS", "ADJS") and "plur" in p.tag for p in kp[:2]):
+                    return "все"
         if nxt in _VSE_YO_NEXT:
             return "всё"  # всё равно, всё же, всё время
         if nxt in _VSE_PL_NEXT:
@@ -525,6 +540,12 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
         parses = morph.parse(check_word)
         t = parses[0].tag
         if "COMP" in t:
+            # 3) «А все выше званием ... могли» -> все (но «Ребята всё чаще выходят» -> всё!)
+            if nxt in ("выше", "ниже", "старше", "моложе"):
+                if i + 2 < len(toks) and not re.search(r"[.!?;:,]", text[toks[i + 1].end():toks[i + 2].start()]):
+                    p2 = morph.parse(toks[i + 2].group(0).replace("+", "").lower())
+                    if p2 and any(p.tag.POS == "NOUN" and "ablt" in p.tag for p in p2[:2]):
+                        return "все"
             return "всё"  # всё больше, всё чаще
         if t.POS in {"PRTS", "ADJS"} and "neut" in t and "sing" in t:
             return "всё"  # всё кончено, всё готово

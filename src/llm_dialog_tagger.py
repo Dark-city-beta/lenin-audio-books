@@ -72,9 +72,10 @@ SYSTEM_PROMPT = (
     "выбирай говорящего прежде всего среди них. Главный герой книги не говорит в сцене, где его нет: "
     "упоминание его имени в чужой реплике («а Иван опять опоздал») не значит, что он здесь. "
     "Обращение «отец», «брат», «госпожа» в реплике подсказывает, кто с кем говорит.\n"
-    "8б. Тёзки: если в книге есть два разных персонажа с одинаковым именем, но разными титулами или фракциями (например, «Амон (Тысяча Сынов)» и «Амон (Кустодес)»), НЕ сливай их в одного спикера - различай по контексту сцены с уточнением в скобках.\n"
+    "8б. Тёзки: если в книге есть два разных персонажа с одинаковым именем, но разными титулами или фракциями (например, «Амон (Тысяча Сынов)» и «Амон (Кустодес)»), НЕ сливай их в одного спикера - обязательно задавай второго отдельным персонажем с уточнением в скобках (например «Амон (Кустодес)») и используй это имя для всех его реплик в сцене.\n"
+    "8в. Явная ремарка с именем («сказал Хаэдо», «ответил Ятири») всегда имеет приоритет: отдавай реплику и её продолжение в том же абзаце именно этому персонажу и добавляй его в characters.\n"
     "9. Если определить невозможно, верни «Неизвестный». Не делай персонажей из неодушевлённых слов, "
-    "местоимений и обрывков слов («Света» из «света», «Твой», «Машин» не персонажи).\n"
+    "местоимений, обрывков слов («Света» из «света», «Твой», «Машин») и из первого слова самой реплики (если реплика начинается с «Неприкасаемые, - раздался голос», «Неприкасаемые» - не имя говорящего).\n"
     "Ответ строго JSON без пояснений: {\"speakers\": {\"<номер>\": \"Имя\"}, \"thoughts\": [номера], "
     "\"characters\": [{\"name\": \"Имя\", \"gender\": \"male\" или \"female\", \"aliases\": [\"вариант\"]}]}. "
     "В characters только новые персонажи, новые варианты имени известных и известные персонажи "
@@ -262,25 +263,40 @@ class Roster:
 
     def _by_tokens(self, name: str) -> Optional[str]:
         """«Азек Ариман» = «Ариман», «Брат Ктесиас» = «Ктесиас»: общее имя собственное.
-        Тёзки с разными уточнениями в скобках («Амон (Тысяча Сынов)» vs «Амон (Кустодес)») НЕ сливаются."""
+        Тёзки с разными уточнениями в скобках («Амон (Тысяча Сынов)» vs «Амон (Кустодес)»)
+        или уточнённый тёзка поверх голого имени («Амон (Кустодес)» vs «Амон») НЕ сливаются."""
         base_new, qual_new = self._split_qualifier(name)
-        if qual_new:
-            for canon in self.chars:
-                base_c, qual_c = self._split_qualifier(canon)
-                if _key(base_c) == _key(base_new) and qual_c and qual_c != qual_new:
-                    return None
         toks = {_key(t) for t in base_new.split() if _is_proper(t)}
         if not toks:
             return None
+        if qual_new:
+            for canon, info in self.chars.items():
+                base_c, qual_c = self._split_qualifier(canon)
+                if _key(base_c) == _key(base_new) or (toks & {_key(t) for t in base_c.split() if _is_proper(t)}):
+                    if qual_c and qual_c != qual_new:
+                        return None
+                    if not qual_c:
+                        al_blob = " ".join(_key(a) for a in info["aliases"])
+                        if qual_new not in al_blob:
+                            return None
         hits = []
         for canon, info in self.chars.items():
-            _bc, qual_c = self._split_qualifier(canon)
+            bc, qual_c = self._split_qualifier(canon)
             if qual_new and qual_c and qual_new != qual_c:
                 continue
+            if qual_new and not qual_c:
+                al_blob = " ".join(_key(a) for a in info["aliases"])
+                if qual_new not in al_blob:
+                    continue
             for variant in [canon, *info["aliases"]]:
                 vb, _ = self._split_qualifier(variant)
                 vt = {_key(t) for t in vb.split() if _is_proper(t)}
-                if vt and (vt <= toks or toks <= vt):
+                if not vt:
+                    continue
+                shared = vt & toks
+                if shared and shared <= self.ambiguous_aliases and vt != toks:
+                    continue
+                if vt <= toks or toks <= vt:
                     hits.append(canon)
                     break
         return hits[0] if len(set(hits)) == 1 else None
@@ -370,13 +386,17 @@ class Roster:
             # «я», «он» и общие эпитеты («воин», «легионер») не могут быть глобальными алиасами
             self._bind_alias(a, canon, info)
         base_c, qual_c = self._split_qualifier(canon)
-        if qual_c:
-            kb = _key(base_c)
-            same_base = [c for c in self.chars if _key(self._split_qualifier(c)[0]) == kb]
-            if len(same_base) >= 2 and kb:
-                self.ambiguous_aliases.add(kb)
-                if kb in self.alias:
-                    del self.alias[kb]
+        toks_c = [_key(t) for t in base_c.split() if _is_proper(t)]
+        first_k = toks_c[0] if toks_c else _key(base_c)
+        if first_k:
+            same_base = [
+                c for c in self.chars
+                if c != canon and first_k in {_key(t) for t in self._split_qualifier(c)[0].split() if _is_proper(t)}
+            ]
+            if same_base:
+                self.ambiguous_aliases.add(first_k)
+                if first_k in self.alias:
+                    del self.alias[first_k]
 
     def drop_vocatives(self, canon: str, text: str) -> List[str]:
         """
@@ -489,7 +509,10 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
         cur_spk = e.get("speaker")
         has_known_spk = bool(cur_spk) and cur_spk not in (UNKNOWN_SPEAKER, UNKNOWN_FEMALE, UNKNOWN_SECOND)
         canon = None
+        _PREPS = {"к", "ко", "о", "об", "обо", "в", "во", "на", "с", "со", "от", "у", "для", "про", "из", "по", "за", "перед", "над", "под", "при"}
         for k, word in enumerate(head):
+            if k > 0 and head[k - 1].lower() in _PREPS:
+                continue
             if word == "я":
                 canon = roster.resolve(FIRST_PERSON)
             else:
@@ -497,15 +520,30 @@ def explicit_speakers(script: List[Dict], roster: "Roster") -> int:
                 canon = roster.resolve(pair) if len(head) > k + 1 and head[k + 1][:1].isupper() else None
                 if canon not in roster.chars:
                     kw = _key(word)
-                    # Общие родовые слова («воин», «легионер», «солдат») и спорные алиасы не смеют
-                    # перезаписывать уже назначенного персонажа в ремарках вроде «сказал воин»
+                    # Общие родовые слова («воин», «легионер», «солдат») и спорные тёзки не смеют
+                    # перезаписывать уже назначенного персонажа в ремарках вроде «сказал воин» / «ответил Амон»
                     if has_known_spk and (kw in GENERIC_EPITHETS or kw in roster.ambiguous_aliases):
                         continue
-                    canon = roster.resolve(word[:1].upper() + word[1:])
+                    cand = roster.resolve(word[:1].upper() + word[1:])
+                    if cand in roster.chars:
+                        canon = cand
+                    elif (word[:1].isupper() and _is_proper(word)
+                          and kw not in GENERIC_EPITHETS and kw not in roster.ambiguous_aliases
+                          and kw not in NARRATOR_WORDS and kw not in UNKNOWN_WORDS and kw not in PRONOUNS
+                          and cand and cand != UNKNOWN_SPEAKER):
+                        # Явное имя в ремарке («сказал Хаэдо.»), которого модель забыла добавить в characters
+                        v_txt = rt[verb.start():verb.end()].lower()
+                        g_new = "female" if v_txt.endswith(("ла", "лась")) else "male"
+                        roster.add(cand, g_new, [])
+                        canon = roster.resolve(cand)
             if canon in roster.chars:
                 break
         if canon not in roster.chars or canon == cur_spk:
             continue
+        # Не сбрасывать уточнённого тёзку («Амон (Кустодес)») обратно на голое имя («Амон»)
+        if has_known_spk and _key(roster._split_qualifier(canon)[0]) == _key(roster._split_qualifier(cur_spk)[0]):
+            if roster._split_qualifier(cur_spk)[1] and not roster._split_qualifier(canon)[1]:
+                continue
         e["speaker"] = canon
         e["gender"] = roster.chars[canon]["gender"] or e.get("gender")
         n += 1
@@ -926,6 +964,84 @@ def stabilize_two_party_scenes(script: List[Dict], roster: Optional["Roster"] = 
     return changes
 
 
+
+_NAMESAKE_CUE_RE = re.compile(
+    r"(?:так\s+же\s+зовут|носишь\s+[^.!?]{0,40}\s+имя|т[её]зк\w*|идентифицировал\s+как\s+[А-ЯЁ]|однофамил)",
+    re.IGNORECASE,
+)
+_FACTION_WORDS_RE = re.compile(
+    r"\b(кустоди\w*|кустодес|инквизитор\w*|страж\w*|летопис\w*|волк\w*|сестр\w*|демон\w*|орк\w*|эльдар\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _detect_book_namesakes(script: List[Dict]) -> Dict[str, List[str]]:
+    """Находит тёзок в секции «Действующие лица» («Амон - капитан...» и «Амон - страж-кустодий»)."""
+    seen: Dict[str, List[str]] = {}
+    for e in script[:250]:
+        if e.get("type") != "narrator":
+            continue
+        t = (e.get("text") or "").strip()
+        m = re.match(r"^([А-ЯЁ][а-яё]+)\s*[\u2014\u2013\-]\s*(.{4,120})$", t)
+        if m:
+            nm, desc = m.group(1), m.group(2).strip()
+            k = _key(nm)
+            if _is_proper(nm) and k not in GENERIC_EPITHETS:
+                lst = seen.setdefault(k, [])
+                if desc not in lst:
+                    lst.append(desc)
+    return {k: v for k, v in seen.items() if len(v) >= 2}
+
+
+def _scene_namesake_warnings(chunk_text: str, roster: "Roster", book_namesakes: Dict[str, List[str]]) -> List[str]:
+    """Если в текущей сцене упоминается известный персонаж в контексте тёзки или иной фракции,
+    помечает имя как спорное (ambiguous_aliases) и возвращает подсказки для LLM."""
+    warnings = []
+    has_cue = bool(_NAMESAKE_CUE_RE.search(chunk_text))
+    factions = {m.group(1).lower() for m in _FACTION_WORDS_RE.finditer(chunk_text)}
+    for canon, info in list(roster.chars.items()):
+        base, qual = roster._split_qualifier(canon)
+        toks = [t for t in base.split() if _is_proper(t)]
+        if not toks:
+            continue
+        first = toks[0]
+        k = _key(first)
+        if len(k) < 3:
+            continue
+        stem = re.escape(first[:max(3, len(first) - 1)])
+        if not re.search(rf"(?<![А-Яа-яЁё]){stem}[а-яё]*", chunk_text):
+            continue
+        al_blob = " ".join(_key(a) for a in info["aliases"]) + " " + qual
+        trigger = False
+        reason = ""
+        if k in book_namesakes:
+            trigger = True
+            reason = "; ".join(book_namesakes[k][:3])
+        elif has_cue:
+            trigger = True
+            reason = "в тексте прямо указано, что это тёзка уже известного персонажа"
+        elif factions and info["aliases"]:
+            for sent in re.split(r"[.!?\n]+", chunk_text):
+                if re.search(rf"(?<![А-Яа-яЁё]){stem}[а-яё]*", sent):
+                    sf = [m.group(1).lower() for m in _FACTION_WORDS_RE.finditer(sent)]
+                    new_f = [w for w in sf if w[:5] not in al_blob]
+                    if new_f:
+                        trigger = True
+                        reason = f"в сцене названа другая роль/фракция ({new_f[0]}), отличная от «{', '.join(sorted(info['aliases'])[:2])}»"
+                        break
+        if trigger:
+            roster.ambiguous_aliases.add(k)
+            if k in roster.alias:
+                del roster.alias[k]
+            al_str = ", ".join(sorted(info["aliases"])[:2]) or canon
+            warnings.append(
+                f"ВНИМАНИЕ (ТЁЗКИ): в сцене может действовать ДРУГОЙ персонаж по имени «{first}» "
+                f"(НЕ прежний «{canon}: {al_str}»; признак: {reason}). "
+                f"Если это другой персонаж, обязательно назови его с уточнением в скобках (например, «{first} (Кустодес)») "
+                f"и используй это имя с уточнением для ВСЕХ его реплик в этом фрагменте!"
+            )
+    return warnings
+
 def refine_dialogues(
     script: List[Dict],
     mode: str = "hybrid",
@@ -954,6 +1070,7 @@ def refine_dialogues(
     max_chars = getattr(config, "LLM_CHUNK_CHARS", 3500)
     chunks = make_chunks(script, max_chars)
     roster = Roster(book_aliases, series_chars)
+    book_namesakes = _detect_book_namesakes(script)
     report(f"  [LLM] Разметка говорящих через Qwen: {len(chunks)} фрагментов, "
            f"{sum(1 for e in script if e.get('type') == 'dialogue')} реплик"
            + (f", персонажей серии: {len(series_chars)}" if series_chars else ""))
@@ -1010,15 +1127,48 @@ def refine_dialogues(
                                            if script[j].get("type") != "dialogue"))
             if here:
                 user += f"В авторском тексте сцены названы: {', '.join(here)}\n\n"
+        chunk_all_text = "\n".join(script[j].get("text", "") for j in range(start, end))
+        ns_warns = _scene_namesake_warnings(chunk_all_text, roster, book_namesakes)
+        if ns_warns:
+            user += "\n".join(ns_warns) + "\n\n"
         user += ("Фрагмент:\n" + "\n".join(lines)
                  + f"\n\nНужно разметить строки: {', '.join(map(str, targets))}")
         try:
             ans = client.chat_json(SYSTEM_PROMPT, user, max_tokens=min(2500, 300 + 30 * len(targets)),
                                    thinking=getattr(config, "LLM_THINKING", False))
+            # Отсеиваем выдуманных спикеров, взятых моделью из первого слова самой реплики («Неприкасаемые»)
+            # когда такое слово НЕ встречается в авторских ремарках этого фрагмента и не известно заранее
+            pre_known = set(roster.chars.keys())
+            narr_blob = " ".join(script[j].get("text", "") for j in range(start, end) if script[j].get("type") == "narrator").lower()
+            first_quote_words = set()
+            for j in targets:
+                m_fw = re.match(r'^[\s«"\-\u2014\u2013]*([А-ЯЁ][а-яё]{3,})(?=[,!?\.»\s]|$)', script[j].get("text", ""))
+                if m_fw:
+                    first_quote_words.add(_key(m_fw.group(1)))
+
+            def _is_quote_word_hallucination(nm: str) -> bool:
+                k_nm = _key(nm)
+                if not k_nm or " " in nm.strip() or nm in pre_known or k_nm in roster.alias:
+                    return False
+                if k_nm not in first_quote_words:
+                    return False
+                # Если слово не стоит как имя в ремарке («сказал X» / «ответил X»), это ложный спикер из текста реплики
+                if not re.search(rf"(?:сказал|ответил|спросил|произн[её]с|добавил|пояснил|крикнул|шепнул|подумал|послал)\w*\s+{re.escape(k_nm[:max(4, len(k_nm)-2)])}", narr_blob):
+                    return True
+                return False
+
             for c in ans.get("characters") or []:
                 if isinstance(c, dict) and c.get("name"):
-                    roster.add(str(c["name"]), c.get("gender"), c.get("aliases") or [])
-            speakers = ans.get("speakers") or {}
+                    cname = str(c["name"]).strip()
+                    if _is_quote_word_hallucination(cname):
+                        continue
+                    roster.add(cname, c.get("gender"), c.get("aliases") or [])
+            speakers = {}
+            for k_sp, v_sp in (ans.get("speakers") or {}).items():
+                if v_sp is not None and _is_quote_word_hallucination(str(v_sp)):
+                    speakers[k_sp] = UNKNOWN_SPEAKER
+                else:
+                    speakers[k_sp] = v_sp
             thoughts = set()
             for t in ans.get("thoughts") or []:
                 try:
@@ -1092,6 +1242,13 @@ def refine_dialogues(
         if stab:
             report(f"  [LLM] Сглажены случайные перескоки говорящего в диалоге двоих: {len(stab)}")
     unknown_genders(script)
+
+    # Пересчитываем точное число реплик после explicit_speakers / continue_speakers / fix_alternation
+    for info in roster.chars.values():
+        info["lines"] = 0
+    for e in script:
+        if e.get("type") == "dialogue" and e.get("speaker") in roster.chars:
+            roster.chars[e["speaker"]]["lines"] += 1
 
     # Пол, который модель так и не назвала: берём из разметки реплик (эвристика по глаголам)
     for name, info in roster.chars.items():

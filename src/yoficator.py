@@ -196,11 +196,15 @@ def yoficate(text: str, mark_vse_pl: bool = False) -> str:
         prep, word = m.group(1), m.group(2)
         wl = word.lower()
         pl = prep.lower()
-        # «в/на/при всем» -> «во/обо/при всём» (но НЕ «к всем» и НЕ «на всем» если после идёт мн.ч. — страхуемся)
+        # Отрицательные конструкции «не о чем / не в чем / не на чем / не с чем / не при чем»:
+        # ударение падает на «н+е», буква «е» в «чем» безударная (но «ни о чём / ни в чём / ни при чём» - с «ё»)
+        if wl == "чем" and pl in ("о", "об", "в", "во", "на", "с", "со", "при"):
+            left_neg = text[max(0, m.start() - 6):m.start()]
+            if re.search(r"(?<![А-Яа-яЁё])не\s+$", left_neg, re.IGNORECASE):
+                return m.group(0)
+        # «в/на/при всем» -> «во/обо/при всём» (но НЕ «к всем» и НЕ «на всем» если после идёт мн.ч. - страхуемся)
         if wl == "всем" and pl not in ("во", "обо", "при", "в", "о", "об"):
             return m.group(0)
-        # «в нем», «о нем», «при нем», «на нем» -> всегда нём
-        # «о чем», «в чем», «при чем», «на чем», «ни при чем» -> всегда чём (но НЕ «чем угодно»!)
         dst = _PREP_YO_MAP.get(wl)
         if not dst:
             return m.group(0)
@@ -211,7 +215,40 @@ def yoficate(text: str, mark_vse_pl: bool = False) -> str:
     # 2. Контекстный слой: «всё прах / всё вокруг» и «все Астартес / все легионеры»
     if mark_vse_pl:
         text = _VSE_WH40K_PL_PHRASES.sub(lambda m: m.group(1) + "с+е", text)
-    text = _VSE_WH40K_YO_PHRASES.sub(lambda m: m.group(1) + "сё", text)
+
+    _yo_after_pl_pron = {"равно", "ещё", "еще", "время", "же", "таки"}
+    _yo_comps = {"выше", "ниже", "больше", "меньше", "глубже", "дальше", "ближе", "быстрее", "сильнее", "хуже", "лучше", "тише", "громче", "чаще"}
+
+    def _vse_yo_sub(m):
+        left = text[max(0, m.start() - 16):m.start()]
+        right = text[m.end():min(len(text), m.end() + 90)]
+        rwords = re.findall(r"[А-Яа-яЁё]+", right)
+        nxt = rwords[0].lower() if rwords else ""
+        # 1) «они/мы/вы все <слово>»: оставляем «все», кроме устойчивых «всё равно/ещё/время/же/таки»
+        if re.search(r"(?<![А-Яа-яЁё])(?:они|мы|вы)\s+$", left, re.IGNORECASE):
+            if nxt not in _yo_after_pl_pron:
+                return m.group(0)
+        # 2) «не все ещё <глагол/причастие мн.ч.>» («не все ещё улетели») -> «все»
+        if re.search(r"(?<![А-Яа-яЁё])не\s+$", left, re.IGNORECASE) and nxt in ("ещё", "еще"):
+            clause_r = re.split(r"[.!?;:,]", right, maxsplit=1)[0]
+            cwords = re.findall(r"[А-Яа-яЁё]+", clause_r)
+            morph = _get_morph()
+            for cw in cwords[1:4]:
+                ps = morph.parse(cw.lower())
+                if ps and any(p.tag.POS in ("VERB", "PRTS", "ADJS") and "plur" in p.tag for p in ps[:2]):
+                    return m.group(0)
+        # 3) «А все выше званием ... могли» -> «все» (но «Ребята всё чаще выходят» -> «всё»!)
+        if nxt in ("выше", "ниже", "старше", "моложе"):
+            clause_r = re.split(r"[.!?;:]", right, maxsplit=1)[0]
+            cwords = re.findall(r"[А-Яа-яЁё]+", clause_r)
+            if len(cwords) >= 2:
+                morph = _get_morph()
+                p2 = morph.parse(cwords[1].lower())
+                if p2 and any(p.tag.POS == "NOUN" and "ablt" in p.tag for p in p2[:2]):
+                    return m.group(0)
+        return m.group(1) + "сё"
+
+    text = _VSE_WH40K_YO_PHRASES.sub(_vse_yo_sub, text)
 
     # 3. Контекстный слой: «нёбо» только если слово ротовой полости в том же предложении (+-45 символов)
     if "неб" in text.lower() and _PALATE_CTX.search(text):

@@ -343,7 +343,6 @@ terms:
   canon: Слаан+еш
   aliases:
   - Сланеш
-  - Слаанешь
   inflect: false
 - word: психнойен
   canon: психн+ойен
@@ -1133,9 +1132,6 @@ terms:
 - word: хаосит
   canon: хаос+ит
   inflect: true
-- word: Эль’Джонсон
-  canon: Эль’Дж+онсон
-  inflect: true
 - word: Джонсон
   canon: Дж+онсон
   inflect: true
@@ -1226,20 +1222,11 @@ terms:
 - word: круут
   canon: кр+уут
   inflect: true
-- word: Тау’ва
-  canon: Т+ау’ва
-  inflect: true
 - word: Т’ау’ва
   canon: Т’+ау’ва
   inflect: true
 - word: Аун’ва
   canon: +Аун’ва
-  inflect: true
-- word: О’Шова
-  canon: О’Ш+ова
-  inflect: true
-- word: О’веса
-  canon: О’в+еса
   inflect: true
 - word: О’Шасерра
   canon: О’Шас+ерра
@@ -1403,20 +1390,6 @@ sayings:
   say: тэ-вэ-д+э
 - word: КП
   say: ка-п+э
-- word: Гор
-  say: Хорус
-- word: Гора
-  say: Хоруса
-- word: Гору
-  say: Хорусу
-- word: Гором
-  say: Хорусом
-- word: Горе
-  say: Хорусе
-- word: круты
-  say: кр+уты
-- word: крута
-  say: кр+ута
 - word: круту
   say: кр+уту
 - word: круте
@@ -1433,8 +1406,6 @@ sayings:
   say: Зак+айо
 - word: Сервантес
   say: Серв+антэс
-- word: Т’Кар
-  say: Ткар
 - word: М’элтан
   say: М+элтан
 - word: СЗУ
@@ -1451,3 +1422,15 @@ sayings:
   say: Кёрзом
 - word: Керзе
   say: Кёрзе
+- word: Т’Кар
+  say: Тэк+ар
+- word: Т’Кара
+  say: Тэк+ара
+- word: Т’Кару
+  say: Тэк+ару
+- word: Т’Каром
+  say: Тэк+аром
+- word: Т’Каре
+  say: Тэк+аре
+- word: Слаанешь
+  say: Слаан+еш

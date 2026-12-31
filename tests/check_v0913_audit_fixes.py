@@ -82,7 +82,7 @@ def test_stage1_linguistics_and_qwen_text() -> None:
     forms = stress.load_forms(None, "", universe="warhammer40k")
     say = stress.load_sayings(None, "", universe="warhammer40k")
     s_wh = stress.apply_sayings(stress.apply("Азек, Астартес, Т’Кар, М’элтан, СЗУ, ГМО, Жаррукин, Атхарва, Давин.", forms), say)
-    check("+Азэк" in s_wh and "Аст+артэс" in s_wh and "Ткар" in s_wh and "М+элтан" in s_wh and "Жаррук+ин" in s_wh and "Атх+арва" in s_wh,
+    check("+Азэк" in s_wh and "Аст+артэс" in s_wh and "Тэк+ар" in s_wh and "М+элтан" in s_wh and "Жаррук+ин" in s_wh and "Атх+арва" in s_wh,
           f"WH40k словарь: {s_wh!r}")
     hd = tn.spoken_heading("1. Жаррукин/Повелитель Сынов/Железный владыка")
     check("Жаррукин. Повелитель Сынов. Железный владыка" in hd, f"spoken_heading слэши: {hd!r}")

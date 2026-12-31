@@ -403,7 +403,7 @@ def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = No
 # таких букв, от трёх»: «Вааа» ловит и «Вааа!», и «Ваааааа!», но не «Ваааагх» и не часть другого слова.
 # Строки ударений («слово = сл+ово») эту запись не видят: у неё другие буквы, valid() её отбрасывает.
 
-_SAY_LINE = re.compile(r"^\s*([А-Яа-яЁё\-'’]+)\s*=>\s*([^#]+?)\s*(?:#.*)?$")
+_SAY_LINE = re.compile(r"^\s*([А-Яа-яЁё\-'’`]+)\s*=>\s*([^#]+?)\s*(?:#.*)?$")
 
 
 def parse_sayings(text: str) -> List[Tuple[str, str]]:
@@ -421,8 +421,8 @@ def _say_regex(word: str) -> str:
     parts = []
     for run in re.finditer(r"(.)\1*", word):
         ch, n = run.group(1), len(run.group(0))
-        if ch in "'’":
-            parts.append("['’]")
+        if ch in "'’`":
+            parts.append("['’`]")
         else:
             parts.append(re.escape(ch) + ("{3,}" if n >= 3 else f"{{{n}}}" if n > 1 else ""))
     return "".join(parts)

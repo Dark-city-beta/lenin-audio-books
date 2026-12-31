@@ -370,7 +370,8 @@ def run_pipeline(
         report("tts", f"  Словари ударений: общий {n_common}{universe_part} + серии {n_series} + книги {n_book} записей"
                       f" ({len(stress_forms)} форм)")
     # «все/всё» там, где соседние слова подсказывают однозначно (Silero сам часто ошибается: «Всё засмеялись»)
-    script = [dict(e, text=stress_dict.mark_vse(e.get("text", ""))) for e in script]
+    from src import yoficator as _yo
+    script = [dict(e, text=stress_dict.mark_vse(_yo.yoficate(e.get("text", ""), mark_vse_pl=True))) for e in script]
     # Составные цвета: т+ёмно-синий, ч+ёрно-белый (обе модели читают первую часть как наречие «темн+о»),
     # смысловые омографы по подсказкам в тексте: «зам+ок на двери», «з+амок короля», «горячие г+убы»
     from src import homographs

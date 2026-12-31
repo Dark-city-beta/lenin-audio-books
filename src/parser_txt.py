@@ -104,6 +104,16 @@ _THINK_RE = re.compile(
 
 
 def normalize_dashes(text: str) -> str:
+    text = text.replace("\u00ad", "").replace("\u200b", "").replace("\u00a0", " ")
+    text = re.sub(r"([.,!?;:])[\[(\{]\d{1,3}[\])\}](?=[А-Яа-яЁёA-Za-z])", r"\1 ", text)  # note_nospace
+    text = re.sub(r"(?<=[А-Яа-яЁёA-Za-z.,!?;:])[\[(\{]\d{1,3}[\])\}]", "", text)
+    text = re.sub(r"\s*[\[(]\s*прим\.?\s*пер(?:ев)?\.?\s*[\])]", "", text, flags=re.IGNORECASE)
+    if "+++" in text:
+        text = re.sub(r"(?:^|\s)\+{3,}\s*|\s*\+{3,}(?:$|\s)", " ", text)
+    if "\u201e" in text:
+        text = text.replace("\u201e", "«").replace("\u201c", "»")
+    if "--" in text:
+        text = re.sub(r"(?<!-)-{2,3}(?!-)", "\u2014", text)
     return text.translate(_DASHES)
 
 

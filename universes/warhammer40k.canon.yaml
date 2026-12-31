@@ -1,0 +1,1453 @@
+universe: warhammer40k
+title: Warhammer 40 000
+canon_replace: false
+series:
+- Warhammer 40000
+- Warhammer 40 000
+- Wahammer 40000
+- Вархаммер
+- Warhammer 40k
+- Horus Heresy
+- Ересь Хоруса
+- Ahriman
+- Ариман
+- Siege of Terra
+- Осада Терры
+- Space Marine
+- Black Library
+- Vigilus
+- Вигилус
+- Призраки Гаунта
+- Gaunt's Ghosts
+- Warhammer Horror
+- Warhammer Crime
+- Necromunda
+- Некромунда
+- Кайафас Каин
+- Ciaphas Cain
+- Миры Саббат
+- Sabbat Worlds
+- Тёмный клубок
+- Темный клубок
+- Яррик
+- Черный Легион
+- Чёрный Легион
+- Битвы Космодесанта
+- Psychic Awakening
+- Психическое Пробуждение
+- Эйзенхорн
+- Рейвенор
+- Серые Рыцари
+- Ynnari
+- Иннари
+- Imperial Knights
+- Космический Волк
+- Кровавые Ангелы
+- Махариус
+- Mephiston
+- Мефистон
+- Ультрамарин
+- Испивающие Души
+- Крипты Терры
+- Несущие Слово
+- Сороритас
+- Кархародоны
+- Beast Arises
+- Пришествие Зверя
+- Сестры битвы
+- Сёстры битвы
+- Blackstone Fortress
+markers:
+- варп
+- Империум
+- Астартес
+- примарх
+- космодесант
+- ксенос
+- болтер
+- болтган
+- сервитор
+- псайкер
+- Хорус
+- Терра
+- Терры
+- Адептус
+- имматериум
+- Механикус
+- Экклезиарх
+- астропат
+- аугмет
+- аугмент
+- керамит
+- адамант
+- пласталь
+- рокрит
+- ауспик
+- лазган
+- мелтаган
+- Тзинч
+- Нургл
+- Кхорн
+- Слаанеш
+- техножрец
+- магос
+- Бог-Император
+- Тизк
+- рубрикант
+- вокс
+- лазпистолет
+- лазвинтовк
+- когитатор
+- стаббер
+- амасек
+- рекаф
+- гололит
+- Администратум
+- Муниторум
+- Милитарум
+- Механикум
+- ауспекс
+- Омнисси
+- гретчин
+- сквиг
+- тиранид
+- генокрад
+- некрон
+- друкари
+- Комморр
+- альдари
+- эльдар
+- подулье
+- ульевик
+- Некромунд
+- Хельмавр
+- Кадиан
+- катачан
+- скитари
+- Сороритас
+- хаосит
+- Ультрамар
+- Жиллиман
+- Гиллиман
+- Абаддон
+- Арбитрес
+- Арбитес
+- Энфорсер
+- Маллеус
+- Еретикус
+- т’ау
+- т'ау
+- шас’
+- шас'
+- гуэ’ла
+- гуэ'ла
+- Император защищает
+rules:
+- номер-название
+terms:
+- word: Тизка
+  canon: Т+изка
+  aliases:
+  - Тиска
+  canon_replace: true
+  inflect: true
+- word: Малкадор
+  canon: Малкад+ор
+  aliases:
+  - Малькадор
+  inflect: true
+- word: Жиллиман
+  canon: Жиллим+ан
+  aliases:
+  - Гиллиман
+  - Гуллиман
+  canon_replace: true
+  inflect: true
+- word: Механикум
+  canon: Мех+аникум
+  inflect: true
+- word: Механикус
+  canon: Мех+аникус
+  inflect: false
+- word: магос
+  canon: м+агос
+  aliases:
+  - магус
+  inflect: true
+- word: Исстван
+  canon: Исств+ан
+  aliases:
+  - Истван
+  inflect: true
+- word: Истваан
+  canon: Иства+ан
+  aliases:
+  - Исстваан
+  inflect: true
+- word: истваанский
+  canon: иства+анский
+  aliases:
+  - исстваанский
+  - исстванский
+  inflect: true
+- word: ауспик
+  canon: +ауспик
+  inflect: true
+- word: ауспекс
+  canon: +ауспекс
+  inflect: true
+- word: аугметика
+  canon: аугм+етика
+  inflect: true
+- word: аугментика
+  canon: аугм+ентика
+  inflect: true
+- word: аугметический
+  canon: аугмет+ический
+  aliases:
+  - аугментический
+  inflect: true
+- word: друкари
+  canon: друк+ари
+  aliases:
+  - друхари
+  - друкхари
+  inflect: false
+- word: мельта
+  canon: м+ельта
+  aliases:
+  - мелта
+  inflect: true
+- word: катачанцы
+  canon: катач+анцы
+  aliases:
+  - катаканцы
+  inflect: true
+- word: катачанец
+  canon: катач+анец
+  aliases:
+  - катаканец
+  inflect: true
+- word: катачанский
+  canon: катач+анский
+  aliases:
+  - катаканский
+  inflect: true
+- word: Омниссия
+  canon: Омн+иссия
+  aliases:
+  - Омнисия
+  - Омниссиа
+  inflect: true
+- word: кустодий
+  canon: куст+одий
+  inflect: true
+- word: Кустодес
+  canon: Куст+одес
+  inflect: false
+- word: Уриэль
+  canon: Ури+эль
+  inflect: true
+- word: Уриил
+  canon: Ури+ил
+  inflect: true
+- word: Хорус
+  canon: Х+орус
+  inflect: true
+- word: Газгкулл
+  canon: Газгк+улл
+  aliases:
+  - Газкулл
+  canon_replace: true
+  inflect: true
+- word: Крийд
+  canon: Кр+ийд
+  aliases:
+  - Криид
+  canon_replace: true
+  inflect: true
+- word: Пирриды
+  canon: Пирр+иды
+  aliases:
+  - Пириды
+  canon_replace: true
+  inflect: true
+- word: Пиррид
+  canon: Пирр+ид
+  aliases:
+  - Пирид
+  canon_replace: true
+  inflect: true
+- word: Экклезиархия
+  canon: Экклези+архия
+  aliases:
+  - Эклезиархия
+  canon_replace: true
+  inflect: true
+- word: Лэндрейдер
+  canon: Лэндр+ейдер
+  aliases:
+  - Лендрейдер
+  - Лэнд-рейдер
+  - Ленд-рейдер
+  inflect: true
+- word: Эйзенхорн
+  canon: Эйзенх+орн
+  aliases:
+  - Эйзенгорн
+  inflect: true
+- word: Фенрис
+  canon: Ф+енрис
+  aliases:
+  - Фэнрис
+  inflect: true
+- word: фенрисийский
+  canon: фенрис+ийский
+  inflect: true
+- word: фенрисиец
+  canon: фенрис+иец
+  inflect: true
+- word: Абаддон
+  canon: Абадд+он
+  aliases:
+  - Абадон
+  inflect: true
+- word: Сангвиний
+  canon: Сангв+иний
+  aliases:
+  - Сангвиниус
+  inflect: true
+- word: Сангвинор
+  canon: Сангвин+ор
+  inflect: true
+- word: сангвинарный
+  canon: сангвин+арный
+  inflect: true
+- word: Тзинч
+  canon: Тз+инч
+  aliases:
+  - Цинтч
+  - Тзинтч
+  inflect: false
+- word: Кхорн
+  canon: Кх+орн
+  aliases:
+  - Хорн
+  inflect: true
+- word: Нургл
+  canon: Н+ургл
+  aliases:
+  - Нургль
+  inflect: true
+- word: Слаанеш
+  canon: Слаан+еш
+  aliases:
+  - Сланеш
+  - Слаанешь
+  inflect: false
+- word: психнойен
+  canon: психн+ойен
+  aliases:
+  - психоноен
+  inflect: false
+- word: Ультизарна
+  canon: Ультиз+арна
+  aliases:
+  - Ултизарна
+  inflect: true
+- word: болтган
+  canon: болтг+ан
+  inflect: true
+- word: болтерный
+  canon: б+олтерный
+  inflect: true
+- word: лазган
+  canon: лазг+ан
+  inflect: true
+- word: лазпушка
+  canon: лазп+ушка
+  inflect: true
+- word: автопушка
+  canon: автоп+ушка
+  inflect: true
+- word: феррокрит
+  canon: феррокр+ит
+  inflect: true
+- word: феррокритовый
+  canon: феррокр+итовый
+  inflect: true
+- word: рокрит
+  canon: рокр+ит
+  aliases:
+  - роккрит
+  inflect: true
+- word: рокритовый
+  canon: рокр+итовый
+  inflect: true
+- word: скалобетон
+  canon: скалобет+он
+  inflect: true
+- word: пласталь
+  canon: пласт+аль
+  aliases:
+  - пластсталь
+  inflect: true
+- word: пласталевый
+  canon: пласт+алевый
+  aliases:
+  - пластальной
+  inflect: true
+- word: пластек
+  canon: пласт+ек
+  inflect: true
+- word: пластековый
+  canon: пласт+ековый
+  inflect: true
+- word: адамантий
+  canon: адам+антий
+  inflect: true
+- word: адамантиевый
+  canon: адам+антиевый
+  inflect: true
+- word: прометий
+  canon: пром+етий
+  aliases:
+  - прометиум
+  inflect: true
+- word: прометиевый
+  canon: пром+етиевый
+  inflect: true
+- word: скитарий
+  canon: скит+арий
+  inflect: true
+- word: реклюзиарх
+  canon: реклюзи+арх
+  inflect: true
+- word: реклюзиам
+  canon: реклюзи+ам
+  inflect: true
+- word: апотекарион
+  canon: апотекари+он
+  aliases:
+  - апотекариум
+  inflect: true
+- word: библиариум
+  canon: библи+ариум
+  inflect: true
+- word: геносемя
+  canon: генос+емя
+  inflect: true
+- word: генокрад
+  canon: генокр+ад
+  inflect: true
+- word: криптек
+  canon: крипт+ек
+  inflect: true
+- word: фаэрон
+  canon: фаэр+он
+  inflect: true
+- word: Виндикар
+  canon: Виндик+ар
+  inflect: true
+- word: Кхарн
+  canon: Кх+арн
+  inflect: true
+- word: Рагнар
+  canon: Рагн+ар
+  inflect: true
+- word: Локен
+  canon: Л+окен
+  inflect: true
+- word: Гарро
+  canon: Г+арро
+  inflect: false
+- word: Талос
+  canon: Т+алос
+  inflect: true
+- word: Аларик
+  canon: Ал+арик
+  inflect: true
+- word: Гаунт
+  canon: Г+аунт
+  aliases:
+  - Гонт
+  inflect: true
+- word: Каин
+  canon: К+аин
+  inflect: true
+- word: Юрген
+  canon: +Юрген
+  inflect: true
+- word: Рейвенор
+  canon: Рейвен+ор
+  inflect: true
+- word: Мефистон
+  canon: Мефист+он
+  inflect: true
+- word: Данте
+  canon: Д+анте
+  inflect: false
+- word: Калгар
+  canon: Калг+ар
+  inflect: true
+- word: Пазаний
+  canon: Паз+аний
+  aliases:
+  - Пазаниус
+  inflect: true
+- word: Асмодей
+  canon: Асмод+ей
+  inflect: true
+- word: Велиал
+  canon: Вели+ал
+  inflect: true
+- word: Велизарий
+  canon: Велиз+арий
+  inflect: true
+- word: Коул
+  canon: К+оул
+  inflect: true
+- word: Саммаил
+  canon: Самма+ил
+  inflect: true
+- word: Захариил
+  canon: Захари+ил
+  inflect: true
+- word: Немиил
+  canon: Неми+ил
+  inflect: true
+- word: Алайток
+  canon: Алайт+ок
+  inflect: true
+- word: Макколл
+  canon: Макк+олл
+  aliases:
+  - Маколл
+  - Маккол
+  inflect: true
+- word: Бэйн
+  canon: Б+эйн
+  aliases:
+  - Бейн
+  inflect: true
+- word: Пэйшэнс
+  canon: П+эйшэнс
+  aliases:
+  - Пэйшенс
+  inflect: false
+- word: Таддеуш
+  canon: Тадд+еуш
+  aliases:
+  - Таддеус
+  inflect: true
+- word: Вальхалла
+  canon: Вальх+алла
+  aliases:
+  - Валхалла
+  - Вальхала
+  inflect: true
+- word: Катачан
+  canon: Катач+ан
+  inflect: true
+- word: Калт
+  canon: К+алт
+  inflect: true
+- word: Ультрамар
+  canon: Ультрам+ар
+  inflect: true
+- word: Макрагг
+  canon: Макр+агг
+  inflect: true
+- word: Ноктюрн
+  canon: Нокт+юрн
+  inflect: true
+- word: Нострамо
+  canon: Ностр+амо
+  inflect: false
+- word: Барбарус
+  canon: Барб+арус
+  inflect: true
+- word: Калибан
+  canon: Калиб+ан
+  inflect: true
+- word: Олимпия
+  canon: Ол+импия
+  inflect: true
+- word: Колхида
+  canon: Колх+ида
+  inflect: true
+- word: Чогорис
+  canon: Чогор+ис
+  inflect: true
+- word: Хтония
+  canon: Хт+ония
+  inflect: true
+- word: Молех
+  canon: М+олех
+  inflect: true
+- word: Темпестус
+  canon: Темп+естус
+  inflect: false
+- word: Прогениум
+  canon: Прог+ениум
+  inflect: true
+- word: Муниторум
+  canon: Мунит+орум
+  aliases:
+  - Муниториум
+  inflect: true
+- word: Министорум
+  canon: Минист+орум
+  inflect: true
+- word: мануфакторум
+  canon: мануфакт+орум
+  aliases:
+  - мануфакториум
+  inflect: true
+- word: факторум
+  canon: факт+орум
+  inflect: true
+- word: Санктум
+  canon: С+анктум
+  inflect: false
+- word: Санкторум
+  canon: Санкт+орум
+  inflect: true
+- word: Сенаторум
+  canon: Сенат+орум
+  inflect: true
+- word: Скрайвок
+  canon: Скр+айвок
+  aliases:
+  - Скраивок
+  inflect: true
+- word: Пертурабо
+  canon: Пертур+або
+  inflect: false
+- word: Агхору
+  canon: Агх+ору
+  inflect: false
+- word: Просперо
+  canon: Просп+еро
+  inflect: false
+- word: Фулгрим
+  canon: Ф+улгрим
+  inflect: true
+- word: Лоргар
+  canon: Л+оргар
+  inflect: true
+- word: Мортарион
+  canon: Мортари+он
+  inflect: true
+- word: Ангрон
+  canon: Ангр+он
+  inflect: true
+- word: Коракс
+  canon: К+оракс
+  inflect: true
+- word: Альфарий
+  canon: Альф+арий
+  aliases:
+  - Альфариус
+  inflect: true
+- word: Омегон
+  canon: Омег+он
+  inflect: true
+- word: Джагатай
+  canon: Джагат+ай
+  inflect: true
+- word: Леман
+  canon: Л+еман
+  aliases:
+  - Лиман
+  inflect: true
+- word: Русс
+  canon: Р+усс
+  inflect: true
+- word: Кор'сарро
+  canon: Корс+арро
+  say: true
+  inflect: false
+- word: Эль'Джонсон
+  canon: Эль-Дж+онсон
+  say: true
+  inflect: true
+- word: т'ау
+  canon: т+ау
+  say: true
+  inflect: false
+- word: гуэ'ла
+  canon: гуэл+а
+  say: true
+  inflect: false
+- word: Тау'ва
+  canon: Таув+а
+  say: true
+  inflect: false
+- word: О'Шова
+  canon: Ош+ова
+  say: true
+  inflect: false
+- word: О'Веса
+  canon: Ов+еса
+  say: true
+  inflect: false
+- word: О'Шох
+  canon: Ош+ох
+  say: true
+  inflect: false
+- word: Ша'вастос
+  canon: Шав+астос
+  say: true
+  inflect: false
+- word: Об'лотай
+  canon: Облот+ай
+  say: true
+  inflect: false
+- word: К'Тан
+  canon: Кт+ан
+  say: true
+  inflect: false
+- word: Ме'Линди
+  canon: Мел+инди
+  say: true
+  inflect: false
+- word: Аль'Каган
+  canon: Алькаг+ан
+  say: true
+  inflect: false
+- word: Вархаммер
+  canon: Варх+аммер
+  inflect: true
+- word: Вархамер
+  canon: Варх+амер
+  inflect: true
+- word: варп
+  canon: в+арп
+  inflect: true
+- word: Империум
+  canon: Имп+ериум
+  inflect: true
+- word: имматериум
+  canon: имматер+иум
+  inflect: true
+- word: Адептус
+  canon: Ад+ептус
+  inflect: true
+- word: Терра
+  canon: Т+ерра
+  inflect: true
+- word: терранский
+  canon: терр+анский
+  inflect: true
+- word: примарх
+  canon: прим+арх
+  inflect: true
+- word: Библиарий
+  canon: Библи+арий
+  inflect: true
+- word: сервитор
+  canon: сервит+ор
+  inflect: true
+- word: сервы
+  canon: с+ервы
+  inflect: true
+- word: псайкер
+  canon: пс+айкер
+  inflect: true
+- word: псайкерский
+  canon: пс+айкерский
+  inflect: true
+- word: астропат
+  canon: астроп+ат
+  inflect: true
+- word: техножрец
+  canon: техножр+ец
+  inflect: true
+- word: технопровидец
+  canon: технопров+идец
+  inflect: true
+- word: ксенос
+  canon: кс+енос
+  inflect: true
+- word: Аквила
+  canon: Акв+ила
+  inflect: true
+- word: табард
+  canon: т+абард
+  inflect: true
+- word: мануфакторий
+  canon: мануф+акторий
+  inflect: true
+- word: Калькулус
+  canon: Кальк+улус
+  inflect: true
+- word: Кадийский
+  canon: Кад+ийский
+  inflect: true
+- word: Кадия
+  canon: К+адия
+  inflect: true
+- word: Око
+  canon: +Око
+  inflect: true
+- word: Оке
+  canon: +Оке
+  inflect: true
+- word: болтер
+  canon: б+олтер
+  inflect: true
+- word: автоган
+  canon: автог+ан
+  inflect: true
+- word: мелтаган
+  canon: мелтаг+ан
+  inflect: true
+- word: автопистолет
+  canon: автопистол+ет
+  inflect: true
+- word: керамит
+  canon: керам+ит
+  inflect: true
+- word: керамитовый
+  canon: керам+итовый
+  inflect: true
+- word: механодендрит
+  canon: механодендр+ит
+  inflect: true
+- word: сервочереп
+  canon: сервоч+ереп
+  inflect: true
+- word: турболазер
+  canon: турбол+азер
+  inflect: true
+- word: макроснаряд
+  canon: макроснар+яд
+  inflect: true
+- word: макроорудие
+  canon: макроор+удие
+  inflect: true
+- word: визор
+  canon: в+изор
+  inflect: true
+- word: медблок
+  canon: медбл+ок
+  inflect: true
+- word: маглев
+  canon: м+аглев
+  inflect: true
+- word: флешетт
+  canon: флеш+етт
+  inflect: true
+- word: флешеттный
+  canon: флеш+еттный
+  inflect: true
+- word: хронометрон
+  canon: хронометр+он
+  inflect: true
+- word: терминаторский
+  canon: термин+аторский
+  inflect: true
+- word: Терминатор
+  canon: Термин+атор
+  inflect: true
+- word: Железорождённые
+  canon: Железорожд+ённые
+  inflect: true
+- word: Железорождённых
+  canon: Железорожд+ённых
+  inflect: true
+- word: зверорождённые
+  canon: зверорожд+ённые
+  inflect: true
+- word: зверорождённых
+  canon: зверорожд+ённых
+  inflect: true
+- word: альдари
+  canon: альд+ари
+  inflect: true
+- word: эльдар
+  canon: эльд+ар
+  inflect: true
+- word: Бе’лакор
+  canon: Бе’л+акор
+  inflect: true
+- word: демонолог
+  canon: демон+олог
+  inflect: true
+- word: мыслеформа
+  canon: мыслеф+орма
+  inflect: true
+- word: теневидец
+  canon: тенев+идец
+  inflect: true
+- word: Боград
+  canon: Б+оград
+  inflect: true
+- word: Ариман
+  canon: Арим+ан
+  inflect: true
+- word: Магнус
+  canon: М+агнус
+  inflect: true
+- word: Рубрика
+  canon: Р+убрика
+  inflect: true
+- word: рубрикант
+  canon: рубрик+ант
+  inflect: true
+- word: Корвиды
+  canon: Корв+иды
+  inflect: true
+- word: Раптора
+  canon: Р+аптора
+  inflect: true
+- word: Павонии
+  canon: Пав+онии
+  inflect: true
+- word: Пирры
+  canon: П+ирры
+  inflect: true
+- word: Атенейцы
+  canon: Атен+ейцы
+  inflect: true
+- word: Пиромант
+  canon: Пиром+ант
+  inflect: true
+- word: Хайон
+  canon: Хай+он
+  inflect: true
+- word: Искандар
+  canon: Исканд+ар
+  inflect: true
+- word: Амон
+  canon: Ам+он
+  inflect: true
+- word: Луперкаль
+  canon: Луперк+аль
+  inflect: true
+- word: Рогал
+  canon: Р+огал
+  inflect: true
+- word: Конрад
+  canon: К+онрад
+  inflect: true
+- word: Феррус
+  canon: Ф+еррус
+  inflect: true
+- word: Манус
+  canon: М+анус
+  inflect: true
+- word: Корвус
+  canon: К+орвус
+  inflect: true
+- word: Сигиллит
+  canon: Сигилл+ит
+  inflect: true
+- word: Эзекиль
+  canon: Эзек+иль
+  inflect: true
+- word: Торгаддон
+  canon: Торгадд+он
+  inflect: true
+- word: Эреб
+  canon: Эр+еб
+  inflect: true
+- word: Нуцерия
+  canon: Нуц+ерия
+  inflect: true
+- word: Кемос
+  canon: К+емос
+  inflect: true
+- word: Орктаун
+  canon: Оркт+аун
+  inflect: true
+- word: вокс
+  canon: в+окс
+  inflect: true
+- word: мультимельта
+  canon: мультим+ельта
+  inflect: true
+- word: штурмболтер
+  canon: штурмб+олтер
+  inflect: true
+- word: штормболтер
+  canon: штормб+олтер
+  inflect: true
+- word: гололит
+  canon: голол+ит
+  inflect: true
+- word: археотех
+  canon: археот+ех
+  inflect: true
+- word: прометиумный
+  canon: пром+етиумный
+  inflect: true
+- word: фицелин
+  canon: фицел+ин
+  inflect: true
+- word: фицелиновый
+  canon: фицел+иновый
+  inflect: true
+- word: адамантиум
+  canon: адам+антиум
+  inflect: true
+- word: волкит
+  canon: волк+ит
+  inflect: true
+- word: суспензорный
+  canon: суспенз+орный
+  inflect: true
+- word: телепортер
+  canon: телеп+ортер
+  inflect: true
+- word: гравишют
+  canon: гравиш+ют
+  inflect: true
+- word: магнокль
+  canon: магн+окль
+  inflect: true
+- word: краулер
+  canon: кр+аулер
+  inflect: true
+- word: картолит
+  canon: картол+ит
+  inflect: true
+- word: кристалфлекс
+  canon: кристалфл+екс
+  inflect: true
+- word: люмосфера
+  canon: люмосф+ера
+  inflect: true
+- word: инфопоток
+  canon: инфопот+ок
+  inflect: true
+- word: жилблок
+  canon: жилбл+ок
+  inflect: true
+- word: богомашина
+  canon: богомаш+ина
+  inflect: true
+- word: Лэндспидер
+  canon: Лэндсп+идер
+  inflect: true
+- word: Скимитар
+  canon: Скимит+ар
+  inflect: true
+- word: окулус
+  canon: +окулус
+  inflect: true
+- word: техноадепт
+  canon: техноад+епт
+  inflect: true
+- word: техномагос
+  canon: техном+агос
+  inflect: true
+- word: техножрица
+  canon: техножр+ица
+  inflect: true
+- word: электрожрец
+  canon: электрожр+ец
+  inflect: true
+- word: лексмеханик
+  canon: лексмех+аник
+  inflect: true
+- word: мехадендрит
+  canon: мехадендр+ит
+  inflect: true
+- word: еретех
+  canon: ерет+ех
+  inflect: true
+- word: техноересь
+  canon: техно+ересь
+  inflect: true
+- word: техноеретик
+  canon: техноерет+ик
+  inflect: true
+- word: калькулюс
+  canon: кальк+улюс
+  inflect: true
+- word: Ордос
+  canon: +Ордос
+  inflect: true
+- word: Легионес
+  canon: Леги+онес
+  inflect: true
+- word: Арбитрес
+  canon: Арб+итрес
+  inflect: true
+- word: Арбитес
+  canon: Арб+итес
+  inflect: true
+- word: армориум
+  canon: арм+ориум
+  inflect: true
+- word: скрипториум
+  canon: скрипт+ориум
+  inflect: true
+- word: библиариус
+  canon: библи+ариус
+  inflect: true
+- word: малефикарум
+  canon: малефик+арум
+  inflect: true
+- word: минорис
+  canon: мин+орис
+  inflect: true
+- word: медикэ
+  canon: м+едикэ
+  inflect: true
+- word: медикае
+  canon: м+едикае
+  inflect: true
+- word: Цивитас
+  canon: Ц+ивитас
+  inflect: true
+- word: субсектор
+  canon: субс+ектор
+  inflect: true
+- word: геносемени
+  canon: генос+емени
+  inflect: true
+- word: геносеменем
+  canon: генос+еменем
+  inflect: true
+- word: геносемена
+  canon: генос+емена
+  inflect: true
+- word: Всеотец
+  canon: Всеот+ец
+  inflect: true
+- word: Всеотца
+  canon: Всеотц+а
+  inflect: true
+- word: Всеотцу
+  canon: Всеотц+у
+  inflect: true
+- word: Всеотце
+  canon: Всеотц+е
+  inflect: true
+- word: Всеотцом
+  canon: Всеотц+ом
+  inflect: true
+- word: хаосит
+  canon: хаос+ит
+  inflect: true
+- word: Эль’Джонсон
+  canon: Эль’Дж+онсон
+  inflect: true
+- word: Джонсон
+  canon: Дж+онсон
+  inflect: true
+- word: Фениксийца
+  canon: Феникс+ийца
+  inflect: true
+- word: Фениксийцем
+  canon: Феникс+ийцем
+  inflect: true
+- word: Хелбрехт
+  canon: Х+елбрехт
+  inflect: true
+- word: Гримнар
+  canon: Гр+имнар
+  inflect: true
+- word: Яррик
+  canon: +Яррик
+  inflect: true
+- word: Киилер
+  canon: К+иилер
+  inflect: true
+- word: Олланий
+  canon: Олл+аний
+  inflect: true
+- word: Эзра
+  canon: +Эзра
+  inflect: true
+- word: Нагаш
+  canon: Наг+аш
+  inflect: true
+- word: Ваул
+  canon: В+аул
+  inflect: true
+- word: Морк
+  canon: М+орк
+  inflect: true
+- word: Секундус
+  canon: Сек+ундус
+  inflect: true
+- word: Терциус
+  canon: Т+ерциус
+  inflect: true
+- word: Терминус
+  canon: Т+ерминус
+  inflect: true
+- word: Ультима
+  canon: +Ультима
+  inflect: true
+- word: Ультимус
+  canon: +Ультимус
+  inflect: true
+- word: Индомитус
+  canon: Инд+омитус
+  inflect: true
+- word: Ноктис
+  canon: Н+октис
+  inflect: true
+- word: Сигнус
+  canon: С+игнус
+  inflect: true
+- word: Инфернус
+  canon: Инф+ернус
+  inflect: true
+- word: Каср
+  canon: К+аср
+  inflect: true
+- word: макраггский
+  canon: макр+аггский
+  inflect: true
+- word: Кархародон
+  canon: Кархар+одон
+  inflect: true
+- word: аэльдари
+  canon: аэльд+ари
+  inflect: true
+- word: автарх
+  canon: авт+арх
+  inflect: true
+- word: экзодит
+  canon: экзод+ит
+  inflect: true
+- word: анимус
+  canon: +анимус
+  inflect: true
+- word: крутов
+  canon: кр+утов
+  inflect: true
+- word: круут
+  canon: кр+уут
+  inflect: true
+- word: Тау’ва
+  canon: Т+ау’ва
+  inflect: true
+- word: Т’ау’ва
+  canon: Т’+ау’ва
+  inflect: true
+- word: Аун’ва
+  canon: +Аун’ва
+  inflect: true
+- word: О’Шова
+  canon: О’Ш+ова
+  inflect: true
+- word: О’веса
+  canon: О’в+еса
+  inflect: true
+- word: О’Шасерра
+  canon: О’Шас+ерра
+  inflect: true
+- word: Робаут
+  canon: Роб+аут
+  inflect: true
+- word: огрин
+  canon: +огрин
+  inflect: true
+- word: огринский
+  canon: +огринский
+  inflect: true
+- word: амасек
+  canon: амас+ек
+  inflect: true
+- word: крозиус
+  canon: кр+озиус
+  inflect: true
+- word: пиктер
+  canon: п+иктер
+  inflect: true
+- word: Соляр
+  canon: С+оляр
+  inflect: true
+- word: Баал
+  canon: Ба+ал
+  inflect: true
+- word: Саббат
+  canon: Сабб+ат
+  inflect: true
+- word: Нигилус
+  canon: Ниг+илус
+  inflect: true
+- word: Морниваль
+  canon: Морн+иваль
+  inflect: true
+- word: Комморра
+  canon: К+омморра
+  inflect: true
+- word: Комморраг
+  canon: К+омморраг
+  inflect: true
+- word: комморрит
+  canon: к+омморрит
+  inflect: true
+- word: Моркаи
+  canon: Морк+аи
+  inflect: true
+- word: Тарик
+  canon: Т+арик
+  inflect: true
+- word: Эльдрад
+  canon: Эльдр+ад
+  inflect: true
+- word: иннари
+  canon: инн+ари
+  inflect: true
+- word: Вигилус
+  canon: В+игилус
+  inflect: true
+- word: псионик
+  canon: пси+оник
+  inflect: true
+- word: Фиделитас
+  canon: Фид+елитас
+  inflect: true
+- word: Хонсю
+  canon: Хонс+ю
+  inflect: true
+- word: Кайафас
+  canon: Кай+афас
+  inflect: true
+- word: Иакс
+  canon: +Иакс
+  inflect: true
+- word: ульевик
+  canon: +ульевик
+  inflect: true
+- word: оккулоб
+  canon: окк+улоб
+  inflect: true
+- word: терране
+  canon: терр+ане
+  inflect: true
+- word: терран
+  canon: терр+ан
+  inflect: true
+- word: терранами
+  canon: терр+анами
+  inflect: true
+- word: терранка
+  canon: терр+анка
+  inflect: true
+- word: Жаррукин
+  canon: Жаррук+ин
+  inflect: true
+- word: Атхарва
+  canon: Атх+арва
+  inflect: true
+- word: Давин
+  canon: Д+авин
+  inflect: true
+- word: Обакс
+  canon: +Обакс
+  inflect: true
+- word: Кармана
+  canon: К+армана
+  inflect: true
+- word: Примарис
+  canon: Прим+арис
+  inflect: true
+sayings:
+- word: Астартес
+  say: Аст+артэс
+- word: Ордо
+  say: +Ордо
+- word: Азек
+  say: +Азэк
+- word: Вааа
+  say: В+ааах
+- word: СПО
+  say: эс-пэ-+о
+- word: ПВО
+  say: пэ-вэ-+о
+- word: БТР
+  say: бэ-тэ-+эр
+- word: СШК
+  say: эс-ша-к+а
+- word: ДНК
+  say: дэ-эн-к+а
+- word: БМП
+  say: бэ-эм-п+э
+- word: ВКФ
+  say: вэ-ка-+эф
+- word: БСК
+  say: бэ-эс-к+а
+- word: ЭМИ
+  say: э-эм-+и
+- word: КПП
+  say: ка-пэ-п+э
+- word: США
+  say: сэ-шэ-+а
+- word: БМУ
+  say: бэ-эм-+у
+- word: ДШС
+  say: дэ-ша-+эс
+- word: ИИ
+  say: и-+и
+- word: РСЗО
+  say: эр-эс-зэ-+о
+- word: КСХ
+  say: ка-эс-х+а
+- word: ВВС
+  say: вэ-вэ-+эс
+- word: ГСМ
+  say: гэ-эс-+эм
+- word: ССО
+  say: эс-эс-+о
+- word: ТВД
+  say: тэ-вэ-д+э
+- word: КП
+  say: ка-п+э
+- word: Гор
+  say: Хорус
+- word: Гора
+  say: Хоруса
+- word: Гору
+  say: Хорусу
+- word: Гором
+  say: Хорусом
+- word: Горе
+  say: Хорусе
+- word: круты
+  say: кр+уты
+- word: крута
+  say: кр+ута
+- word: круту
+  say: кр+уту
+- word: круте
+  say: кр+уте
+- word: крутам
+  say: кр+утам
+- word: крутами
+  say: кр+утами
+- word: крутах
+  say: кр+утах
+- word: Нико
+  say: Ник+о
+- word: Закайо
+  say: Зак+айо
+- word: Сервантес
+  say: Серв+антэс
+- word: Т’Кар
+  say: Ткар
+- word: М’элтан
+  say: М+элтан
+- word: СЗУ
+  say: эс-зэ-+у
+- word: ГМО
+  say: гэ-эм-+о
+- word: Керз
+  say: Кёрз
+- word: Керза
+  say: Кёрза
+- word: Керзу
+  say: Кёрзу
+- word: Керзом
+  say: Кёрзом
+- word: Керзе
+  say: Кёрзе

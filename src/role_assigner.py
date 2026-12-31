@@ -618,9 +618,16 @@ def assign_roles(
             "text": text,
             "is_thought": is_thought,
         }
-        if para.get("mind"):
+        is_tele_hint = bool(
+            hint and re.search(
+                r"\b(телепатич|в\s+голове\s+(?:прозвучал|раздал|вспыхнул)|мысленно\s+(?:передал|послал|ответил|произнёс|произнес)|вокс-мысл)",
+                hint, re.IGNORECASE,
+            )
+        )
+        if para.get("mind") or is_tele_hint:
             entry["mind"] = True
             entry["is_telepathy"] = True
+            entry["is_thought"] = True
         if para.get("pid"):
             entry["pid"] = para["pid"]
         script.append(entry)

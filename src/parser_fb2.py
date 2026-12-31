@@ -19,6 +19,12 @@ FB2_NS = "http://www.gribuser.ru/xml/fictionbook/2.0"
 NS = {"fb": FB2_NS}
 
 
+def _parse_xml(filepath: str):
+    """Читает FB2 с recover=True (спасает книги с битым XML)."""
+    parser = etree.XMLParser(recover=True, huge_tree=True)
+    return etree.parse(filepath, parser)
+
+
 def parse_fb2(filepath: str) -> List[Dict]:
     """
     Парсит FB2 файл и возвращает сегменты, как парсер TXT:
@@ -31,7 +37,7 @@ def parse_fb2(filepath: str) -> List[Dict]:
     from src.parser_txt import _link_attribution_hints, _cleanup_segments, normalize_dashes
     from src.text_normalizer import unglue_titles
 
-    tree = etree.parse(filepath)
+    tree = _parse_xml(filepath)
     root = tree.getroot()
 
     paragraphs = []
@@ -66,13 +72,47 @@ def parse_fb2(filepath: str) -> List[Dict]:
     n_paras = len({p.get("pid") for p in out if p["type"] != "empty_line"})
     if n_empty > max(5, 0.4 * n_paras):
         out = [p for p in out if p["type"] != "empty_line" or p.get("sep")]
+    # Удаляем паразитные пустые строки (не явные разделители сцен), разорвавшие соседние реплики диалога
+    cleaned_out = []
+    for idx, seg in enumerate(out):
+        if seg.get("type") == "empty_line" and not seg.get("sep"):
+            next_t = out[idx + 1].get("type") if idx + 1 < len(out) else None
+            if next_t == "dialogue" and cleaned_out:
+                prev_seg = cleaned_out[-1]
+                prev_pid = prev_seg.get("pid")
+                prev_is_dlg = prev_seg.get("type") == "dialogue" or (
+                    prev_pid is not None and any(
+                        x.get("type") == "dialogue" and x.get("pid") == prev_pid for x in cleaned_out[-4:]
+                    )
+                )
+                if prev_is_dlg:
+                    continue
+        cleaned_out.append(seg)
+    out = cleaned_out
+
+    # Многоабзацные курсивные блоки (>=3 подряд narrator-абзаца, как Пролог Аримана / сон Каллисты):
+    # снимаем флаг italic, чтобы на 20-абзацный пролог не навешивался фильтр мыслей
+    run_idxs = []
+    for idx, seg in enumerate(out):
+        if seg.get("italic") and seg.get("type") == "narrator":
+            run_idxs.append(idx)
+        else:
+            if len(run_idxs) >= 3:
+                for ri in run_idxs:
+                    out[ri]["italic"] = False
+                    out[ri]["italic_block"] = True
+            run_idxs = []
+    if len(run_idxs) >= 3:
+        for ri in run_idxs:
+            out[ri]["italic"] = False
+            out[ri]["italic_block"] = True
     return out
 
 
 def extract_fb2_sequences(filepath: str) -> List[str]:
     """Серии книги из <title-info><sequence name=...>."""
     try:
-        root = etree.parse(filepath).getroot()
+        root = _parse_xml(filepath).getroot()
         ti = root.find(f".//{{{FB2_NS}}}title-info")
         return [s.get("name", "").strip() for s in ti.findall(f"{{{FB2_NS}}}sequence") if s.get("name")] if ti is not None else []
     except Exception:
@@ -83,7 +123,7 @@ def extract_fb2_metadata(filepath: str) -> Dict[str, str]:
     """Извлекает название книги и автора из <description> FB2."""
     meta = {"title": "", "author": "Неизвестный автор", "sequences": extract_fb2_sequences(filepath)}
     try:
-        tree = etree.parse(filepath)
+        tree = _parse_xml(filepath)
         root = tree.getroot()
         
         # Название
@@ -117,7 +157,7 @@ def extract_fb2_cover(filepath: str, output_image_path: str) -> Optional[str]:
     (макс 1000x1000 RGB) и сохраняет в output_image_path.
     """
     try:
-        tree = etree.parse(filepath)
+        tree = _parse_xml(filepath)
         root = tree.getroot()
 
         # 1. Ищем id обложки в coverpage
@@ -176,9 +216,39 @@ def _join_title(lines: list) -> str:
     return text
 
 
+_NOTE_BODY_RE = re.compile(r"^\s*(?:[\[(\{]?\d{1,4}[\])\}]?|[*†‡]+)\s*$")
+
+
+def _extract_xml_text(element) -> str:
+    """Извлекает текст узла FB2, безопасно удаляя теги сносок <a type="note"> и <sup>1</sup>.
+    Не съедает примыкающее слово («Агхору[3]» -> «Агхору») и вставляет пробел,
+    если сноска разделяла знак препинания и следующее слово («Терры.[1]Вероятно» -> «Терры. Вероятно»)."""
+    parts = []
+    if element.text:
+        parts.append(element.text)
+    for child in element:
+        tag = child.tag.split("}", 1)[1].lower() if isinstance(child.tag, str) and "}" in child.tag else str(child.tag).lower()
+        is_note = (tag == "a" and (child.get("type") or "").lower() == "note")
+        if not is_note and tag == "sup":
+            sup_t = "".join(child.itertext())
+            if _NOTE_BODY_RE.match(sup_t):
+                is_note = True
+        if is_note:
+            tail = child.tail or ""
+            prev_ch = "".join(parts)[-1:] if parts else ""
+            if prev_ch in ".,!?;:" and tail and tail[0].isalpha():
+                parts.append(" ")
+            if tail:
+                parts.append(tail)
+        else:
+            parts.append(_extract_xml_text(child))
+            if child.tail:
+                parts.append(child.tail)
+    return "".join(parts)
+
+
 def _get_all_text(element) -> str:
-    text = "".join(element.itertext())
-    return _clean_text(text)
+    return _clean_text(_extract_xml_text(element))
 
 
 def _italic_share(p) -> float:
@@ -191,15 +261,27 @@ def _italic_share(p) -> float:
     return min(1.0, em / total)
 
 
+_SERVICE_SEC_RE = re.compile(
+    r"^\s*(?:действующие\s+лица|список\s+персонажей|персонажи|глоссарий|словарь|об\s+авторе|о\s+переводчике)\b",
+    re.IGNORECASE,
+)
+
+
 def _process_sections(element, paragraphs: list, st: dict):
     from src.parser_txt import segment_paragraph, normalize_dashes
+    in_service = bool(st.get("in_service", False))
+    seen_cite_in_service = False
     for child in element:
         tag = child.tag
+        if not isinstance(tag, str):
+            continue
         if tag.startswith("{"):
             tag = tag.split("}")[1]
 
         if tag == "section":
-            _process_sections(child, paragraphs, st)
+            sub_st = {"mind_open": st.get("mind_open", False), "in_service": False}
+            _process_sections(child, paragraphs, sub_st)
+            st["mind_open"] = sub_st.get("mind_open", False)
         elif tag == "title":
             lines = [x for x in (_get_all_text(p) for p in child if isinstance(p.tag, str) and p.tag.endswith("}p")) if x]
             text = _join_title(lines) or _get_all_text(child)
@@ -208,15 +290,23 @@ def _process_sections(element, paragraphs: list, st: dict):
                 if lines:
                     head["title_lines"] = lines  # для unglue_titles в parse_fb2, потом убирается
                 paragraphs.append(head)
+                in_service = bool(_SERVICE_SEC_RE.search(text))
+                seen_cite_in_service = False
             st["mind_open"] = False
         elif tag == "p":
             text = _get_all_text(child)
             if text:
-                segs, st["mind_open"] = segment_paragraph(text, st["mind_open"])
-                if _italic_share(child) >= 0.9:
-                    for s in segs:
-                        s["italic"] = True
-                paragraphs.extend(segs)
+                # Внутри секции «Действующие лица» после <cite> или списка может начаться скрытый Пролог (длинный абзац)
+                if in_service and (seen_cite_in_service or len(text) > 180) and not re.match(r"^[А-ЯЁ][^\u2014\u2013-]{1,50}\s+[\u2014\u2013-]\s+", text):
+                    in_service = False
+                if in_service:
+                    paragraphs.append({"type": "narrator", "text": normalize_dashes(text), "attribution_hint": None})
+                else:
+                    segs, st["mind_open"] = segment_paragraph(text, st["mind_open"])
+                    if _italic_share(child) >= 0.9:
+                        for s in segs:
+                            s["italic"] = True
+                    paragraphs.extend(segs)
         elif tag == "empty-line":
             paragraphs.append({"type": "empty_line", "text": ""})
         elif tag == "subtitle":
@@ -237,6 +327,8 @@ def _process_sections(element, paragraphs: list, st: dict):
             if poem_lines:
                 paragraphs.append({"type": "narrator", "text": normalize_dashes("\n".join(poem_lines))})
         elif tag in ("epigraph", "cite"):
+            if tag == "cite" and in_service:
+                seen_cite_in_service = True
             # Эпиграф и цитата читает рассказчик, даже если там кавычки
             for p in child.findall(f".//{{{FB2_NS}}}p"):
                 text = _get_all_text(p)
@@ -288,8 +380,8 @@ def _fix_ocr_breaks(text: str) -> str:
                 if ll in _FB2_HYPH_PREFIXES or rl in _FB2_HYPH_SUFFIXES:
                     return m.group(0)
                 joined = l + r
-                if (rl in _FB2_BROKEN_ENDINGS and len(ll) >= 3) or (
-                    not morph.word_is_known(ll) and (not morph.word_is_known(rl) or len(rl) <= 3) and morph.word_is_known(joined.lower())
+                if (rl in _FB2_BROKEN_ENDINGS and len(ll) >= 3 and ll not in _FB2_HYPH_PREFIXES) or (
+                    not morph.word_is_known(ll) and morph.word_is_known(joined.lower()) and (not morph.word_is_known(rl) or len(rl) <= 3)
                 ):
                     return joined
                 return m.group(0)
@@ -298,6 +390,30 @@ def _fix_ocr_breaks(text: str) -> str:
     return text
 
 
+_EXTRA_HYPH_SAFE = {
+    "не", "бог", "мир", "генно", "железо", "шай", "дежа", "ба", "вокс", "варп", "пси",
+    "инфо", "энерго", "броне", "техно", "кибер", "грави", "плазмо", "мельта", "лаз",
+    "серво", "аугмет", "астро", "ксено", "гено", "ультра", "сверх", "контр", "псевдо",
+    "квази", "транс", "суб", "мега", "макро", "микро", "авто", "мото", "фото", "авиа",
+    "аэро", "гидро", "эко", "экс", "вице", "эль", "аль", "он", "так",
+}
+_FB2_HYPH_PREFIXES.update(_EXTRA_HYPH_SAFE)
+
+_TEXT_NOTE_NOSPACE_RE = re.compile(r"([.,!?;:])[\[(\{]\d{1,3}[\])\}](?=[А-Яа-яЁёA-Za-z])")
+_TEXT_NOTE_TIGHT_RE = re.compile(r"(?<=[А-Яа-яЁёA-Za-z.,!?;:])[\[(\{]\d{1,3}[\])\}]")
+_PRIM_PER_RE = re.compile(r"\s*[\[(]\s*прим\.?\s*пер(?:ев)?\.?\s*[\])]", re.IGNORECASE)
+_VOX_PLUS_FRAME_RE = re.compile(r"(?:^|\s)\+{3,}\s*|\s*\+{3,}(?:$|\s)")
+
+
 def _clean_text(text: str) -> str:
+    if not text:
+        return ""
+    text = text.replace("\u00ad", "").replace("\u200b", "").replace("\u00a0", " ")
+    text = _TEXT_NOTE_NOSPACE_RE.sub(r"\1 ", text)
+    text = _TEXT_NOTE_TIGHT_RE.sub("", text)
+    text = _PRIM_PER_RE.sub("", text)
+    # Рамки вокс/астропатических передач «+++ текст +++»: убираем только плюсы, текст оставляем
+    if "+++" in text:
+        text = _VOX_PLUS_FRAME_RE.sub(" ", text)
     text = re.sub(r'\s+', ' ', text)
     return _fix_ocr_breaks(text.strip())

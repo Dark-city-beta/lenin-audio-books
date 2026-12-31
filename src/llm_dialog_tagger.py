@@ -72,6 +72,7 @@ SYSTEM_PROMPT = (
     "выбирай говорящего прежде всего среди них. Главный герой книги не говорит в сцене, где его нет: "
     "упоминание его имени в чужой реплике («а Иван опять опоздал») не значит, что он здесь. "
     "Обращение «отец», «брат», «госпожа» в реплике подсказывает, кто с кем говорит.\n"
+    "8б. Тёзки: если в книге есть два разных персонажа с одинаковым именем, но разными титулами или фракциями (например, «Амон (Тысяча Сынов)» и «Амон (Кустодес)»), НЕ сливай их в одного спикера - различай по контексту сцены с уточнением в скобках.\n"
     "9. Если определить невозможно, верни «Неизвестный». Не делай персонажей из неодушевлённых слов, "
     "местоимений и обрывков слов («Света» из «света», «Твой», «Машин» не персонажи).\n"
     "Ответ строго JSON без пояснений: {\"speakers\": {\"<номер>\": \"Имя\"}, \"thoughts\": [номера], "
@@ -252,15 +253,33 @@ class Roster:
         else:
             self.alias[ka] = canon
 
+    @staticmethod
+    def _split_qualifier(name: str):
+        m = re.match(r"^(.+?)\s*\(([^()]+)\)\s*$", (name or "").strip())
+        if m:
+            return m.group(1).strip(), _key(m.group(2))
+        return (name or "").strip(), ""
+
     def _by_tokens(self, name: str) -> Optional[str]:
-        """«Азек Ариман» = «Ариман», «Брат Ктесиас» = «Ктесиас»: общее имя собственное."""
-        toks = {_key(t) for t in name.split() if _is_proper(t)}
+        """«Азек Ариман» = «Ариман», «Брат Ктесиас» = «Ктесиас»: общее имя собственное.
+        Тёзки с разными уточнениями в скобках («Амон (Тысяча Сынов)» vs «Амон (Кустодес)») НЕ сливаются."""
+        base_new, qual_new = self._split_qualifier(name)
+        if qual_new:
+            for canon in self.chars:
+                base_c, qual_c = self._split_qualifier(canon)
+                if _key(base_c) == _key(base_new) and qual_c and qual_c != qual_new:
+                    return None
+        toks = {_key(t) for t in base_new.split() if _is_proper(t)}
         if not toks:
             return None
         hits = []
         for canon, info in self.chars.items():
+            _bc, qual_c = self._split_qualifier(canon)
+            if qual_new and qual_c and qual_new != qual_c:
+                continue
             for variant in [canon, *info["aliases"]]:
-                vt = {_key(t) for t in variant.split() if _is_proper(t)}
+                vb, _ = self._split_qualifier(variant)
+                vt = {_key(t) for t in vb.split() if _is_proper(t)}
                 if vt and (vt <= toks or toks <= vt):
                     hits.append(canon)
                     break
@@ -350,6 +369,14 @@ class Roster:
         for a in aliases or []:
             # «я», «он» и общие эпитеты («воин», «легионер») не могут быть глобальными алиасами
             self._bind_alias(a, canon, info)
+        base_c, qual_c = self._split_qualifier(canon)
+        if qual_c:
+            kb = _key(base_c)
+            same_base = [c for c in self.chars if _key(self._split_qualifier(c)[0]) == kb]
+            if len(same_base) >= 2 and kb:
+                self.ambiguous_aliases.add(kb)
+                if kb in self.alias:
+                    del self.alias[kb]
 
     def drop_vocatives(self, canon: str, text: str) -> List[str]:
         """

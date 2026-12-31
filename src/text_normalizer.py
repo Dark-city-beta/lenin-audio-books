@@ -634,12 +634,27 @@ def _lone_latin(m) -> str:
     return ch
 
 
+_MIXED_ROMAN_RE = re.compile(r"(?<![A-Za-zА-Яа-яЁё0-9])([IVXLCDMХСМІ]{2,7})(?![A-Za-zА-Яа-яЁё0-9])")
+_ROMAN_CYR2LAT = str.maketrans("ХСМІ", "XCMI")
+
+
+def _fix_mixed_roman(m) -> str:
+    tok = m.group(1)
+    # Только реально смешанные латиница+кириллица токены (ХV, ХII, IХ, VХ) -> чистая латиница
+    if re.search(r"[IVXLCDM]", tok) and re.search(r"[ХСМІ]", tok):
+        cand = tok.translate(_ROMAN_CYR2LAT)
+        if _roman_to_int(cand) is not None:
+            return cand
+    return tok
+
+
 def fix_glyphs(text: str) -> str:
-    """Апостроф и латинские буквы среди русских: до словарей ударений и до чисел."""
+    """Апостроф (', ’, `), смешанные римские (ХV, IХ) и латинские гомоглифы среди русских: до словарей и чисел."""
     if not text:
         return text
-    text = _APOS_RE.sub("’", text)
+    text = _APOS_RE.sub("’", text).replace("`", "’")
     if re.search(r"[A-Za-z]", text):
+        text = _MIXED_ROMAN_RE.sub(_fix_mixed_roman, text)
         text = _TOKEN_RE.sub(_fix_token, text)
         text = _LONE_LAT_RE.sub(_lone_latin, text)
     return text
@@ -1137,12 +1152,69 @@ def unglue_titles(titles: list) -> list:
     return [new if s != 1 or sure else old for old, (new, s) in zip(titles, fixed)]
 
 
+_IMP_FULL_DATE_RE = re.compile(r"(?<![\w.])(\d{1,3})\.[MМ](\d{2})(?!\w)")
+_IMP_MILL_RE = re.compile(r"(?<![\w.])[MМ](\d{2})(?!\w)")
+_G_FORCE_RE = re.compile(r"(?<![\w.])(-?)(\d+(?:[.,]\d+)?)\s*[Gg](?![A-Za-zА-Яа-яЁё0-9])")
+_CELSIUS_RE = re.compile(r"(-?)(\d+(?:[.,]\d+)?)\s*°\s*[CС](?![A-Za-zА-Яа-яЁё])")
+_BIN_CANT_RE = re.compile(r"(?<![0-9])[01]{12,}(?![0-9])")
+_REDACTED_TAG_RE = re.compile(r"\[(УДАЛЕНО|ДАННЫЕ\s+ПОВРЕЖДЕНЫ|ЗАСЕКРЕЧЕНО|ВЫРЕЗАНО|ЦЕНЗУРА)[^\]]*\]", re.IGNORECASE)
+_BLOCK_BAR_RE = re.compile(r"█{2,}")
+_VOX_PLUS_RE = re.compile(r"(?:^|\s)\+{3,}\s*|\s*\+{3,}(?:$|\s)")
+
+
+def normalize_wh40k_tech(text: str) -> str:
+    """Имперские даты (004.M31, M41), перегрузки (-4G), °C, бинарный кант, рамки +++ и цензура [УДАЛЕНО]."""
+    if not text:
+        return text
+    if "+++" in text:
+        text = _VOX_PLUS_RE.sub(" ", text)
+    if "█" in text:
+        text = _BLOCK_BAR_RE.sub(" ", text)
+    if "[" in text:
+        text = _REDACTED_TAG_RE.sub(lambda m: " " + m.group(1).lower() + " ", text)
+    if "0" in text or "1" in text:
+        text = _BIN_CANT_RE.sub("ноль один ноль один", text)
+
+    def _imp_full(m):
+        y = int(m.group(1))
+        mil = int(m.group(2))
+        return f"{_cardinal(y)}, эм {_cardinal(mil)}"
+
+    text = _IMP_FULL_DATE_RE.sub(_imp_full, text)
+    text = _IMP_MILL_RE.sub(lambda m: f"эм {_cardinal(int(m.group(1)))}", text)
+
+    def _g_sub(m):
+        sign = "минус " if m.group(1) == "-" else ""
+        num_s = m.group(2).replace(",", ".")
+        if "." in num_s:
+            ip, fp = num_s.split(".", 1)
+            val = _decimal(ip, fp)
+        else:
+            val = _cardinal(int(num_s))
+        return f"{sign}{val} джи"
+
+    text = _G_FORCE_RE.sub(_g_sub, text)
+
+    def _c_sub(m):
+        sign = "минус " if m.group(1) == "-" else ""
+        num_s = m.group(2).replace(",", ".")
+        if "." in num_s:
+            ip, fp = num_s.split(".", 1)
+            return f"{sign}{_decimal(ip, fp)} градуса Цельсия"
+        n = int(num_s)
+        return f"{sign}{_cardinal(n)} {_count_form('градус', n, 'nomn')} Цельсия"
+
+    text = _CELSIUS_RE.sub(_c_sub, text)
+    return text
+
+
 def normalize_text_for_speech(text: str) -> str:
     """Полный цикл нормализации текста для синтезатора."""
     if not text or not text.strip():
         return ""
     text = convert_combining_accents(text)
     text = fix_glyphs(text)
+    text = normalize_wh40k_tech(text)
     text = expand_abbreviations(text)
     text = normalize_numbers_and_dates(text)
     text = normalize_titles(text)

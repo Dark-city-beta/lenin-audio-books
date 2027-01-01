@@ -284,5 +284,60 @@ def _test_v0922_auto_vs_universe():
 
 _test_v0922_auto_vs_universe()
 
+
+print("=== 10. v0.9.23: канон Ангрон/Газгкулл, валидация битого кэша WAV, атомарная запись, короткие ремарки ===")
+def _test_v0923_stability_and_speed():
+    import tempfile
+    import numpy as np
+    import soundfile as sf
+    from src import stress as _st
+    from src.tts_engine import TTSEngine
+    from src.asr_guard import Guard as ASRGuard
+
+    # 1. Канон Ангрон -> +Ангрон, Газгкулл / Газкулл -> Г+азгкулл / Г+азкулл
+    f_wh = _st.load_forms(None, "", universe="warhammer40k")
+    s_ag = _st.apply("Ангрон, Газгкулл и Газкулл шли в бой.", f_wh)
+    check("v0923 Ангрон -> +Ангрон", "+Ангрон" in s_ag, s_ag)
+    check("v0923 Газгкулл/Газкулл -> Г+азгкулл/Г+азкулл", "Г+азгкулл" in s_ag and "Г+азкулл" in s_ag, s_ag)
+
+    # 2. _cache_ok отбрасывает и удаляет битые 0-байтные / не-RIFF WAV, но пропускает валидный WAV
+    with tempfile.TemporaryDirectory() as td:
+        bad0 = os.path.join(td, "zero.wav")
+        open(bad0, "wb").close()
+        check("v0923 _cache_ok бракует 0-байтный WAV", not TTSEngine._cache_ok(bad0) and not os.path.exists(bad0))
+
+        bad_hdr = os.path.join(td, "garbage.wav")
+        with open(bad_hdr, "wb") as f:
+            f.write(b"NOT_A_WAV_HEADER" * 100)
+        check("v0923 _cache_ok бракует битый заголовок", not TTSEngine._cache_ok(bad_hdr) and not os.path.exists(bad_hdr))
+
+        good_wav = os.path.join(td, "good.wav")
+        sf.write(good_wav, np.zeros(4800, dtype=np.float32), 48000)
+        check("v0923 _cache_ok принимает валидный WAV", TTSEngine._cache_ok(good_wav))
+
+        # 3. Атомарная запись .asr (без .tmp хвостов)
+        ASRGuard.mark(good_wav, "привет", [])
+        check("v0923 ASRGuard.mark пишет атомарно без .tmp",
+              os.path.exists(good_wav + ".asr") and not os.path.exists(good_wav + ".asr.tmp"))
+
+    # 4. Ультракороткие ремарки (<1.35 с) не вызывают шумный ECAPA, но строго ловят обрыв конца
+    eng = TTSEngine.__new__(TTSEngine)
+    eng.sample_rate = 48000
+    ecapa_called = [0]
+    eng._timbre_sims = lambda *a, **k: (ecapa_called.__setitem__(0, ecapa_called[0] + 1) or ({}, {}))
+    eng._ref_f0 = lambda v: 110.0
+    eng._median_f0 = lambda x, sr, v: 115.0
+    eng.voice_info = lambda v: {}
+    short_clean = np.zeros(int(48000 * 1.0), dtype=np.float32)
+    short_clean[:20000] = 0.05
+    probs_short = eng._qwen_problems(short_clean, "wtc_narrator", book_f0=110.0, text="расслышал Лемюэль.")
+    check("v0923 ультракороткая ремарка не гоняет шумный ECAPA", ecapa_called[0] == 0 and not probs_short, str((ecapa_called[0], probs_short)))
+
+    short_cut = np.full(int(48000 * 1.0), 0.3, dtype=np.float32)
+    probs_cut = eng._qwen_problems(short_cut, "wtc_narrator", book_f0=110.0, text="Нет.")
+    check("v0923 ультракороткая ремарка строго ловит обрыв конца", any(p == "обрыв конца" for p, _ in probs_cut), str(probs_cut))
+
+_test_v0923_stability_and_speed()
+
 print(f"\nИТОГ: {passed} OK, {failed} FAIL")
 sys.exit(1 if failed else 0)

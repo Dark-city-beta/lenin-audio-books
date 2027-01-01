@@ -244,7 +244,28 @@ class TTSEngine:
 
     @staticmethod
     def _cache_ok(path: str) -> bool:
-        return os.path.exists(path) and os.path.getsize(path) > 400
+        if not os.path.exists(path):
+            return False
+        try:
+            if os.path.getsize(path) <= 44:
+                os.remove(path)
+                return False
+            with open(path, "rb") as _fh:
+                hdr = _fh.read(12)
+            if len(hdr) < 12 or hdr[:4] != b"RIFF" or hdr[8:12] != b"WAVE":
+                os.remove(path)
+                return False
+            info = sf.info(path)
+            if info.frames <= 0 or info.samplerate <= 0:
+                os.remove(path)
+                return False
+            return True
+        except Exception:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return False
 
     @staticmethod
     def _touch_cache(path: str) -> None:
@@ -572,24 +593,82 @@ class TTSEngine:
                     return
                 items = deferred_retries
                 deferred_retries = []
+                states = []
                 for tidx, label, req_body, best_x, best_bad in items:
+                    is_short = (len(best_x) / max(self.sample_rate, 1) < 2.3) or (len(label.split()) <= 4)
+                    mt = 1 if (is_short and not any(p in ("обрыв конца", "высота", "высота базы") for p, _ in best_bad)) else config.QWEN_CHECK_TRIES
+                    states.append([tidx, label, req_body, best_x, best_bad, mt])
+                for k in range(1, config.QWEN_CHECK_TRIES + 1):
+                    active = [st for st in states if st[4] and k <= st[5]]
+                    if not active:
+                        break
+                    by_v = {}
+                    for st in active:
+                        by_v.setdefault(tasks[st[0]]["voice"], []).append(st)
+                    for voice, v_states in by_v.items():
+                        anchor = self.__dict__.get("_qwen_book_anchors", {}).get(voice)
+                        bf0 = anchor["f0"] if anchor else None
+                        bwav = anchor["wav"] if anchor else None
+                        batch_cand = [st for st in v_states if len(st[1]) <= 260]
+                        single_cand = [st for st in v_states if len(st[1]) > 260]
+                        idx_b = 0
+                        while idx_b < len(batch_cand):
+                            grp = [batch_cand[idx_b]]
+                            idx_b += 1
+                            while idx_b < len(batch_cand) and len(grp) < 3:
+                                nxt_st = batch_cand[idx_b]
+                                sum_c = sum(len(s[1]) for s in grp) + len(nxt_st[1])
+                                if sum_c <= 520 and max(len(s[1]) for s in grp + [nxt_st]) <= 240:
+                                    grp.append(nxt_st)
+                                    idx_b += 1
+                                else:
+                                    break
+                            if len(grp) >= 2:
+                                try:
+                                    reqs = [dict(st[2], seed=1000 + k) for st in grp]
+                                    bres = self._espeech_batch_call(reqs, voice)
+                                    if bres and len(bres) == len(grp):
+                                        for st, (y, eng2) in zip(grp, bres):
+                                            if eng2 != "qwen":
+                                                st[5] = 0
+                                                continue
+                                            self._qwen_current_text = st[1]
+                                            try:
+                                                bad2 = self._qwen_problems(y, voice, book_f0=bf0, book_wav=bwav)
+                                            finally:
+                                                self._qwen_current_text = None
+                                            print(f"  [Qwen] {voice}: {_fmt_probs_short(st[4])}, дубль {k + 1}: {_fmt_probs_short(bad2) or 'чисто'} | {st[1][:60]}", flush=True)
+                                            if self._badness(bad2) < self._badness(st[4]):
+                                                st[3], st[4] = y, bad2
+                                        continue
+                                except ESpeechUnavailable:
+                                    raise
+                                except Exception:
+                                    pass
+                            single_cand.extend(grp)
+                        for st in single_cand:
+                            try:
+                                y, eng2 = self._espeech_call(dict(st[2], seed=1000 + k), voice)
+                                if eng2 != "qwen":
+                                    st[5] = 0
+                                    continue
+                                self._qwen_current_text = st[1]
+                                try:
+                                    bad2 = self._qwen_problems(y, voice, book_f0=bf0, book_wav=bwav)
+                                finally:
+                                    self._qwen_current_text = None
+                                print(f"  [Qwen] {voice}: {_fmt_probs_short(st[4])}, дубль {k + 1}: {_fmt_probs_short(bad2) or 'чисто'} | {st[1][:60]}", flush=True)
+                                if self._badness(bad2) < self._badness(st[4]):
+                                    st[3], st[4] = y, bad2
+                            except Exception as e:
+                                if isinstance(e, ESpeechUnavailable):
+                                    raise
+                                failed_tasks.append((st[0], e))
+                                st[5] = 0
+                for tidx, label, req_body, x, bad, _ in states:
                     t = tasks[tidx]
                     voice = t["voice"]
-                    anchor = self.__dict__.get("_qwen_book_anchors", {}).get(voice)
-                    bf0 = anchor["f0"] if anchor else None
-                    bwav = anchor["wav"] if anchor else None
-                    x, bad = best_x, best_bad
                     try:
-                        for k in range(1, config.QWEN_CHECK_TRIES + 1):
-                            if not bad:
-                                break
-                            y, eng2 = self._espeech_call(dict(req_body, seed=1000 + k), voice)
-                            if eng2 != "qwen":
-                                break
-                            bad2 = self._qwen_problems(y, voice, book_f0=bf0, book_wav=bwav)
-                            print(f"  [Qwen] {voice}: {_fmt_probs_short(bad)}, дубль {k + 1}: {_fmt_probs_short(bad2) or 'чисто'} | {label[:60]}", flush=True)
-                            if self._badness(bad2) < self._badness(bad):
-                                x, bad = y, bad2
                         if not bad:
                             self._save_book_anchor(voice, x, is_title=(t["entry_type"] == "chapter_title"))
                         self.last_engine = "qwen"
@@ -653,7 +732,11 @@ class TTSEngine:
                             anchor = self.__dict__.get("_qwen_book_anchors", {}).get(voice)
                             bf0 = anchor["f0"] if anchor else None
                             bwav = anchor["wav"] if anchor else None
-                            bad = self._qwen_problems(x, voice, book_f0=bf0, book_wav=bwav)
+                            self._qwen_current_text = label
+                            try:
+                                bad = self._qwen_problems(x, voice, book_f0=bf0, book_wav=bwav)
+                            finally:
+                                self._qwen_current_text = None
                             if bad:
                                 deferred_retries.append((tidx, label, req_body, x, bad))
                                 continue
@@ -1017,8 +1100,9 @@ class TTSEngine:
         span = self._speech_span(audio, self.sample_rate)
         syl = sum(ch in "аеёиоуыэюяАЕЁИОУЫЭЮЯ" for ch in text)
         tempo = syl / span / config.ESPEECH_REF_RATE if span else 1.0
-        with open(marker, "w", encoding="utf-8") as _mf:
+        with open(marker + ".tmp", "w", encoding="utf-8") as _mf:
             json.dump({"v": TEMPO_VERSION, "rate": rate, "tempo": round(tempo, 3)}, _mf, ensure_ascii=False)
+        os.replace(marker + ".tmp", marker)
         print(f"[ESpeech] образец {voice}: ступень {rate}, темп {tempo:.2f} от рассказчика", flush=True)
 
     def _synthesize_espeech(self, text: str, voice: str, attempt: int = 0, is_title: bool = False) -> torch.Tensor:
@@ -1048,16 +1132,26 @@ class TTSEngine:
             x, eng = self._espeech_call(req_body, voice)
             bad = []
             if eng == "qwen" and config.QWEN_CHECK_TRIES:
-                bad = self._qwen_problems(x, voice, prev_f0=prev_f0, prev_wav=prev_wav,
-                                          book_f0=book_f0, book_wav=book_wav)
-                for k in range(1, config.QWEN_CHECK_TRIES + 1):
+                self._qwen_current_text = label
+                try:
+                    bad = self._qwen_problems(x, voice, prev_f0=prev_f0, prev_wav=prev_wav,
+                                              book_f0=book_f0, book_wav=book_wav)
+                finally:
+                    self._qwen_current_text = None
+                is_short = (len(x) / max(self.sample_rate, 1) < 2.3) or (len(label.split()) <= 4)
+                max_tries = 1 if (is_short and not any(p in ("обрыв конца", "высота", "высота базы") for p, _ in bad)) else config.QWEN_CHECK_TRIES
+                for k in range(1, max_tries + 1):
                     if not bad:
                         break
                     y, eng2 = self._espeech_call(dict(req_body, seed=base_seed + k), voice)
                     if eng2 != "qwen":
                         break
-                    bad2 = self._qwen_problems(y, voice, prev_f0=prev_f0, prev_wav=prev_wav,
-                                               book_f0=book_f0, book_wav=book_wav)
+                    self._qwen_current_text = label
+                    try:
+                        bad2 = self._qwen_problems(y, voice, prev_f0=prev_f0, prev_wav=prev_wav,
+                                                   book_f0=book_f0, book_wav=book_wav)
+                    finally:
+                        self._qwen_current_text = None
                     print(f"  [Qwen] {voice}: {_fmt_probs(bad)}, дубль {k + 1}: {_fmt_probs(bad2) or 'чисто'} | {label[:60]}", flush=True)
                     if self._badness(bad2) < self._badness(bad):
                         x, bad = y, bad2
@@ -1163,8 +1257,10 @@ class TTSEngine:
     def _build_exec_units(self, tasks: List[Dict], exec_order: List[int], cached_flags: List[bool]) -> List[Tuple[str, List[int]]]:
         """Пакует некэшированные Qwen-реплики одного голоса близкой длины в батчи 2-3 для GPU."""
         bmax = getattr(config, "QWEN_BATCH_MAX", 3)
-        b3_max = getattr(config, "QWEN_BATCH_MAX_CHARS_B3", 220)
-        whole_max = getattr(config, "QWEN_WHOLE_MAX", 360)
+        b3_max = getattr(config, "QWEN_BATCH_MAX_CHARS_B3", 200)
+        b2_max = getattr(config, "QWEN_BATCH_MAX_CHARS_B2", 260)
+        sum_max = getattr(config, "QWEN_BATCH_SUM_CHARS", 520)
+        whole_max = b2_max
 
         def _batchable(tidx: int) -> bool:
             if cached_flags[tidx]:
@@ -1189,7 +1285,7 @@ class TTSEngine:
             voice = tasks[tidx]["voice"]
             # Собираем окно до 18 подряд идущих реплик того же голоса и пакуем близкие по длине
             run = []
-            while i < n and len(run) < 18 and _batchable(exec_order[i]) and tasks[exec_order[i]]["voice"] == voice:
+            while i < n and len(run) < 36 and _batchable(exec_order[i]) and tasks[exec_order[i]]["voice"] == voice:
                 run.append(exec_order[i])
                 i += 1
             if len(run) == 1:
@@ -1204,8 +1300,9 @@ class TTSEngine:
                     continue
                 min_l = max(1, len(tasks[cur[0]]["cleaned_text"]))
                 max_l = max(len(tasks[x]["cleaned_text"]) for x in cur + [ridx])
+                sum_l = sum(len(tasks[x]["cleaned_text"]) for x in cur) + rlen
                 eff_lim = min(bmax, 3 if max_l <= b3_max else 2)
-                if len(cur) < eff_lim and (max_l / min_l) <= 1.65:
+                if len(cur) < eff_lim and (max_l / min_l) <= 1.75 and sum_l <= sum_max:
                     cur.append(ridx)
                 else:
                     units.append(("qwen_batch" if len(cur) > 1 else "single", cur))
@@ -1520,14 +1617,25 @@ class TTSEngine:
 
     def _qwen_problems(self, x: np.ndarray, voice: str, prev_f0: Optional[float] = None,
                        prev_wav: Optional[str] = None, book_f0: Optional[float] = None,
-                       book_wav: Optional[str] = None) -> List[Tuple[str, float]]:
-        """Беды дубля Qwen: обрыв, высота (образец/база/стык), тембр (общий/оконный/стык); пусто: чисто."""
+                       book_wav: Optional[str] = None, text: Optional[str] = None) -> List[Tuple[str, float]]:
+        """Беды дубля Qwen: обрыв, высота (образец/база/стык), тембр (общий/оконный/стык); пусто: чисто.
+        v0.9.23: для ультракоротких ремарок (<1.35 с или <=4 слов и <2.3 с) метрики F0/ECAPA статистически шумны,
+        поэтому обрыв конца проверяется всегда строго, а пороги F0/тембра аккуратно адаптируются."""
         sr, out = self.sample_rate, []
+        dur = len(x) / max(sr, 1)
+        eff_text = text if text is not None else getattr(self, "_qwen_current_text", None)
+        wc = len(eff_text.split()) if eff_text else 0
+        ultra_short = bool(eff_text) and (dur < 1.35 or (0 < wc <= 2 and dur < 1.8))
+        short_remark = bool(eff_text) and (not ultra_short) and (dur < 2.3 or (0 < wc <= 4 and dur < 2.6))
+
         if len(x) > sr * 0.3:
             tail = x[-int(sr * 0.05):]
             db = 20 * np.log10(np.sqrt(np.mean(tail * tail)) + 1e-12)
-            if db > config.QWEN_TAIL_MAX_DB:
+            tail_max = config.QWEN_TAIL_MAX_DB + (4.0 if (ultra_short and dur < 0.75) else 0.0)
+            if db > tail_max:
                 out.append(("обрыв конца", float(db)))
+
+        f0_relax = 1.5 if (ultra_short or short_remark) else 0.0
         ref, f0 = self._ref_f0(voice), self._median_f0(x, sr, voice)
         if ref and f0:
             st = 12 * np.log2(f0 / ref)
@@ -1535,28 +1643,34 @@ class TTSEngine:
                 out.append(("высота", float(st)))
         info = self.voice_info(voice)
         base_id = info.get("mood_of")
-        if base_id and f0:
+        if base_id and f0 and not ultra_short:
             base_f0 = self._ref_f0(base_id)
             if base_f0:
                 st_base = 12 * np.log2(f0 / base_f0)
-                if st_base > config.QWEN_BASE_F0_UP_ST or st_base < -config.QWEN_BASE_F0_DOWN_ST:
+                if st_base > (config.QWEN_BASE_F0_UP_ST + f0_relax) or st_base < -(config.QWEN_BASE_F0_DOWN_ST + f0_relax):
                     out.append(("высота базы", float(st_base)))
-        if prev_f0 and f0:
+        if prev_f0 and f0 and not ultra_short:
             st_prev = 12 * np.log2(f0 / prev_f0)
-            if abs(st_prev) > getattr(config, "QWEN_CHUNK_F0_MAX_ST", 2.5):
+            if abs(st_prev) > (getattr(config, "QWEN_CHUNK_F0_MAX_ST", 2.5) + f0_relax):
                 out.append(("стык высота", float(st_prev)))
         if book_f0 and f0:
             st_book = 12 * np.log2(f0 / book_f0)
-            if abs(st_book) > getattr(config, "QWEN_BOOK_F0_MAX_ST", 3.5):
+            if abs(st_book) > (getattr(config, "QWEN_BOOK_F0_MAX_ST", 3.5) + f0_relax):
                 out.append(("якорь высота", float(st_book)))
+
+        # На ультракоротких клипах (<1.35 с / 1-2 слова) ECAPA-TDNN даёт случайный шум и тратит CPU впустую
+        if ultra_short:
+            return out
+
+        timbre_relax = 0.10 if short_remark else 0.0
         sims, min_sims = self._timbre_sims(x, voice, prev_wav=prev_wav, book_wav=book_wav)
-        if "ref" in sims and sims["ref"] < getattr(config, "QWEN_TIMBRE_MIN_REF", 0.60):
+        if "ref" in sims and sims["ref"] < (getattr(config, "QWEN_TIMBRE_MIN_REF", 0.60) - timbre_relax):
             out.append(("тембр", float(sims["ref"])))
-        if "base" in sims and sims["base"] < getattr(config, "QWEN_TIMBRE_MIN_BASE", 0.52):
+        if "base" in sims and sims["base"] < (getattr(config, "QWEN_TIMBRE_MIN_BASE", 0.52) - timbre_relax):
             out.append(("тембр базы", float(sims["base"])))
-        if "prev" in sims and sims["prev"] < getattr(config, "QWEN_CHUNK_TIMBRE_MIN", 0.70):
+        if "prev" in sims and sims["prev"] < (getattr(config, "QWEN_CHUNK_TIMBRE_MIN", 0.70) - timbre_relax):
             out.append(("стык тембр", float(sims["prev"])))
-        if "book" in sims and sims["book"] < getattr(config, "QWEN_BOOK_TIMBRE_MIN", 0.62):
+        if "book" in sims and sims["book"] < (getattr(config, "QWEN_BOOK_TIMBRE_MIN", 0.62) - timbre_relax):
             out.append(("якорь тембр", float(sims["book"])))
         if "ref" in min_sims and min_sims["ref"] < getattr(config, "QWEN_TIMBRE_WIN_MIN_REF", 0.56):
             out.append(("дрейф тембра", float(min_sims["ref"])))

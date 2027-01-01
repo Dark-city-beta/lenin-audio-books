@@ -4088,9 +4088,11 @@ def upload_jingle():
             return jsonify(ok=False, error="Файл слишком большой (максимум 20 МБ)")
         r = _subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", tmp_in, "-t", "30", "-ac", "1", "-ar", "48000", dest_wav],
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=60,
         )
         if r.returncode != 0 or not os.path.exists(dest_wav):
+            err_tail = (r.stderr or "").strip()[:200]
+            print(f"[Jingle] ffmpeg error (code={r.returncode}): {err_tail}", flush=True)
             return jsonify(ok=False, error="Не удалось сконвертировать аудиофайл")
         dur = float(_sf.info(dest_wav).duration)
         if dur < 0.2:

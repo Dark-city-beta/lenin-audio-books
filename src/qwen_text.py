@@ -121,7 +121,7 @@ def _initialism(m) -> str:
 
 def spell_initialisms(text: str) -> str:
     """«Член ЦК ВКП(б) из НКВД» -> «Член цэк+а вэкапэб+э из энкавэд+э»; без трудного места всё как написано."""
-    if not re.search(r"[А-ЯЁ]{2}", text):
+    if not _UPPER2_RE.search(text):
         return text
     party = set()
 
@@ -206,6 +206,14 @@ def _pattern(word: str) -> str:
     return "".join(out)
 
 
+_BPE_BEZOP_RE = re.compile(r"(?i)([Бб])\+?езоп\+([Аа]сн)")
+_BPE_KATEG_RE = re.compile(r"(?i)([Кк])атег\+([Оо]ри)")
+_BPE_OMEGON_RE = re.compile(r"(?i)([Оо])мег\+([Оо]н)")
+_BPE_SLAAN_RE = re.compile(r"(?i)([Сс]лаан)\+([Ее]шь)")
+_PO_SVOEMU_RE = re.compile(r"(?i)(?<![А-Яа-яЁё+])([Пп])\+?о-(св|м|тв)\+?оем\+?у(?![А-Яа-яЁё+])")
+_UPPER2_RE = re.compile(r"[А-ЯЁ]{2}")
+
+
 def fix_stressed(text: str, marked: str) -> str:
     """В растянутых словах («Не-е-ет», «Не-ет», «Ну-у», «П-п-помогите») «ё» остаётся
     только там, где она есть в тексте. Знаки ударения Silero не трогаются."""
@@ -229,10 +237,9 @@ def fix_stressed(text: str, marked: str) -> str:
         pos = found.start() + len(new)
     # BPE-защита Qwen3-TTS: combining acute рвёт «Катего́рия» на «К+ат+его+ри+я» (звучит «Кативория»)
     # и «безопа́сн*» (звучит «заопасн*»). Без «+» Qwen держит целый корень и произносит чисто.
-    marked = re.sub(r"(?i)([Бб])\+?езоп\+([Аа]сн)", r"\1езоп\2", marked)
-    marked = re.sub(r"(?i)([Кк])атег\+([Оо]ри)", r"\1атег\2", marked)
-    marked = re.sub(r"(?i)([Оо])мег\+([Оо]н)", r"\1мег\2", marked)
-    marked = re.sub(r"(?i)([Сс]лаан)\+([Ее]шь)", r"\1\2", marked)
-    # Защита наречий по-своему / по-моему / по-твоему от ударения Silero на конечную -у
-    marked = re.sub(r"(?i)(?<![А-Яа-яЁё+])([Пп])\+?о-(св|м|тв)\+?оем\+?у(?![А-Яа-яЁё+])", r"\1о-\2+оему", marked)
+    marked = _BPE_BEZOP_RE.sub(r"\1езоп\2", marked)
+    marked = _BPE_KATEG_RE.sub(r"\1атег\2", marked)
+    marked = _BPE_OMEGON_RE.sub(r"\1мег\2", marked)
+    marked = _BPE_SLAAN_RE.sub(r"\1\2", marked)
+    marked = _PO_SVOEMU_RE.sub(r"\1о-\2+оему", marked)
     return marked

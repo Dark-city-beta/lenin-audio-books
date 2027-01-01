@@ -139,11 +139,28 @@ _VSE_WH40K_PL_PHRASES = re.compile(
 )
 
 
+from functools import lru_cache as _lru_cache
+
+_YO_NEG_LEFT_RE = re.compile(r"(?<![А-Яа-яЁё])не\s+$", re.IGNORECASE)
+_YO_PL_PRON_LEFT_RE = re.compile(r"(?<![А-Яа-яЁё])(?:они|мы|вы)\s+$", re.IGNORECASE)
+_YO_CYR_WORDS_RE = re.compile(r"[А-Яа-яЁё]+")
+_YO_CLAUSE_COMMA_RE = re.compile(r"[.!?;:,]")
+_YO_CLAUSE_RE = re.compile(r"[.!?;:]")
+_YO_PUNCT_RE = re.compile(r"[.,!?;:]")
+_YO_NEB_RE = re.compile(r"(?<![А-Яа-яЁё+])([Нн])еб(о|а|у|ом|е)(?![А-Яа-яЁё+])")
+_YO_MID_SENT_RE = re.compile(r"[а-яё,;)]")
+
+
 def _get_morph() -> pymorphy3.MorphAnalyzer:
     global _MORPH
     if _MORPH is None:
         _MORPH = pymorphy3.MorphAnalyzer()
     return _MORPH
+
+
+@_lru_cache(maxsize=50000)
+def _morph_parse(w_low: str):
+    return _get_morph().parse(w_low)
 
 
 def _match_case(src: str, dst: str) -> str:
@@ -166,8 +183,7 @@ def _safe_yo_lookup(w_low: str) -> str:
         _WORD_CACHE[w_low] = w_low
         return w_low
     # Строгий pymorphy3-фильтр: меняем ТОЛЬКО если ВСЕ известные словарные разборы имеют ровно 1 ё-форму
-    morph = _get_morph()
-    parses = [p for p in morph.parse(w_low) if p.is_known]
+    parses = [p for p in _morph_parse(w_low) if p.is_known]
     if parses:
         yo_forms = {p.word for p in parses if "ё" in p.word}
         e_forms = {p.word for p in parses if "ё" not in p.word}
@@ -200,7 +216,7 @@ def yoficate(text: str, mark_vse_pl: bool = False) -> str:
         # ударение падает на «н+е», буква «е» в «чем» безударная (но «ни о чём / ни в чём / ни при чём» - с «ё»)
         if wl == "чем" and pl in ("о", "об", "в", "во", "на", "с", "со", "при"):
             left_neg = text[max(0, m.start() - 6):m.start()]
-            if re.search(r"(?<![А-Яа-яЁё])не\s+$", left_neg, re.IGNORECASE):
+            if _YO_NEG_LEFT_RE.search(left_neg):
                 return m.group(0)
         # «в/на/при всем» -> «во/обо/при всём» (но НЕ «к всем» и НЕ «на всем» если после идёт мн.ч. - страхуемся)
         if wl == "всем" and pl not in ("во", "обо", "при", "в", "о", "об"):
@@ -222,28 +238,26 @@ def yoficate(text: str, mark_vse_pl: bool = False) -> str:
     def _vse_yo_sub(m):
         left = text[max(0, m.start() - 16):m.start()]
         right = text[m.end():min(len(text), m.end() + 90)]
-        rwords = re.findall(r"[А-Яа-яЁё]+", right)
+        rwords = _YO_CYR_WORDS_RE.findall(right)
         nxt = rwords[0].lower() if rwords else ""
         # 1) «они/мы/вы все <слово>»: оставляем «все», кроме устойчивых «всё равно/ещё/время/же/таки»
-        if re.search(r"(?<![А-Яа-яЁё])(?:они|мы|вы)\s+$", left, re.IGNORECASE):
+        if _YO_PL_PRON_LEFT_RE.search(left):
             if nxt not in _yo_after_pl_pron:
                 return m.group(0)
         # 2) «не все ещё <глагол/причастие мн.ч.>» («не все ещё улетели») -> «все»
-        if re.search(r"(?<![А-Яа-яЁё])не\s+$", left, re.IGNORECASE) and nxt in ("ещё", "еще"):
-            clause_r = re.split(r"[.!?;:,]", right, maxsplit=1)[0]
-            cwords = re.findall(r"[А-Яа-яЁё]+", clause_r)
-            morph = _get_morph()
+        if _YO_NEG_LEFT_RE.search(left) and nxt in ("ещё", "еще"):
+            clause_r = _YO_CLAUSE_COMMA_RE.split(right, maxsplit=1)[0]
+            cwords = _YO_CYR_WORDS_RE.findall(clause_r)
             for cw in cwords[1:4]:
-                ps = morph.parse(cw.lower())
+                ps = _morph_parse(cw.lower())
                 if ps and any(p.tag.POS in ("VERB", "PRTS", "ADJS") and "plur" in p.tag for p in ps[:2]):
                     return m.group(0)
         # 3) «А все выше званием ... могли» -> «все» (но «Ребята всё чаще выходят» -> «всё»!)
         if nxt in ("выше", "ниже", "старше", "моложе"):
-            clause_r = re.split(r"[.!?;:]", right, maxsplit=1)[0]
-            cwords = re.findall(r"[А-Яа-яЁё]+", clause_r)
+            clause_r = _YO_CLAUSE_RE.split(right, maxsplit=1)[0]
+            cwords = _YO_CYR_WORDS_RE.findall(clause_r)
             if len(cwords) >= 2:
-                morph = _get_morph()
-                p2 = morph.parse(cwords[1].lower())
+                p2 = _morph_parse(cwords[1].lower())
                 if p2 and any(p.tag.POS == "NOUN" and "ablt" in p.tag for p in p2[:2]):
                     return m.group(0)
         return m.group(1) + "сё"
@@ -257,12 +271,12 @@ def yoficate(text: str, mark_vse_pl: bool = False) -> str:
             hi = min(len(text), m.end() + 45)
             win = text[lo:hi]
             # Ограничиваем текущим предложением
-            left = re.split(r"[.,!?;:]", text[lo:m.start()])[-1]
-            right = re.split(r"[.,!?;:]", text[m.end():hi])[0]
+            left = _YO_PUNCT_RE.split(text[lo:m.start()])[-1]
+            right = _YO_PUNCT_RE.split(text[m.end():hi])[0]
             if _PALATE_CTX.search(left + " " + right):
                 return m.group(1) + "ёб" + m.group(2)
             return m.group(0)
-        text = re.sub(r"(?<![А-Яа-яЁё+])([Нн])еб(о|а|у|ом|е)(?![А-Яа-яЁё+])", _pal_sub, text)
+        text = _YO_NEB_RE.sub(_pal_sub, text)
 
     # 4. Безусловный слой по словам (защищаем имена собственные с заглавной в середине предложения!)
     def _word_sub(m):
@@ -276,7 +290,7 @@ def yoficate(text: str, mark_vse_pl: bool = False) -> str:
         start = m.start()
         if src[0].isupper() and start > 0:
             before = text[max(0, start - 3): start]
-            is_mid = bool(re.search(r"[а-яё,;)]", before))
+            is_mid = bool(_YO_MID_SENT_RE.search(before))
             if is_mid and low not in _UNCONDITIONAL_YO:
                 return src
         dst = _safe_yo_lookup(low)

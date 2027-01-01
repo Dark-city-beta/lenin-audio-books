@@ -443,6 +443,33 @@ def parse_sayings(text: str) -> List[Tuple[str, str]]:
     return out
 
 
+from functools import lru_cache as _lru_cache
+
+_SHARED_MORPH = None
+
+
+def _get_morph():
+    global _SHARED_MORPH
+    if _SHARED_MORPH is None:
+        import pymorphy3
+        _SHARED_MORPH = pymorphy3.MorphAnalyzer()
+    return _SHARED_MORPH
+
+
+@_lru_cache(maxsize=50000)
+def _morph_parse(w_low: str):
+    return _get_morph().parse(w_low)
+
+
+@_lru_cache(maxsize=512)
+def _compiled_say_exact(word: str, flags: int):
+    return re.compile(rf"(?<![А-Яа-яЁё+]){_say_regex(word)}(?![А-Яа-яЁё+])", flags)
+
+
+@_lru_cache(maxsize=512)
+def _compiled_say_suf(word: str, flags: int):
+    return re.compile(rf"(?<![А-Яа-яЁё+]){_say_regex(word)}([а-яё]{{0,3}})(?![А-Яа-яЁё+])", flags)
+
 def _say_regex(word: str) -> str:
     parts = []
     for run in re.finditer(r"(.)\1*", word):
@@ -622,7 +649,7 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
             for k in range(i + 2, min(i + 5, len(toks))):
                 if re.search(r"[.!?;:,]", text[toks[k - 1].end():toks[k].start()]):
                     break
-                kp = morph.parse(toks[k].group(0).replace("+", "").lower())
+                kp = _morph_parse(toks[k].group(0).replace("+", "").lower())
                 if kp and any(p.tag.POS in ("VERB", "PRTS", "ADJS") and "plur" in p.tag for p in kp[:2]):
                     return "все"
         if nxt in _VSE_YO_NEXT:
@@ -638,13 +665,13 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
         check_word = nxt
         if i + 2 < len(toks) and text[toks[i + 1].end():toks[i + 2].start()] == "-":
             check_word = toks[i + 2].group(0).replace("+", "").lower()
-        parses = morph.parse(check_word)
+        parses = _morph_parse(check_word)
         t = parses[0].tag
         if "COMP" in t:
             # 3) «А все выше званием ... могли» -> все (но «Ребята всё чаще выходят» -> всё!)
             if nxt in ("выше", "ниже", "старше", "моложе"):
                 if i + 2 < len(toks) and not re.search(r"[.!?;:,]", text[toks[i + 1].end():toks[i + 2].start()]):
-                    p2 = morph.parse(toks[i + 2].group(0).replace("+", "").lower())
+                    p2 = _morph_parse(toks[i + 2].group(0).replace("+", "").lower())
                     if p2 and any(p.tag.POS == "NOUN" and "ablt" in p.tag for p in p2[:2]):
                         return "все"
             return "всё"  # всё больше, всё чаще
@@ -665,7 +692,7 @@ def _vse_choice(text: str, toks: list, i: int) -> Optional[str]:
             for k in range(i + 2, min(i + 5, len(toks))):
                 if re.search(r"[.!?;:]", text[toks[k - 1].end():toks[k].start()]):
                     break
-                kt = morph.parse(toks[k].group(0).replace("+", "").lower())[0].tag
+                kt = _morph_parse(toks[k].group(0).replace("+", "").lower())[0].tag
                 if kt.POS == "VERB" and "plur" in kt:
                     return "все"  # «и все в столице умрут»
     if prev and not re.search(r"\S", gap_before) and end:

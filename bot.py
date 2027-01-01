@@ -62,8 +62,9 @@ def allowed_users() -> set:
 
 def add_allowed(user_id: int) -> None:
     ids = allowed_users() | {user_id}
-    with open(ALLOWED_FILE, "w", encoding="utf-8") as f:
+    with open(ALLOWED_FILE + ".tmp", "w", encoding="utf-8") as f:
         json.dump(sorted(ids), f)
+    os.replace(ALLOWED_FILE + ".tmp", ALLOWED_FILE)
 
 
 @dp.update.outer_middleware()
@@ -674,8 +675,9 @@ async def assign_voice_to_char(callback: types.CallbackQuery):
         if state.get("file"):
             base_name = os.path.splitext(os.path.basename(state["file"]))[0]
             script_path = os.path.join(config.OUTPUT_DIR, f"{base_name}_script.json")
-            with open(script_path, "w", encoding="utf-8") as f:
+            with open(script_path + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(state["script"], f, ensure_ascii=False, indent=2)
+            os.replace(script_path + ".tmp", script_path)
             from src import series as series_db
             series_db.set_voice(series_db.book_series(state["file"]), full_name, voice_id)
     if full_name == "narrator":

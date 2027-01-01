@@ -255,7 +255,7 @@ terms:
   canon: Х+орус
   inflect: true
 - word: Газгкулл
-  canon: Газгк+улл
+  canon: Г+азгкулл
   aliases:
   - Газкулл
   canon_replace: true
@@ -639,7 +639,7 @@ terms:
   canon: Мортари+он
   inflect: true
 - word: Ангрон
-  canon: Ангр+он
+  canon: +Ангрон
   inflect: true
 - word: Коракс
   canon: К+оракс

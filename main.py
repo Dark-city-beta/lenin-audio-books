@@ -260,8 +260,10 @@ def run_pipeline(
 
         if analysis_mode == "hybrid":
             if roster:
-                with open(os.path.join(config.OUTPUT_DIR, f"{base_name}_characters.json"), "w", encoding="utf-8") as f:
+                _rp = os.path.join(config.OUTPUT_DIR, f"{base_name}_characters.json")
+                with open(_rp + ".tmp", "w", encoding="utf-8") as f:
                     json.dump(roster, f, ensure_ascii=False, indent=1)
+                os.replace(_rp + ".tmp", _rp)
                 try:
                     from src import stress as stress_dict
                     names = [n for n in roster if n not in ("Собеседник", "Собеседница", "Второй собеседник")]

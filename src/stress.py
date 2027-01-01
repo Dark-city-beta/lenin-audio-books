@@ -372,27 +372,53 @@ def universe_title(name: str) -> str:
     return m.group(1).strip() if m else name
 
 
+def _auto_words(text: str) -> set:
+    """Слова из строк с пометкой «# авто» (автоматически сгенерированные догадки)."""
+    return {
+        m.group(1).strip().lower()
+        for m in (_LINE.match(r) for r in text.splitlines()
+                  if not r.lstrip().startswith("#") and re.search(r"#\s*авто", r))
+        if m
+    }
+
+
 def load_forms(input_file: Optional[str] = None, series_name: Optional[str] = None,
                universe: Optional[str] = None) -> Dict[str, str]:
     """Общий словарь < словарь вселенной < словарь серии < словарь книги (каждый следующий важнее).
-    Вселенная, серия и книга: все формы слова."""
+    Вселенная, серия и книга: все формы слова.
+    Авто-строки («# авто») в словаре серии/книги НЕ перебивают курируемый словарь вселенной
+    (ручные правки без «# авто» по-прежнему имеют приоритет)."""
     forms = common_forms()
     if series_name is None:
         series_name = book_series_name(input_file)
     if universe is None:
         universe = book_universe(input_file, series_name or "") if (input_file or series_name) else ""
-    for raw in (read_universe(universe) if universe else "",
-                read_series(series_name) if series_name else "", read_text(input_file) if input_file else ""):
+    universe_keys = set()
+    layers = [
+        ("universe", read_universe(universe) if universe else ""),
+        ("series", read_series(series_name) if series_name else ""),
+        ("book", read_text(input_file) if input_file else ""),
+    ]
+    for kind, raw in layers:
         layer = parse(raw)
-        if layer:
-            # Авто-строки с обычными словами («Голос», «Старик»: так зовут персонажа) только в этой форме:
-            # у таких слов ударение в падежах переходит (голос+а, старик+а), остальные формы читает Silero
-            exact = _auto_ordinary(raw)
-            layer_forms = expand_forms({w: v for w, v in layer.items() if w not in exact})
-            layer_forms.update({w: v for w, v in layer.items() if w in exact})
-            taken = {k.lower() for k in layer_forms}
-            forms = {k: v for k, v in forms.items() if k.lower() not in taken}
-            forms.update(layer_forms)
+        if not layer:
+            continue
+        if kind in ("series", "book") and universe_keys:
+            auto_w = _auto_words(raw)
+            if auto_w:
+                layer = {w: v for w, v in layer.items() if not (w.lower() in auto_w and w.lower() in universe_keys)}
+                if not layer:
+                    continue
+        # Авто-строки с обычными словами («Голос», «Старик»: так зовут персонажа) только в этой форме:
+        # у таких слов ударение в падежах переходит (голос+а, старик+а), остальные формы читает Silero
+        exact = _auto_ordinary(raw)
+        layer_forms = expand_forms({w: v for w, v in layer.items() if w not in exact})
+        layer_forms.update({w: v for w, v in layer.items() if w in exact})
+        taken = {k.lower() for k in layer_forms}
+        if kind == "universe":
+            universe_keys.update(taken)
+        forms = {k: v for k, v in forms.items() if k.lower() not in taken}
+        forms.update(layer_forms)
     return _with_yo_variants(forms) if forms else {}
 
 

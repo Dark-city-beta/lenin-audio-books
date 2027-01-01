@@ -262,5 +262,27 @@ def _test_v0921_fixes():
 
 _test_v0921_fixes()
 
+
+print("=== 9. v0.9.22: # авто в словаре серии не перебивает словарь вселенной (Агхору) ===")
+def _test_v0922_auto_vs_universe():
+    import tempfile
+    from src import stress as _st
+
+    # Живой тест с временным файлом книги: # авто не перебивает Агх+ору из warhammer40k, а ручная запись перебивает
+    with tempfile.TemporaryDirectory() as td:
+        fake_book = os.path.join(td, "test_book.fb2")
+        open(fake_book, "w").close()
+        _st.write_text(fake_book, "Агхору = +Агхору    # авто, 100 раз\n")
+        f_auto = _st.load_forms(fake_book, "", universe="warhammer40k")
+        out_auto = _st.apply("Солнце Агхору.", f_auto)
+        check("v0922 # авто в книге не перебивает Агх+ору вселенной", out_auto == "Солнце Агх+ору.", out_auto)
+
+        _st.write_text(fake_book, "Агхору = +Агхору\n")
+        f_man = _st.load_forms(fake_book, "", universe="warhammer40k")
+        out_man = _st.apply("Солнце Агхору.", f_man)
+        check("v0922 ручная правка без # авто перебивает словарь вселенной", out_man == "Солнце +Агхору.", out_man)
+
+_test_v0922_auto_vs_universe()
+
 print(f"\nИТОГ: {passed} OK, {failed} FAIL")
 sys.exit(1 if failed else 0)
